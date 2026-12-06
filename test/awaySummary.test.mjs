@@ -62,7 +62,8 @@ test('steps done in the window, a result check counted apart; a step done before
 test('go-lives: landed and refused in the window, the refused branches once; missing or broken is not known; an empty file is a true zero', () => {
   const line = (ms, branch, result) => JSON.stringify({ at: new Date(ms).toISOString(), branch, result })
   const text = [
-    line(at(8), 'early', 'landed'), line(at(10), 'b1', 'landed'), line(at(11), 'b2', 'refused'), 'not json', line(at(12), 'b2', 'refused'),
+    // A broken line between two lines before the window cannot lie in it (one inside makes it not known: awayBackReview, review 9).
+    line(at(7), 'earlier', 'landed'), 'not json', line(at(8), 'early', 'landed'), line(at(10), 'b1', 'landed'), line(at(11), 'b2', 'refused'), line(at(12), 'b2', 'refused'),
     line(at(13), 'b3', 'refused'), line(at(14), 'b4', 'held'), line(at(18), 'late', 'refused'),
   ].join('\n')
   assert.deepEqual(goLivesOf(text, FROM, TO), { known: true, landed: 1, refused: 3, refusedBranches: ['b2', 'b3'], other: 1 })
@@ -103,7 +104,7 @@ test('the summary: from and to of the Away, how and by, seen null, pc null; ever
   const records = {
     items: storeOf(step('B1', 'Lava glow', at(10)), ask('Q1', 'Pick one')), forYou: [{ workId: 'Q1', title: 'Pick one' }],
     landings: JSON.stringify({ at: new Date(at(10)).toISOString(), branch: 'b1', result: 'landed' }),
-    history: JSON.stringify({ at: at(8), chat: 'Worker 1', state: 'free' }),
+    history: JSON.stringify({ at: at(8), chat: 'Worker 1', state: 'free' }), workers: ['Worker 1'],
   }
   const made = awaySummary(ended, records, TO + 5)
   assert.deepEqual([made.from, made.to, made.how, made.by, made.who, made.until, made.builtAt, made.seen, made.pc], [FROM, TO, 'off', 'chat Main', 'the board page', TO + MIN, TO + 5, null, null])
@@ -180,7 +181,7 @@ test('a later Away makes a new summary that replaces the old one; Seen is kept a
   const keeper = awayBackKeeper({ file, now: () => clock.now, records: RECORDS, readPc: async () => ({ ok: true, oldest: 0, events: [] }) })
   await keeper.hear(ENDED)
   clock.now = TO + MIN
-  const seen = await keeper.seen()
+  const seen = await keeper.seen({ to: TO })
   assert.deepEqual([seen.ok, seen.result.seen], [true, TO + MIN])
   assert.equal(JSON.parse(await readFile(file, 'utf8')).seen, TO + MIN)
   await keeper.hear({ ...ENDED, since: at(18), at: at(19) })
@@ -190,7 +191,7 @@ test('a later Away makes a new summary that replaces the old one; Seen is kept a
 
 test('Seen with nothing kept is refused; a broken file is none (GET gives null) and is made anew at the next end', () => within(async file => {
   const keeper = awayBackKeeper({ file, now: () => TO, records: RECORDS, readPc: async () => ({ ok: true, oldest: 0, events: [] }) })
-  assert.deepEqual(await keeper.seen(), { ok: false, status: 404, why: 'No summary of an Away is kept.' })
+  assert.deepEqual(await keeper.seen({ to: TO }), { ok: false, status: 404, why: 'No summary of an Away is kept.' })
   assert.equal(await keeper.view(), null)
   await writeFile(file, '{ broken')
   const other = awayBackKeeper({ file, now: () => TO, records: RECORDS, readPc: async () => ({ ok: true, oldest: 0, events: [] }) })

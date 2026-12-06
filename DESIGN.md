@@ -11497,7 +11497,17 @@ data only, nothing on the page yet.
   `GET /api/away-back` gives it (or null), `POST /api/away-back/seen` sets `seen` (the page's token, free of the loop lock: this board's own data).
   The switch never waits for any of it. cpu.json is still read by nobody else.
 
-Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), test/sleepLog.test.mjs.
+- **The core review's round** (.claude/plans/review-away6-golive1-2026-12-05.md): the keeper hears an end only once cpu.json holds it
+  (`onEnded`, after the save took, and the kept one at the start), so a failed save makes no summary and a dropped Away gives one. Away switched
+  on while on keeps its since and who (a passed until ends it first). away-back.json is read with the board's retries; only "not there" or
+  "broken" count as none, any other failure builds nothing and is not cached. A summary whose PC line never came gets its read at the next
+  hearing; a sleep without its wake is read once more after two minutes; a start not known gives the PC "not known". The workers' minutes use
+  the board's last look (`aliveAt`) as an open gap and only the workers the board lists; a line that cannot be read and may lie in the window
+  makes a count "not known". A PC down when Away ended gives a restart line after the end and "not known". The records read has a 60 s limit,
+  GET answers at once from what is kept, Seen names the summary's end (`to`: 400 without it, 409 for an older one), and a board without the
+  keeper answers Seen 409.
+
+Tests: test/awayEnded.test.mjs, test/awaySummary.test.mjs (with the keeper), test/sleepLog.test.mjs, test/awayBackReview.test.mjs.
 
 ## F125: a test never reaches a real git repository (2026-12-01)
 

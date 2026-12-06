@@ -32,6 +32,11 @@ export const TROUBLESHOOTER = 'Microsoft-Windows-Power-Troubleshooter'
 export const KERNEL_GENERAL = 'Microsoft-Windows-Kernel-General'
 export const EVENT_LOG = 'EventLog'
 
+/** The words of a sleep whose wake the log does not hold (yet): the keeper reads once more a little later (review 10). */
+export const SLEEP_WITHOUT_WAKE = 'a sleep without its wake'
+/** Review 5: the PC started after the end of Away with no clean stop between: it was off or stuck when Away ended. */
+export const OFF_AT_END = 'the PC was off or stuck when Away ended'
+
 /** The events read, by source: ids only. */
 export const WANTED = Object.freeze({ [KERNEL_POWER]: [41, 42, 506, 507], [TROUBLESHOOTER]: [1], [KERNEL_GENERAL]: [12, 13], [EVENT_LOG]: [6008] })
 
@@ -101,7 +106,7 @@ export function pcOf(read, { from, to, readAt = null }) {
   let asleep = null
   for (const one of events) {
     if (is(one, KERNEL_POWER, 42)) {
-      if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push('a sleep without its wake')
+      if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push(SLEEP_WITHOUT_WAKE)
       asleep = one
     } else if (is(one, TROUBLESHOOTER, 1)) {
       const start = asleep?.at ?? one.sleepAt
@@ -115,7 +120,7 @@ export function pcOf(read, { from, to, readAt = null }) {
       asleep = null
     }
   }
-  if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push('a sleep without its wake')
+  if (asleep !== null && asleep.at >= from && asleep.at <= to) unclear.push(SLEEP_WITHOUT_WAKE)
   // Starts of the PC: a start (12) in the window, unexpected when a 41 or 6008 is written at it; a 41 or 6008 with no start near it
   // stands for one too.
   const ends = events.filter(one => is(one, KERNEL_POWER, 41) || is(one, EVENT_LOG, 6008))
@@ -127,6 +132,15 @@ export function pcOf(read, { from, to, readAt = null }) {
   }
   for (const end of ends.filter(one => one.at >= from && one.at <= to && !starts.some(start => near(one, start)))) {
     if (!lines.some(line => line.kind === 'restart' && line.unexpected && Math.abs(line.at - end.at) <= UNEXPECTED_NEAR_MS)) lines.push({ kind: 'restart', at: end.at, unexpected: true, stoppedAt: null })
+  }
+  // Review 5: the first start after the end, with no clean stop (13) between the end and it: the PC was down when Away ended (a hang, the
+  // power, a shutdown inside the window). Its restart is a line, and the window is not known: never "no sleep seen".
+  const later = starts.find(one => one.at > to)
+  if (later !== undefined && !events.some(one => is(one, KERNEL_GENERAL, 13) && one.at > to && one.at < later.at)) {
+    const before = starts.filter(one => one.at <= to).at(-1)
+    const stop = events.filter(one => is(one, KERNEL_GENERAL, 13) && one.at >= from && one.at <= to && (before === undefined || one.at > before.at)).at(-1)
+    lines.push({ kind: 'restart', at: later.at, unexpected: ends.some(one => near(one, later)), stoppedAt: stop?.at ?? null, afterEnd: true })
+    unclear.push(OFF_AT_END)
   }
   lines.sort((a, b) => (a.from ?? a.at) - (b.from ?? b.at))
   const why = [...new Set(unclear)]

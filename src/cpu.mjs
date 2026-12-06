@@ -759,7 +759,7 @@ export const windowsProcesses = {
  * chat that started the board handed its Idle priority on) gives it Normal and all cores; under Full the first pass
  * does the same (2026-10-19).
  */
-export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, answerWaitMs = ANSWER_WAIT_MS, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
+export function cpuLimiter({ file, fallback = 'full', platform = process.platform, cores, sessions, processes = windowsProcesses, now = Date.now, spare = [], log = () => {}, onLevel = () => {}, onEnded = () => {}, note = () => null, awayNote = () => null, awayInfo = () => null, awayHere = false, listFor = () => false, fence = () => null, heavyFence = () => null, testSlots = () => null, testSlotsWhy = () => null, answerWaitMs = ANSWER_WAIT_MS, project = '', onList = () => {}, seenFile = null, births = async () => [], read = path => readFile(path, 'utf8'), save = saveLevel }) {
   const available = platform === 'win32'
   let level = null
   // S8: when the Full pass last fenced (ms); `fence()` gives the work cores' mask (a decimal string as `affinityMask`), or null.
@@ -783,6 +783,13 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let away = null
   // Away part 6: how the last Away ended (`endedOf`), kept beside it. A later Away leaves it as it is until that one ends itself.
   let ended = null
+  // Review 7: the last end `onEnded` heard, so each kept end is told once (the summary is made only for an end cpu.json holds).
+  let toldEnd = null
+  const endKept = one => {
+    if (one === null || one === toldEnd) return
+    toldEnd = one
+    try { onEnded(one) } catch (error) { log(`Away's end could not be told (${error instanceof Error ? error.message : String(error)}).`) }
+  }
   /** Away part 6: the one way Away goes off. It records how, when Away was on; the caller tells and saves it (`changed`). */
   const endAway = (how, by = null) => {
     if (away === null) return
@@ -833,9 +840,12 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let unsaved = false
   const persist = () => {
     saving = saving.catch(() => {}).then(async () => {
+      // Review 7: the end this write carries; `onEnded` hears it only once it is kept, never an end cpu.json does not hold.
+      const carried = ended
       try {
-        await save(file, level, since ?? now(), who, away, ended)
+        await save(file, level, since ?? now(), who, away, carried)
         unsaved = false
+        endKept(carried)
       } catch (error) {
         unsaved = true
         throw error
@@ -885,6 +895,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
       if (away !== null && (!awayHere || level === 'low' || (away.until !== null && (away.until <= now() || away.until > now() + AWAY_MAX_MS + 60_000)))) endAway('dropped')
       if (away !== null && away.weekStopAt !== null && !(away.weekStopAt >= 50 && away.weekStopAt <= 100)) away = { ...away, weekStopAt: null }
       if (level === 'low') lowSince = since ?? now()
+      // Review 7: the end read from cpu.json is kept: told as such (a dropped one below is told once its own save took).
+      endKept(found.ended)
       if (JSON.stringify(away) !== JSON.stringify(kept)) await changed()
       else heard()
     }
@@ -1066,7 +1078,9 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
           restore = RESTORE_PASSES
           isFreed = false
         }
-        away = { since: now(), who: name, until: parsed.until, weekStopAt: parsed.weekStopAt }
+        // Review 8: an Away whose until has passed ended by it first; one still on keeps its start and who, only its end and week stop change.
+        if (away !== null && away.until !== null && away.until <= now()) endAway('until')
+        away = away === null ? { since: now(), who: name, until: parsed.until, weekStopAt: parsed.weekStopAt } : { ...away, until: parsed.until, weekStopAt: parsed.weekStopAt }
       } else {
         endAway('off', name)
       }

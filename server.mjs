@@ -369,6 +369,17 @@ export const POST_ROUTES = Object.freeze({
 })
 
 /**
+ * Away part 6: the two routes of the summary of the last Away, from its keeper (src/awayBack.mjs), or null on a board that keeps none (not
+ * the mode writer): then GET gives null and Seen 409. Seen names the summary it marks (`{ to }`).
+ */
+export function awayBackRoutes(keeper) {
+  return {
+    awayBack: async () => (keeper === null ? null : keeper.view()),
+    awayBackSeen: async body => (keeper === null ? { ok: false, status: 409, why: 'Only the PC\'s first board keeps the summary of an Away.' } : keeper.seen(body)),
+  }
+}
+
+/**
  * The server, not yet listening. Handed in, so the tests need no real files:
  *   `getState()`       the `/api/state` object
  *   `stateSent(ms)`    B1579: how long the state's JSON took (the rebuild marks)
@@ -3097,7 +3108,13 @@ async function main(args) {
       }
       const stored = await work()
       const state = await readState()
-      return { items: stored?.ok === true ? stored.items : null, forYou: Array.isArray(state?.forYou) ? state.forYou : null, prefix: state?.chatPrefix ?? '', landings: await textOf('landings.jsonl'), history: await textOf('history.jsonl') }
+      // Review 3: the board's last look closes a gap its tick has not written yet; review 4: only the workers the board lists now.
+      const lanes = Array.isArray(state?.chats) ? state.chats : null
+      return {
+        items: stored?.ok === true ? stored.items : null, forYou: Array.isArray(state?.forYou) ? state.forYou : null, prefix: state?.chatPrefix ?? '',
+        landings: await textOf('landings.jsonl'), history: await textOf('history.jsonl'), aliveAt: store.aliveAt?.() ?? null,
+        workers: lanes === null ? null : lanes.filter(lane => !lane.isLeftover && !lane.isMain).map(lane => lane.name),
+      }
     },
   })
   const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
@@ -3113,10 +3130,10 @@ async function main(args) {
     onLevel: state => {
       const written = heavyMode?.level(state)
       awayKeepers?.sync(state.away, null)
-      // Away part 6: an end of Away makes its summary, in the background (src/awayBack.mjs); the switch never waits for it.
-      void awayBack?.hear(state.ended)
       return written
     },
+    // Away part 6: an end of Away that cpu.json holds makes its summary, in the background (src/awayBack.mjs); the switch never waits.
+    onEnded: ended => void awayBack?.hear(ended),
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
     awayInfo: () => awayKeepers?.info() ?? null,
@@ -4156,8 +4173,7 @@ async function main(args) {
     }),
     ...retroActions(),
     // Away part 6: the summary of the last Away, and the person's Seen (null and 409 on a board that keeps none).
-    awayBack: async () => (awayBack === null ? null : awayBack.view()),
-    awayBackSeen: async () => (awayBack === null ? { ok: false, status: 409, why: 'Only the PC\'s first board keeps the summary of an Away.' } : awayBack.seen()),
+    ...awayBackRoutes(awayBack),
     cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
