@@ -110,6 +110,9 @@ test('a word of before B1716 with other words, written after the minute of two f
   assert.deepEqual(play([second], 'turn-ended', [old(second, { line: 'x', at: ago(4) })]), [])
   assert.deepEqual(play([second], 'turn-ended', [old(second, { line: 'x', at: inMinute })]), [`${K1} #2`])
 })
+test('a word of before B1716 with other words, written in the minute of a lone failure, told it: nothing more goes', () => {
+  for (const at of [inMinute, ago(4)]) assert.deepEqual(play([first], 'turn-ended', [old(first, { line: 'x', at })]), [])
+})
 test('a word of before B1716 written between the two failures lets the second one get its own word', () => {
   assert.deepEqual(play([first], 'turn-ended', [old(first, { at: inMinute })]), [])
   assert.deepEqual(play([second], 'turn-ended', [old(first, { at: inMinute })]), [`${K1} #2`])
