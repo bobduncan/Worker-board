@@ -10,10 +10,10 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { lockPath } from './one-at-a-time.mjs'
 import { parsePeriod, periodReport, reportText, worktreesAllowingMore } from '../src/slotsCompare.mjs'
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)))
@@ -62,7 +62,7 @@ export function main(args, { here = HERE, env = process.env, log = console.log }
   }
   const periods = found.periods.map(parsePeriod)
   const lagFile = found.lag ?? join(here, 'data', 'perf', 'lag.jsonl')
-  const runsFile = found.runs ?? `${env.HEAVY_RUN_LOCK || join(env.HEAVY_RUN_LOCK_DIR || tmpdir(), 'one-heavy-run.lock')}.runs.jsonl`
+  const runsFile = found.runs ?? `${lockPath(env)}.runs.jsonl`
   const landingsFile = found.landings ?? join(here, 'data', 'landings.jsonl')
   const texts = { lagText: readOr(lagFile), runsText: readOr(runsFile), landingsText: readOr(landingsFile), readLog: path => (existsSync(path) ? readOr(path, null) : null) }
   const reports = periods.map(period => periodReport(period, texts))
