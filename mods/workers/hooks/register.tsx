@@ -3245,12 +3245,11 @@ let copyNumber = 0
  * the next 0.45.0 copy out-numbers (`writeCopy`).
  */
 let born = 0
-const COPIES_KEY = 'WORKERS_MOD_COPIES'
 /** The process's count of copies goes on from `place` when that is higher (chat 1's decision 2, B). */
 async function raiseCount($: EngineInterface, place: number): Promise<void> {
   try {
-    const before = Number((await $.env.get(COPIES_KEY)) ?? 0)
-    if (!(Number.isSafeInteger(before) && before >= place)) await $.env.set(COPIES_KEY, String(place))
+    const before = Number((await $.env.get('WORKERS_MOD_COPIES')) ?? 0)
+    if (!(Number.isSafeInteger(before) && before >= place)) await $.env.set('WORKERS_MOD_COPIES', String(place))
   } catch {
     // the next copy counts from what the environment holds
   }
@@ -3258,9 +3257,9 @@ async function raiseCount($: EngineInterface, place: number): Promise<void> {
 /** Raises the process's count of copies and gives this copy's place in it; 0 when the environment refuses. */
 async function countCopy($: EngineInterface): Promise<number> {
   try {
-    const before = Number((await $.env.get(COPIES_KEY)) ?? 0)
+    const before = Number((await $.env.get('WORKERS_MOD_COPIES')) ?? 0)
     const next = (Number.isSafeInteger(before) && before > 0 ? before : 0) + 1
-    return (await $.env.set(COPIES_KEY, String(next))).deny === undefined ? next : 0
+    return (await $.env.set('WORKERS_MOD_COPIES', String(next))).deny === undefined ? next : 0
   } catch {
     return 0
   }
