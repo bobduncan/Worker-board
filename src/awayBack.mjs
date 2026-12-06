@@ -9,6 +9,11 @@
 // for "none kept" (1); a summary whose PC line never came gets its read at the next hearing (2); a sleep without its wake is read once more
 // a little later (10); an Away whose start is not known gets "not known" for the PC (12); Seen names its summary (13); GET answers at once
 // and the records' read has a time limit (14).
+//
+// R7 (the page step, 2026-12-06): Seen answers at once. While a build for a newer end is queued or running (`building`, its `to`), a Seen
+// of the older summary is refused at once (409, NEWER_BEING_MADE); otherwise it goes down the chain, which then holds only fast saves.
+// What memory shows is only what a save wrote: a Seen whose save fails answers 503 and is held (`seenHeld`), and the next save of the same
+// summary writes it too. A board stopped before that save forgets it: the card comes back after the restart (written down in DESIGN.md).
 
 import { readFile } from 'node:fs/promises'
 
@@ -20,6 +25,9 @@ import { again, writeAtomic } from './write.mjs'
 export const RECORDS_MS = 60_000
 /** Review 10: how long after the first read a sleep without its wake is read once more (its wake event comes up to ~30 s after the wake). */
 export const WAKE_AGAIN_MS = 2 * 60_000
+
+/** R7: the words of a Seen refused at once while a newer summary is being built. */
+export const NEWER_BEING_MADE = 'A newer summary is being made; it shows here in a moment.'
 
 const message = error => (error instanceof Error ? error.message : String(error))
 const notKnownPc = (why, readAt) => ({ lines: [], noSleepSeen: false, notKnown: why, readAt })
@@ -56,6 +64,10 @@ export function awayBackKeeper({
   // Review 2: the summaries (by their `to`) whose PC read runs in this process.
   const reading = new Set()
   let chain = Promise.resolve()
+  // R7: the `to` of a build that is queued or running, or null.
+  let building = null
+  // R7: a Seen whose save failed, `{ to, at }`: written with the next save of that summary (memory never shows it before).
+  let seenHeld = null
   const queue = job => {
     const turn = chain.then(job)
     chain = turn.then(() => {}, error => log(`Away's summary: ${message(error)}`))
@@ -79,8 +91,11 @@ export function awayBackKeeper({
   }
   // What is kept in memory is what the file holds: a write that failed changes neither.
   const save = async summary => {
-    await write(file, `${JSON.stringify(summary)}\n`)
-    kept = summary
+    if (seenHeld !== null && seenHeld.to !== summary.to) seenHeld = null
+    const written = seenHeld !== null && (summary.seen === null || summary.seen === undefined) ? { ...summary, seen: seenHeld.at } : summary
+    await write(file, `${JSON.stringify(written)}\n`)
+    kept = written
+    if (written.seen !== null && written.seen !== undefined) seenHeld = null
   }
   // Review 14: the records' read has a time limit; one that fails or hangs gives every line "not known".
   const gather = async () => {
@@ -139,6 +154,9 @@ export function awayBackKeeper({
    */
   async function hear(ended) {
     if (ended === null || ended === undefined || !Number.isFinite(ended.at)) return false
+    // R7: marked before it waits in the queue; a later hearing's mark wins, and only the build that set it clears it.
+    building = ended.at
+    const done = () => { if (building === ended.at) building = null }
     try {
       const summary = await queue(async () => {
         const before = await load()
@@ -146,7 +164,7 @@ export function awayBackKeeper({
         const made = awaySummary(ended, await gather(), now())
         await save(made)
         return made
-      })
+      }).finally(done)
       if (summary === null) return false
       // Only after the summary is saved: the PC's line. A failure or timeout is "not known" (pcOf) and changes nothing else.
       return await fillPc(summary)
@@ -172,13 +190,17 @@ export function awayBackKeeper({
     seen: (body = {}) => {
       const to = body?.to
       if (!Number.isFinite(to)) return Promise.resolve({ ok: false, status: 400, why: 'Say which summary was seen: its end time (to).' })
+      // R7: never behind a build for a newer end: refused at once.
+      if (building !== null && building > to) return Promise.resolve({ ok: false, status: 409, why: NEWER_BEING_MADE })
       return queue(async () => {
         const summary = await load()
         if (summary === null) return { ok: false, status: 404, why: 'No summary of an Away is kept.' }
         if (summary.to !== to) return { ok: false, status: 409, why: 'A newer summary came: look at it first.' }
-        await save({ ...summary, seen: now() })
+        const at = now()
+        seenHeld = { to, at }
+        await save({ ...summary, seen: at })
         return { ok: true, result: kept }
-      }).catch(error => ({ ok: false, status: 503, why: `Not marked: ${message(error)}` }))
+      }).catch(error => ({ ok: false, status: 503, why: `Not saved: ${message(error)}. Click Seen again.` }))
     },
   }
 }

@@ -3637,3 +3637,25 @@ ul.retro-list { list-style: disc; }
 /* A "this week" cell the retrospective marked [+] (better) or [-] (worse): the board's own green and red. */
 .retro-table td.retro-better { color: var(--working); font-weight: 600; }
 .retro-table td.retro-worse { color: var(--warn); font-weight: 600; }
+
+/* Away part 6 ("I'm back", choice A): the card "While you were away" under the simple bar, in Simple and Details. Plain information in the
+   board's neutral panel look (never amber: amber is attention here); its parts side by side where there is room. */
+.away-back { flex-basis: 100%; margin: 4px 0 8px; padding: 14px 16px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.away-back-head { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 12px; }
+.away-back-title { font-size: 19px; font-weight: 700; }
+.away-back-range { color: var(--muted); font-size: 14px; }
+.away-back-ended { margin-top: 2px; color: var(--muted); font-size: 13px; }
+.away-back > .away-back-part { padding-top: 9px; margin-top: 9px; border-top: 1px solid var(--line); }
+@supports (display: grid) {
+  /* At most five columns (its five parts), at least 180 px each: fewer on a narrow page. */
+  .away-back { display: grid; grid-template-columns: repeat(auto-fit, minmax(max(180px, calc((100% - 88px) / 5)), 1fr)); column-gap: 22px; }
+  .away-back-head, .away-back-ended, .away-back-foot { grid-column: 1 / -1; }
+}
+.away-back-part h3 { font-size: 14.5px; font-weight: 700; margin-bottom: 3px; }
+.away-back-line { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
+.away-back-line.is-muted { color: var(--muted); font-size: 13px; }
+.away-back-link, .away-back-of { color: #7fb0ff; text-decoration: none; }
+.away-back-link:hover, .away-back-link:focus-visible, .away-back-of:hover, .away-back-of:focus-visible { text-decoration: underline; }
+.away-back-of { font-size: 13px; color: var(--muted); }
+.away-back-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 12px; }
+.away-back-problem { color: var(--text); font-size: 13.5px; }

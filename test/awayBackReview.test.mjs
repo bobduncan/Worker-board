@@ -10,7 +10,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { awayBackKeeper, awayBackRecords } from '../src/awayBack.mjs'
+import { NEWER_BEING_MADE, awayBackKeeper, awayBackRecords } from '../src/awayBack.mjs'
 import { awaySummary, goLivesOf, workersOf } from '../src/awaySummary.mjs'
 import { cpuLimiter } from '../src/cpu.mjs'
 import { EVENT_LOG, KERNEL_GENERAL, KERNEL_POWER, OFF_AT_END, TROUBLESHOOTER, pcOf } from '../src/sleepLog.mjs'
@@ -333,3 +333,63 @@ test('R5: an Away whose start lies after its end (since TO + 1 h) gets "not know
   const pc = (await keeper.view()).pc
   assert.deepEqual([reads, pc.noSleepSeen, pc.notKnown], [0, false, 'when Away went on is not known'])
 }))
+
+// ---- R7 (the page step): Seen answers at once; a Seen whose save fails is written with the next save
+
+test('R7: a Seen while a build for a newer end waits on slow records answers at once: 409 with plain words; the old summary keeps no Seen', () => within(async dir => {
+  const file = keptFile(dir)
+  await writeFile(file, `${line(summaryOf({ pc: { lines: [], noSleepSeen: true, notKnown: null, readAt: TO } }))}\n`)
+  let release
+  const keeper = awayBackKeeper({ file, now: () => at(19), records: () => new Promise(done => { release = done }), readPc: EMPTY_LOG })
+  assert.equal((await keeper.view()).to, TO)
+  const building = keeper.hear({ ...ENDED, since: at(18), at: at(19) })
+  let answered = null
+  const seen = keeper.seen({ to: TO }).then(one => { answered = one; return one })
+  await new Promise(done => setTimeout(done, 30))
+  assert.notEqual(answered, null, 'Seen did not wait behind the build')
+  assert.deepEqual([answered.ok, answered.status, answered.why], [false, 409, NEWER_BEING_MADE])
+  await seen
+  release({})
+  assert.equal(await building, true)
+  const made = await keeper.view()
+  assert.deepEqual([made.to, made.seen], [at(19), null], 'the newer summary shows, not seen')
+  // Once built, a Seen of the newer one is marked as before.
+  assert.equal((await keeper.seen({ to: at(19) })).result.seen, at(19))
+}))
+
+test('R7: a Seen whose save fails answers 503 and memory shows no Seen; the next save of that summary writes it, and the file keeps it', () => within(async dir => {
+  const file = keptFile(dir)
+  await writeFile(file, `${line(summaryOf())}\n`)
+  let fails = 1
+  const write = async (path, text) => { if (fails > 0) { fails -= 1; throw busy('EPERM') } const { writeAtomic } = await import('../src/write.mjs'); return writeAtomic(path, text) }
+  const clock = { now: TO + 5 * MIN }
+  const keeper = awayBackKeeper({ file, now: () => clock.now, records: async () => ({}), readPc: EMPTY_LOG, write })
+  const refused = await keeper.seen({ to: TO })
+  assert.deepEqual([refused.ok, refused.status], [false, 503])
+  assert.match(refused.why, /^Not saved: EPERM\. Click Seen again\.$/)
+  assert.equal((await keeper.view()).seen, null, 'memory claims no save that did not happen')
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).seen, null, 'the file keeps the old text')
+  // The next save of the same summary (its PC line, at the next hearing) writes the held Seen too.
+  clock.now = TO + 9 * MIN
+  assert.equal(await keeper.hear(ENDED), true)
+  const kept = JSON.parse(await readFile(file, 'utf8'))
+  assert.deepEqual([kept.seen, kept.pc.noSleepSeen], [TO + 5 * MIN, true])
+  assert.equal((await keeper.view()).seen, TO + 5 * MIN)
+}))
+
+// ---- The demo board: a made-up summary, and a Seen that writes nothing
+
+test('demo: GET /api/away-back gives the demo\'s made-up summary (one line not known); its Seen answers 200, writes nothing, and hides it', async () => {
+  const { demoAwayBack } = await import('../fixtures/demo.mjs')
+  const routes = awayBackRoutes(demoAwayBack(() => NOW7))
+  const summary = await routes.awayBack()
+  assert.deepEqual([summary.to, summary.seen, summary.needsYou.asks.map(one => one.id), summary.goLives.known], [NOW7 - 25 * MIN, null, ['Q95', 'Q96'], false])
+  assert.equal((await routes.awayBackSeen({ to: 1 })).status, 409)
+  assert.equal((await routes.awayBackSeen({})).status, 400)
+  const done = await routes.awayBackSeen({ to: summary.to })
+  assert.deepEqual([done.ok, done.result.seen], [true, NOW7])
+  assert.equal((await routes.awayBack()).seen, NOW7)
+  const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
+  assert.match(server, /demoBack = demoAwayBack\(clock\)/)
+  assert.match(server, /\.\.\.awayBackRoutes\(demoBack \?\? awayBack\),/)
+})

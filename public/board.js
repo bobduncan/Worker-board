@@ -2215,6 +2215,185 @@ $('update-note').addEventListener('click', async () => {
   }
 })
 
+// awayback:start
+/**
+ * Away part 6 ("I'm back", the person's choice A): the card "While you were away" in the Overview's head, under the simple bar (Simple and
+ * Details), from GET /api/away-back (src/awayBack.mjs); it stays until the person clicks Seen (POST /api/away-back/seen, `{ to }`). Drawn
+ * with textContent only. Plain information in the board's neutral look: never amber (amber is attention on this board). A line whose
+ * record could not be read says "Not known" with its reason, never a zero.
+ */
+const AWAY_BACK_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** The steps done that the card names by title; the rest are counted. */
+const AWAY_BACK_STEPS = 4
+
+/** A time as the card says it: "16:58" today, "5 Dec 22:10" another day. */
+function awayBackTime(ms, now) {
+  if (!Number.isFinite(ms)) return 'a time not known'
+  const at = new Date(ms)
+  const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  return at.toDateString() === new Date(now).toDateString() ? clock : `${at.getDate()} ${AWAY_BACK_MONTHS[at.getMonth()]} ${clock}`
+}
+
+/** Minutes as words: "8 min", "6 h 26 min", "2 h" (no break inside: non-breaking spaces). */
+function awayBackMinutes(minutes) {
+  const whole = Math.max(0, Math.round(Number(minutes) || 0))
+  const hours = Math.floor(whole / 60)
+  const rest = whole % 60
+  const words = hours === 0 ? `${rest} min` : rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+  return words.replaceAll(' ', ' ')
+}
+
+/** How the Away ended, in a line. */
+function awayBackEnded(summary, now) {
+  const by = typeof summary.by === 'string' && summary.by !== '' ? summary.by : null
+  if (summary.how === 'until') return `Away ended by itself at its end time${Number.isFinite(summary.until) ? ` (${awayBackTime(summary.until, now)})` : ''}.`
+  if (summary.how === 'low') return `Away ended with a switch to Low${by === null ? '' : ` by ${by}`}.`
+  if (summary.how === 'dropped') return 'Away was dropped when the board started: it could not stand.'
+  if (by === 'Shut down') return 'Away ended with Shut down.'
+  return `Away was switched off${by === null ? '' : ` by ${by}`}.`
+}
+
+const awayBackNotKnown = part => ({ text: `Not known: ${part?.why ?? 'no reason given'}.`, muted: true })
+
+/** The PC's lines: slept from-to, a restart, "no sleep seen", or not known (with its reason); null while the log is still read. */
+function awayBackPc(pc, now) {
+  if (pc === null || pc === undefined) return [{ text: 'Not known yet: Windows\' log is still being read.', muted: true }]
+  const lines = (Array.isArray(pc.lines) ? pc.lines : []).map(line => (line.kind === 'sleep'
+    ? { text: `Slept from ${awayBackTime(line.from, now)} to ${awayBackTime(line.to, now)}.` }
+    : { text: `The PC restarted at ${awayBackTime(line.at, now)}${line.unexpected ? ', after it stopped unexpectedly' : ''}${line.afterEnd ? ' (after Away ended)' : ''}.` }))
+  if (pc.noSleepSeen === true && lines.length === 0) lines.push({ text: 'No sleep seen.' })
+  if (typeof pc.notKnown === 'string' && pc.notKnown !== '') lines.push({ text: `${lines.length === 0 ? 'Not known' : 'The rest is not known'}: ${pc.notKnown}.`, muted: true })
+  if (lines.length === 0) lines.push({ text: 'Not known: Windows\' log gave no clear answer.', muted: true })
+  return lines
+}
+
+/**
+ * The card's content from a kept summary, or null for none to show (null, or Seen already): `{ to, title, range, ended, sections:
+ * [{ key, head, lines: [{ text, href?, muted? }] }] }`. "Needs you" comes first.
+ */
+function awayBackView(summary, now = Date.now()) {
+  if (summary === null || typeof summary !== 'object' || !Number.isFinite(summary.to)) return null
+  if (summary.seen !== null && summary.seen !== undefined) return null
+  const range = `${Number.isFinite(summary.from) ? awayBackTime(summary.from, now) : 'a start not known'} to ${awayBackTime(summary.to, now)}`
+  const sections = []
+  const needs = summary.needsYou
+  if (needs?.known === true) {
+    const asks = Array.isArray(needs.asks) ? needs.asks : []
+    sections.push({
+      key: 'needs', head: asks.length === 0 ? 'Needs you: nothing' : `Needs you: ${asks.length}`,
+      lines: asks.map(ask => ({ text: `${ask.id} ${ask.title}`.trim(), href: `#details=${ask.id}`, of: /^B\d+$/.test(ask.of ?? '') ? { text: `for ${ask.of}`, href: `#details=${ask.of}` } : null })),
+    })
+  } else sections.push({ key: 'needs', head: 'Needs you', lines: [awayBackNotKnown(needs)] })
+  const done = summary.done
+  if (done?.known === true) {
+    const steps = Array.isArray(done.steps) ? done.steps : []
+    const lines = steps.slice(0, AWAY_BACK_STEPS).map(step => ({ text: `${step.id} ${step.title ?? ''}`.trim(), href: /^B\d+$/.test(step.id ?? '') ? `#details=${step.id}` : null }))
+    if (steps.length > AWAY_BACK_STEPS) lines.push({ text: `and ${steps.length - AWAY_BACK_STEPS} more`, muted: true })
+    if (done.checks > 0) lines.push({ text: `${done.checks} result check${done.checks === 1 ? '' : 's'} done as well`, muted: true })
+    sections.push({ key: 'done', head: `Tasks done: ${done.tasks}`, lines })
+  } else sections.push({ key: 'done', head: 'Tasks done', lines: [awayBackNotKnown(done)] })
+  const live = summary.goLives
+  if (live?.known === true) {
+    const lines = [{ text: `${live.landed} landed, ${live.refused} refused${live.other > 0 ? `, ${live.other} other` : ''}.` }]
+    if (Array.isArray(live.refusedBranches) && live.refusedBranches.length > 0) lines.push({ text: `Refused: ${live.refusedBranches.join(', ')}`, muted: true })
+    sections.push({ key: 'golives', head: 'Go-lives', lines })
+  } else sections.push({ key: 'golives', head: 'Go-lives', lines: [awayBackNotKnown(live)] })
+  const workers = summary.workers
+  if (workers?.known === true) {
+    sections.push({ key: 'workers', head: 'Workers', lines: [
+      { text: `Free for ${awayBackMinutes(workers.freeMinutes)} together; waiting for you ${awayBackMinutes(workers.waitingMinutes)}.` },
+      { text: `Only the minutes the board recorded count: ${awayBackMinutes(workers.recordedMinutes)} of ${awayBackMinutes(workers.windowMinutes)}.`, muted: true },
+    ] })
+  } else sections.push({ key: 'workers', head: 'Workers', lines: [awayBackNotKnown(workers)] })
+  sections.push({ key: 'pc', head: 'The PC', lines: awayBackPc(summary.pc, now) })
+  return { to: summary.to, title: 'While you were away', range, ended: awayBackEnded(summary, now), sections }
+}
+
+/** The Seen button as it stands: "Saving…" and disabled while the click is out; the board's words when it refused. */
+function awayBackButton({ busy = false, problem = null } = {}) {
+  return { label: busy ? 'Saving…' : 'Seen', disabled: busy, note: busy ? null : problem }
+}
+
+/** What the card shows now: the kept summary (null: none), the Seen click out, and the board's words of a refused one. */
+const awayBackShown = { summary: null, busy: false, problem: null }
+
+/** The Seen click: POST `{ to }`; on 200 the card hides, else the board's words show in it and the button is usable again. */
+async function sendAwayBackSeen(to) {
+  if (awayBackShown.busy) return
+  awayBackShown.busy = true
+  awayBackShown.problem = null
+  drawAwayBack()
+  try {
+    const answer = await fetch('/api/away-back/seen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ to }) })
+    if (answer.ok) awayBackShown.summary = null
+    else awayBackShown.problem = (await answer.text()).trim() || `Not saved (${answer.status}).`
+  } catch {
+    awayBackShown.problem = 'The board\'s server does not answer; try again.'
+  } finally {
+    awayBackShown.busy = false
+  }
+  drawAwayBack()
+}
+
+/** Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. */
+async function readAwayBack() {
+  try {
+    const answer = await fetch('/api/away-back', { headers: { 'X-Board-Token': TOKEN }, cache: 'no-store' })
+    if (!answer.ok) return
+    const summary = await answer.json()
+    if (awayBackShown.busy) return
+    if (summary?.to !== awayBackShown.summary?.to) awayBackShown.problem = null
+    awayBackShown.summary = summary
+  } catch {
+    // The board is away: the card stays as it was, and the next refresh reads again.
+    return
+  }
+  drawAwayBack()
+}
+
+/** Draws the card in #away-back, or hides it. */
+function drawAwayBack(now = Date.now()) {
+  const card = document.getElementById('away-back')
+  if (!card) return
+  const view = awayBackView(awayBackShown.summary, now)
+  card.hidden = view === null
+  if (view === null) { card.replaceChildren(); return }
+  const head = el('header', 'away-back-head')
+  head.append(el('h2', 'away-back-title', view.title), el('span', 'away-back-range', view.range))
+  const parts = [head, el('p', 'away-back-ended', view.ended)]
+  for (const section of view.sections) {
+    const part = el('section', `away-back-part is-${section.key}`)
+    part.append(el('h3', '', section.head))
+    for (const line of section.lines) {
+      const row = el('p', `away-back-line${line.muted ? ' is-muted' : ''}`)
+      if (typeof line.href === 'string') {
+        const link = el('a', 'away-back-link', line.text)
+        link.href = line.href
+        row.append(link)
+      } else row.append(line.text)
+      if (line.of) {
+        const of = el('a', 'away-back-of', line.of.text)
+        of.href = line.of.href
+        row.append(' · ', of)
+      }
+      part.append(row)
+    }
+    parts.push(part)
+  }
+  const look = awayBackButton(awayBackShown)
+  const foot = el('footer', 'away-back-foot')
+  const button = el('button', 'button is-seen', look.label)
+  button.type = 'button'
+  button.disabled = look.disabled
+  button.title = 'Marks this summary seen: the card goes away until the next Away'
+  button.addEventListener('click', () => sendAwayBackSeen(view.to))
+  foot.append(button)
+  if (look.note !== null) foot.append(el('p', 'away-back-problem', look.note))
+  parts.push(foot)
+  fill(card, parts)
+}
+// awayback:end
+
 // The top bar
 
 /** B327: the Overview's simple view: the bar and its chips, and which view is up (Simple or Details). */
@@ -24306,6 +24485,8 @@ async function read() {
     withFullSteps(state)
     whileChecking(state)
     draw(state)
+    // Away part 6: the card "While you were away", read beside each refresh (never awaited: it holds nothing up).
+    readAwayBack()
     awaySince = null
     helpAtStart(state)
   } catch (error) {
