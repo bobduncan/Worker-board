@@ -3073,7 +3073,9 @@ async function backgroundNow($: EngineInterface, { isDeciding = false, isPing = 
  * with nothing more heard, and no call open, that is given up after BACK_QUIET_MS and two quiet looks (about 8 minutes), so a
  * stray call never reads as busy for long. While it is doubted no clear and no compaction goes out (`turnWhy`, `restCompact`).
  * Nothing taken over stays for ever: a task leaves at its end's note, its deadline or after TAKEN_MOST_MS; a turn or a question
- * whose end no copy heard is given up by `takenQuiet`. These times do not count while the PC sleeps (`stayAwake`). B1648: whether
+ * whose end no copy heard is given up by `takenQuiet`, or at a /clear. B1737: not while the chat's own rows show the call still
+ * open (a popup or a question form may stay open overnight); TAKEN_MOST_MS then counts from the last look that found it open, for
+ * rows that can't be read or a subagent that runs. These times do not count while the PC sleeps (`stayAwake`). B1648: whether
  * a helper runs is never taken from the record: the first report asks the engine's list anew. Only a workflow is, which no list
  * names: its mark, and the ones a limit dropped (`droppedHelpers`).
  * B1647: a call that runs at the load ends in the old copy, so a task it then starts is in no record this one reads: the record names
@@ -3091,7 +3093,11 @@ const KEPT_READ_MS = 1_000
  * change here changes that one too (test/reportedBackground.test.mjs holds the two beside each other).
  */
 const UNSURE_MS = 10 * 60_000
-/** A task, a turn or a question taken over is let go of after this long at the latest, whatever was not heard. */
+/**
+ * A task taken over is let go of after this long at the latest, whatever was not heard. A turn or a question taken over too, but
+ * B1737: only for what the chat's own rows can't show, counted from the last look that found an open call in them (`isPastLimit`);
+ * while a look finds one, no time limit ends the turn, the question or the doubt.
+ */
 const TAKEN_MOST_MS = 6 * 60 * 60_000
 /**
  * A command the rows name with no end counts this long at most: its end note may be in no row (kept.ts `backgroundIn`). Longer than
@@ -3131,6 +3137,12 @@ const early = { turn: false, call: false, clear: false }
 const endsHeard = new Set<string>()
 /** When the look began. */
 let takenOverAt = 0
+/**
+ * B1737: when a look last found an open call in the chat's own rows (`mayRun`). TAKEN_MOST_MS counts from then, or from the load
+ * when none did: it is only for what the rows can't show (rows that can't be read, a subagent in the engine's list).
+ */
+let seenOpenAt = 0
+const isPastLimit = (now: number): boolean => now - Math.max(takenOverAt, seenOpenAt) >= TAKEN_MOST_MS
 /** The last moment this copy looked at its times (`stayAwake`). */
 let awakeAt: number | null = null
 /** Not sure what runs until then (null: sure). */
@@ -3309,6 +3321,7 @@ function stayAwake(now: number): void {
   awakeAt = now
   if (slept <= ASLEEP_MS) return
   takenOverAt += slept
+  seenOpenAt += slept
   lookedAt += slept
   doubtLookAt += slept
   if (unsureUntil !== null) unsureUntil += slept
@@ -3560,24 +3573,57 @@ function leaveTaken(): void {
   isTurnByCall = false
   quietLooks = 0
   isTurnDoubted = false
+  // B1737: a late answer of a read from before is no word on what comes now.
+  rowsRead = null
   openForms -= takenForms
   takenForms = 0
 }
 
 /**
  * One look: whether a turn may still run. A call made since the last prompt has no result (a long call, a question, a popup), the
- * rows cannot be read, or a subagent runs; TAKEN_MOST_MS from the load at most.
+ * rows cannot be read, or a subagent runs. B1737: the rows come first, and an open call in them has no time limit (a popup may stay
+ * open overnight); TAKEN_MOST_MS counts only for what the rows can't show, from the last look that found an open call, or from the
+ * load (`isPastLimit`). A read that has not answered within KEPT_READ_MS counts as one that failed (never read, it would hold for good),
+ * but its answer still counts at the next look when it comes later (`lookRows`).
  */
 async function mayRun($: EngineInterface, now: number): Promise<boolean> {
-  if (now - takenOverAt >= TAKEN_MOST_MS) return false
-  const rows = await seenRows($, CALL_ROWS)
-  return rows === null || isCallOpen(rows) || (await busyWhy($)) !== null
+  const rows = await lookRows($)
+  if (rows !== null && isCallOpen(rows)) {
+    seenOpenAt = now
+    return true
+  }
+  if (isPastLimit(now)) return false
+  return rows === null || (await busyWhy($)) !== null
+}
+
+/**
+ * B1737 (chat 1's review, 1): the read of the rows for a look, one at a time. It is waited for KEPT_READ_MS at most; one that answers
+ * later still counts, as in `readGapInTime`: the next look uses its answer when a new read is not there in time, and starts none while
+ * one has not answered yet. So a read that is only slow (a long conversation, a starved PC) still lets a turn whose end no copy heard
+ * be given up, a look later; only one that never answers falls back to TAKEN_MOST_MS.
+ */
+let rowsRead: { read: Promise<SeenRow[] | null>; answer?: SeenRow[] | null } | null = null
+async function lookRows($: EngineInterface): Promise<SeenRow[] | null> {
+  const late = rowsRead?.answer
+  if (rowsRead === null || late !== undefined) {
+    const one: NonNullable<typeof rowsRead> = { read: seenRows($, CALL_ROWS).catch(() => null) }
+    void one.read.then(rows => { one.answer = rows })
+    rowsRead = one
+  }
+  const one = rowsRead
+  const rows = await withinTime($, one.read, KEPT_READ_MS)
+  if (rows !== null || one.answer !== undefined) {
+    if (rowsRead === one) rowsRead = null
+    return rows ?? one.answer ?? null
+  }
+  return late ?? null
 }
 
 /**
  * At a ping: the doubt ends when it has had its time and two looks in a row, LOOK_AGAIN_MS apart, find nothing open (one is not
  * enough: see `takenQuiet`); the first look is that long before its time is over. Never by the clock alone: a question may stay
- * open for hours, and the turn's next call must still say busy, or its end is not told.
+ * open for hours, and the turn's next call must still say busy, or its end is not told. B1737: an open call in the rows keeps it
+ * past TAKEN_MOST_MS too (`mayRun`).
  */
 async function endDoubt($: EngineInterface, now: number): Promise<void> {
   const next = now + LOOK_AGAIN_MS
@@ -3603,12 +3649,13 @@ async function takenQuiet($: EngineInterface): Promise<void> {
   const seen = takenAt
   if (seen === null || now - seen < (isTurnByCall ? BACK_QUIET_MS : TAKEN_QUIET_MS) || now - lookedAt < LOOK_AGAIN_MS) return
   lookedAt = now
-  const isOver = now - takenOverAt >= TAKEN_MOST_MS
   const isRunning = await mayRun($, now)
   // A sign came while this looked.
   if (takenAt !== seen) return
   quietLooks = isRunning ? 0 : quietLooks + 1
-  if (isRunning || (quietLooks < 2 && !isOver)) return
+  // B1737: past the limit one quiet look is enough, but only while nothing open was seen for that long (`isPastLimit`): after an
+  // open call has ended it takes two, as before the limit, so the model writing after its popup was answered never reads as idle.
+  if (isRunning || (quietLooks < 2 && !isPastLimit(now))) return
   // A turn the copy before kept may come back with any call; one that only a call spoke of, for as long as after a load.
   const until = isTurnByCall ? now + UNSURE_MS : Infinity
   leaveTaken()
@@ -4956,9 +5003,14 @@ export const register: Register = on => {
 
   on('session.end', async ($, e, next) => {
     await begun($, next)
+    const wasTaken = takenAt !== null
     isInTurn = false
     leaveTaken()
     if (e.reason === 'clear') {
+      // B1737: a turn or a question taken over whose end no copy heard (it ended between two copies) is over at a /clear: the chat
+      // says idle now. Its ask stays until the next turn's end, as before: closed here, the mod would forget it while its call to
+      // the board never went out (the chat has no name there until its card has moved).
+      if (wasTaken) void reportNow($).catch(() => undefined)
       // 8c: the conversation after a /clear runs none of the words still queued, and its first turn is no word's.
       turnWords = wordsCleared(turnWords)
       void keepTypedWords($)

@@ -132,6 +132,10 @@ export async function saveLevel(file, level, now, who = null, away = null, ended
 
 /** Away may be switched on for at most this long ahead (ms). */
 export const AWAY_MAX_MS = 7 * 24 * 60 * 60 * 1000
+/** R2 (the clean-up's review 1): a kept end whose hearing kept nothing is told again after this (ms), then twice as long each time... */
+export const RETELL_FIRST_MS = 10_000
+/** ...up to this (ms): a lasting file fault costs one hearing per 10 minutes, never one per pass. */
+export const RETELL_MOST_MS = 10 * 60_000
 
 /**
  * A call for the Away switch: `{ on, until?, weekStopAt? }` (until: ms or a date text; weekStopAt: 50-100). Answers `{ ok, on, until,
@@ -785,10 +789,28 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
   let ended = null
   // Review 7: the last end `onEnded` heard, so each kept end is told once (the summary is made only for an end cpu.json holds).
   let toldEnd = null
+  // R2: the last end cpu.json was seen to hold (read or saved): told again by the passes while its hearing kept nothing.
+  let keptEnd = null
+  // R2 (the clean-up's review 1): the back-off of that end, `{ end, fails, nextAt }`: told again only from `nextAt` on, after
+  // RETELL_FIRST_MS, then twice as long each time up to RETELL_MOST_MS. A new end starts without one.
+  let retell = null
   const endKept = one => {
-    if (one === null || one === toldEnd) return
+    if (one === null) return
+    if (one !== keptEnd) retell = null
+    keptEnd = one
+    if (one === toldEnd) return
+    if (retell !== null && retell.end === one && now() < retell.nextAt) return
     toldEnd = one
-    try { onEnded(one) } catch (error) { log(`Away's end could not be told (${error instanceof Error ? error.message : String(error)}).`) }
+    try {
+      // R2: a hearing that kept nothing because a read or a save failed answers null: a later pass tells this end again (backed off).
+      Promise.resolve(onEnded(one)).then(answer => {
+        if (toldEnd !== one) return
+        if (answer !== null) { retell = null; return }
+        const fails = (retell?.end === one ? retell.fails : 0) + 1
+        retell = { end: one, fails, nextAt: now() + Math.min(RETELL_FIRST_MS * 2 ** (fails - 1), RETELL_MOST_MS) }
+        toldEnd = null
+      }, () => {})
+    } catch (error) { log(`Away's end could not be told (${error instanceof Error ? error.message : String(error)}).`) }
   }
   /** Away part 6: the one way Away goes off. It records how, when Away was on; the caller tells and saves it (`changed`). */
   const endAway = (how, by = null) => {
@@ -938,6 +960,8 @@ export function cpuLimiter({ file, fallback = 'full', platform = process.platfor
     if (available && !isFirst && current === 'low' && !isRestored) isRestored = await freeOwn()
     // What could not be saved is tried again, after the board's own priority and before the listing.
     if (unsaved) await persist().catch(() => {})
+    // R2: a kept end whose hearing kept nothing (a held file, a failed save) is told again, backed off, until it took.
+    endKept(keptEnd)
     // S8: Full does nothing between its passes, and nothing at all on a PC without a core map (or a board that is not the mode
     // writer): then only the restore passes after Low run, as before S8.
     const fenceMask = current === 'full' ? fence() : null
