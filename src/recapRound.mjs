@@ -7,7 +7,7 @@
 // of the focus goal (rows of the recap in a section of their own). PURE.
 
 import { roundPage } from './demoFeedback.mjs'
-import { fixesOf, reviewWaitOf, reportCheckFailedOf, boardCheckPending } from './work/resultCheck.mjs'
+import { fixesOf, isStaleDrop, reviewWaitOf, reportCheckFailedOf, boardCheckPending } from './work/resultCheck.mjs'
 import { valueOf } from './work/item.mjs'
 import { reworkWordsOf } from './stepStatus.mjs'
 
@@ -35,7 +35,10 @@ export function isUnderWay(item, items, { openChecks = new Set(), now = null } =
   if (UNDER_WAY_STATES.includes(state)) return true
   if (state !== 'review') return false
   if (openChecks.has(valueOf(item, 'Id')) || boardCheckPending(item) || reportCheckFailedOf(item) !== null) return true
-  return reviewWaitOf(item, items, null, now)?.kind === 'check'
+  // B1784 (chat 1's review, 1): a stale check whose fix was dropped, or which made none (resultCheck.mjs `staleChangesOf`), is no work
+  // under way: the person's verdict in the recap comes first (B878), so its part is never marked rework for it.
+  const wait = reviewWaitOf(item, items, null, now)
+  return wait?.kind === 'check' && !isStaleDrop(wait)
 }
 
 /**
