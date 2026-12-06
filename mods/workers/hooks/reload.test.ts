@@ -3864,7 +3864,7 @@ describe('B1645: small remarks about a load of the mod', () => {
   const HANDED = { id: 'a1b2c3d4', kind: 'task', step: 'B13', clear: { step: 'B12', reportedAt: 1 }, restart: false, set: null, line: 'work: B13 is yours; run work next' }
   chain('review 1: the host answers while the record\'s turn ends, and the board\'s answer carries a clear: no clear runs into the answer still to come', [
     { play: asks },
-    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '', handover: { state: 'handing', envelope: HANDED } }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\x.txt' } } }), play: async ($, at) => {
+    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '', handover: { state: 'handing', envelope: HANDED } }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } }), play: async ($, at) => {
       await silentStart($, at)
       let ends = (): void => {}
       at.w.turnEndHold = new Promise<void>(resolve => { ends = resolve })
@@ -3930,7 +3930,7 @@ describe('B1645: small remarks about a load of the mod', () => {
   // ---- chat 1's decision (2), 2026-12-06
   chain('decision 2 A: the board answers the record\'s turn end late, the host answers meanwhile: the late clear sees the message to another chat', [
     { play: asks },
-    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '', handover: { state: 'handing', envelope: HANDED } }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\x.txt' } } }), play: async ($, at) => {
+    { over: () => ({ ...silent(), answers: { 'turn-ended': { role: 'worker', text: '', handover: { state: 'handing', envelope: HANDED } }, 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } }), play: async ($, at) => {
       await silentStart($, at)
       let board = (): void => {}
       at.w.workHold = { action: 'turn-ended', hold: new Promise<void>(resolve => { board = resolve }) }

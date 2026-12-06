@@ -803,8 +803,7 @@ describe('who is in the list', () => {
   // B1645 (fix 10): the board's History lines are "<who>: <what>": a name with a colon would be cut there.
   test('no chat joins under a name with a colon, through the tool or its title: nothing is written, and the tool says why', async ($, on) => {
     mock.clock(on)
-    const w = world('s1', { [`${CHATS}/list.json`]: '{}
-' })
+    const w = world('s1', { [`${CHATS}/list.json`]: '{}\n' })
     stand(on, w)
     await $.session.start(START)
     await $.turn.start({ text: 'join', turnId: 't1' })
