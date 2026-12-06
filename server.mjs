@@ -73,7 +73,7 @@ import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.m
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
-import { callTracer, outsideCall, pcTop, slowCause, timed, waitPart } from './src/callTrace.mjs'
+import { callTracer, outsideCall, pcTop, runLaterOf, slowCause, timed, waitPart } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
@@ -1040,7 +1040,7 @@ async function main(args) {
    * B1718 (chat 1's review, findings 2, 4, 5): a loop run nobody waits for (fire and forget), started outside every work call's measure
    * (callTrace.mjs `outsideCall`): a call that starts one is never charged for its reads, its queue or its writes. The one way to launch them.
    */
-  const runLater = (name, run) => outsideCall(() => void loops.run(name, run))
+  const runLater = runLaterOf(loops)
   /** B404: the checks after a report that run now, by step id; a restart waits for them, the stuck-check pass skips them. */
   const runningChecks = new Map()
   /** B404: set once a restart was asked: the board takes no more work and its loops start nothing new. */

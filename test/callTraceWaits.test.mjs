@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  FILE_KINDS, FILE_OPS, WAITS, callCause, callCauseWords, callTracer, fileKindOf, fsWhyOf, outsideCall, slowCause, timed, waitPart, waitWords,
+  FILE_KINDS, FILE_OPS, WAITS, callCause, callCauseWords, callTracer, fileKindOf, fsWhyOf, outsideCall, slowCause, timed, waitPart, callWaitWords,
 } from '../src/callTrace.mjs'
 import { stateThread } from '../src/stateThread.mjs'
 import { cached, gitRunner } from '../src/folders.mjs'
@@ -395,7 +395,7 @@ test('the cause of one call: its largest part and what it waited for most there;
   assert.deepEqual(callCause(build), { part: 'decide', wait: 'build', ms: 12_100, of: 14_926 })
   assert.equal(callCauseWords(callCause(build)), 'the hand-over\'s decide: waited for a state build, 12.1 s of 14.9 s')
   const unknown = { ...SHAPE, waits: { decide: { build: 100, rest: 14_000 } } }
-  assert.equal(callCauseWords(callCause(unknown)), 'the hand-over\'s decide: cause not known (no timed wait), 14.0 s of 14.9 s')
+  assert.equal(callCauseWords(callCause(unknown)), 'the hand-over\'s decide: cause not known, no timed wait, 14.0 s of 14.9 s')
   const flush = { ...SHAPE, action: 'checked', marks: { ctx: 10, action: 6718, answered: 6720 }, total: 6725, waits: { action: { flush: 3100, rename: 200, rest: 300 } } }
   assert.equal(callCauseWords(callCause(flush)), 'the store: flush, 3.1 s of 6.7 s')
   // A line written before B1718 reads by its part alone.
@@ -429,7 +429,7 @@ test('slowCause and board-slow name each slow action by that same cause; old lin
   const state = { lateCalls: [{ at: at - 5000, ms: 14_926 }, { at: at - 4000, ms: 12_340 }], slowCause: { ...cause, build: 'thread' } }
   const evidence = rule.check(buildView({ state, items: new Map(), now: at }), { seen: new Map(), observed: [] })[0].evidence
   assert.match(evidence, /slow turn-ended: the hand-over's decide \d+% \(waited for a state build \d+% of it\) of 2 calls/)
-  assert.match(evidence, /slow partner-answer: the store \d+% \(cause not known \(no timed wait\) \d+% of it\) of 1 call/)
+  assert.match(evidence, /slow partner-answer: the store \d+% \(cause not known, no timed wait \d+% of it\) of 1 call/)
   assert.match(evidence, /slow take: the store \d+% of 1 call/)
   assert.match(evidence, /by the file probes 1 waited for node's file threads/)
 })
@@ -571,10 +571,10 @@ test('chat 1\'s review, finding 4: a state thread a call\'s build starts is made
 })
 
 test('chat 1\'s review, finding 11: one rule for a wait\'s words, with its share', () => {
-  assert.equal(waitWords('build', 82), 'waited for a state build 82% of it')
-  assert.equal(waitWords('rest'), 'cause not known (no timed wait)')
-  assert.equal(waitWords('rest', 80), 'cause not known (no timed wait) 80% of it')
-  assert.equal(waitWords('flush'), 'flush')
+  assert.equal(callWaitWords('build', 82), 'waited for a state build 82% of it')
+  assert.equal(callWaitWords('rest'), 'cause not known, no timed wait')
+  assert.equal(callWaitWords('rest', 80), 'cause not known, no timed wait 80% of it')
+  assert.equal(callWaitWords('flush'), 'flush')
 })
 
 test('two kinds that cross in decide: a queue wait inside a build each count whole, rest the time neither ran', async () => {
@@ -602,4 +602,71 @@ test('two kinds that cross in decide: a queue wait inside a build each count who
   const line = trace.end()
   assert.deepEqual(line.waits.decide, { queue: 2500, build: 3000, rest: 100 })
   assertShape(line)
+})
+
+test('chat 1\'s short check R2: runLater (callTrace.mjs runLaterOf) launches a loop run outside the call; server.mjs launches every one so', async () => {
+  const { loopRecord } = await import('../src/loops.mjs')
+  const { runLaterOf } = await import('../src/callTrace.mjs')
+  const { tracer, step, now } = rig()
+  const runLater = runLaterOf(loopRecord({ now }))
+  let fired = null
+  const line = await oneCall(tracer, async () => {
+    await inTurn('C:/store-later', async () => {
+      // A loop run fired from inside the call's own turn: it queues behind that turn and reads the store 50 ms.
+      runLater('guard', () => {
+        fired = inTurn('C:/store-later', () => waitPart('store', () => step(50)))
+        return fired
+      })
+      await step(300)
+    })
+  }, { step })
+  await fired
+  assert.equal(line.waits.action.store, undefined, JSON.stringify(line.waits))
+  assert.equal(line.waits.action.queue, 0, JSON.stringify(line.waits))
+  // The real sites: no loop run fired by hand in server.mjs; each through runLater, which is runLaterOf's; the savers' timers armed outside.
+  const { readFile } = await import('node:fs/promises')
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
+  assert.doesNotMatch(server, /void loops\.run\(/)
+  assert.match(server, /\n {2}const runLater = runLaterOf\(loops\)\n/)
+  for (const name of ['rethink-free', 'guard', 'app-account-ask', 'state-revalidate', 'golive-line', 'autopilot', 'opener']) assert.ok(server.includes(`runLater('${name}', `), name)
+  assert.match(server, /const wakesChanged = \(\) => \{\n[^\n]*\n {4}outsideCall\(\(\) => wakesSave\?\.changed\(\)\)/)
+  assert.match(server, /if \(entryAfter !== entryBefore\) outsideCall\(\(\) => reportsSave\?\.changed\(\)\)/)
+  const callTrace = await readFile(new URL('../src/callTrace.mjs', import.meta.url), 'utf8')
+  assert.match(callTrace, /export const runLaterOf = loops => \(name, run\) => outsideCall\(\(\) => void loops\.run\(name, run\)\)/)
+})
+
+test('chat 1\'s short check R3: a decide waiting for the outbox\'s kept write counts it as write; one that never ends, up to its limit', async () => {
+  const { fileStore, KEPT_WRITE_MS } = await import('../src/store.mjs')
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  for (const [name, ends] of [['4 s', true], ['never', false]]) {
+    const { tracer, step, clock } = rig()
+    const timers = []
+    const time = { now: () => clock.t, after: (ms, run) => { const one = { at: clock.t + ms, run }; timers.push(one); return () => { one.run = null } } }
+    const due = () => { for (const one of timers) if (one.run !== null && one.at <= clock.t) { const run = one.run; one.run = null; run() } }
+    const dir = await mkdtemp(join(tmpdir(), 'b1718-kept-'))
+    try {
+      const write = held()
+      const store = await fileStore(dir, SENT, { time, append: () => write.promise })
+      const trace = tracer.open({ request: idAt(clock.t), arrived: clock.t })
+      trace.set({ action: 'turn-ended' })
+      await trace.within(async () => {
+        trace.mark('ctx')
+        trace.mark('action')
+        const said = store.sayKept([{ id: `w-${name}`, to: 'Worker 1', text: 'go on', at: clock.t, state: 'waiting' }])
+        await step(ends ? 4000 : KEPT_WRITE_MS)
+        if (ends) write.done()
+        due()
+        await said
+        trace.mark('decide')
+      })
+      const line = trace.end()
+      assert.equal(line.waits.decide.write, ends ? 4000 : KEPT_WRITE_MS, `${name}: ${JSON.stringify(line.waits)}`)
+      assert.equal(callCause({ ...line, total: line.marks.answered }).wait, 'write', name)
+      write.done()
+    } finally {
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+    }
+  }
 })
