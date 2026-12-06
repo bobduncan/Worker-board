@@ -59,7 +59,7 @@ function boardOn(dir, { clock = { now: T0 }, listing = () => [], spare = [], mor
 // ---- cpu.json is read once, and a file that is held is not "no Away"
 test('cpu.json is one read: tried again while it is held; only a file that is not there, or broken, keeps nothing; any other error is thrown', async t => {
   const file = join(await folder(t), 'cpu.json')
-  const nothing = { level: 'low', at: null, who: null, away: null }
+  const nothing = { level: 'low', at: null, who: null, away: null, ended: null }
   assert.deepEqual(await readKept(file, 'low'), nothing, 'not there')
   await writeFile(file, '{ broken')
   assert.deepEqual(await readKept(file, 'low'), nothing, 'broken')
@@ -69,7 +69,7 @@ test('cpu.json is one read: tried again while it is held; only a file that is no
   for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
     let reads = 0
     const read = async () => { reads += 1; if (reads < 3) throw busy(code); return text }
-    assert.deepEqual(await readKept(file, 'low', read), { level: 'full', at: 5, who: 'x', away: AWAY }, code)
+    assert.deepEqual(await readKept(file, 'low', read), { level: 'full', at: 5, who: 'x', away: AWAY, ended: null }, code)
     assert.equal(reads, 3)
     await assert.rejects(readKept(file, 'low', async () => { throw busy(code) }), { code })
   }
@@ -91,7 +91,7 @@ test('a board start while cpu.json is held: its own Normal comes first and waits
   await board.pair.sync(AWAY, null)
   assert.equal(board.calls.filter(one => one === 'read').length, 1, 'level, time, who and Away from one read')
   assert.equal(board.calls.filter(one => one === 'set').length, 0, 'its own Normal is not set again')
-  assert.deepEqual(board.heard, [{ level: 'full', since: 5, who: 'x', away: AWAY }])
+  assert.deepEqual(board.heard, [{ level: 'full', since: 5, who: 'x', away: AWAY, ended: null }])
   assert.deepEqual([board.stops, board.starts], [[], []], 'the running keepers go on')
 })
 
@@ -109,7 +109,7 @@ test('what is kept is told before the board\'s own priority is set, which is sti
     const pass = board.limiter.apply()
     for (let turn = 0; turn < 20 && board.heard.length === 0; turn += 1) await new Promise(done => setImmediate(done))
     assert.deepEqual(order, ['set', 'read'])
-    assert.deepEqual(board.heard, [{ level: kept.level, since: 5, who: 'x', away: kept.away ?? null }])
+    assert.deepEqual(board.heard, [{ level: kept.level, since: 5, who: 'x', away: kept.away ?? null, ended: null }])
     assert.deepEqual([board.limiter.view().level, board.limiter.view().away], [kept.level, kept.away ?? null])
     release([99])
     await pass
