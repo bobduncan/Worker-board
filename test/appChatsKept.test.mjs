@@ -153,7 +153,8 @@ test('the parse version follows the code the parse depends on: a copy changed in
   const copy = async (name, change = null) => {
     const folder = join(root, 'copies', name)
     await mkdir(folder, { recursive: true })
-    for (const file of ['appChats.mjs', 'files.mjs', 'write.mjs']) await cp(new URL(file, source), join(folder, file))
+    // B1718: write.mjs times its file calls for the work call under way (callTrace.mjs), so the copy takes that module too.
+    for (const file of ['appChats.mjs', 'files.mjs', 'write.mjs', 'callTrace.mjs']) await cp(new URL(file, source), join(folder, file))
     if (change !== null) {
       const text = await readFile(join(folder, change.file), 'utf8')
       assert.equal(text.split(change.from).length, 2, `one place in ${change.file}: ${change.from}`)
