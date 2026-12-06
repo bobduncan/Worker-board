@@ -106,6 +106,10 @@ const inMinute = ago(29) + 20_000
 test('a word of before B1716 written after the second failure of its minute told that one: nothing more goes', () => {
   for (const at of [inMinute, ago(4)]) assert.deepEqual(play([second], 'turn-ended', [old(second, { at })]), [], 'told for the newest')
 })
+test('a word of before B1716 with other words, written after the minute of two failures, told the newest; within it, not', () => {
+  assert.deepEqual(play([second], 'turn-ended', [old(second, { line: 'x', at: ago(4) })]), [])
+  assert.deepEqual(play([second], 'turn-ended', [old(second, { line: 'x', at: inMinute })]), [`${K1} #2`])
+})
 test('a word of before B1716 written between the two failures lets the second one get its own word', () => {
   assert.deepEqual(play([first], 'turn-ended', [old(first, { at: inMinute })]), [])
   assert.deepEqual(play([second], 'turn-ended', [old(first, { at: inMinute })]), [`${K1} #2`])

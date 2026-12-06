@@ -303,22 +303,24 @@ export function checkPendingOf(items, name, prefix = '') {
  * before B1716 never goes again. Failed checks are counted by `boardCheckOf` alone (a re-run's "check run again by the board: failed" is
  * none); `failed` is the step's newest failed check (clearOwed.mjs `backStepsOf`). The id stays first (outboxSweep.mjs reads it).
  */
+const placeOf = (item, stamp) => historyOf(item).filter(line => boardCheckOf(line) === 'failed' && String(line).startsWith(`- ${stamp} `)).length
 function backKey(item, back) {
   const stamp = back.failed?.stamp
   if (!stamp) return `${back.id} ${back.at}`
-  const place = historyOf(item).filter(line => boardCheckOf(line) === 'failed' && String(line).startsWith(`- ${stamp} `)).length
+  const place = placeOf(item, stamp)
   return `${back.id} ${stamp}${place > 1 ? ` #${place}` : ''}`
 }
 
 /**
  * Whether the back word `word` tells the step's newest failed check (`key` its backKey). B1716 (chat 1's review, 1): a word without
  * `named` was written before B1716, with the minute alone, and told the newest failed check of its minute that stood then: this one
- * when it was written after that minute, or (within it) with this check's own words.
+ * when it was the only failed check of its minute, or was written after that minute, or (within it) with this check's own words.
  */
-function tellsCheck(word, key, id, failed) {
+function tellsCheck(word, key, id, failed, item) {
   const stamp = failed?.stamp
   if (word.named === true || !stamp) return word.back === key
   if (word.back !== `${id} ${stamp}`) return false
+  if (placeOf(item, stamp) < 2) return true
   return word.line === backWords(id, failed) || sinceMs(stamp) + MIN <= word.at
 }
 
@@ -591,7 +593,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const id = valueOf(waitingBack, 'Id')
     const isChecking = boardCheckPending(waitingBack) || checkingStepsOf(items, name, prefix).some(one => one.id === id)
     const standing = backStepsOf(items, name, prefix).find(one => one.id === id)
-    if (waitsOnOf(waitingBack) !== null || isChecking || (standing !== undefined && !tellsCheck(last, backKey(waitingBack, standing), id, standing.failed))) {
+    if (waitsOnOf(waitingBack) !== null || isChecking || (standing !== undefined && !tellsCheck(last, backKey(waitingBack, standing), id, standing.failed, waitingBack))) {
       return result(isChecking ? STATES.CHECKING : STATES.WORKING, null, { step: id, close: last.id })
     }
   }
@@ -625,11 +627,11 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const failed = back.failed ?? reportCheckFailedOf(items.get(back.id))
     const key = backKey(items.get(back.id), back)
     if (waitsOnOf(items.get(back.id)) !== null) {
-      const stale = [...envelopes.filter(one => one.state === 'waiting' && typeof one.back === 'string' && tellsCheck(one, key, back.id, failed)), ...resumes.filter(one => one.state === 'waiting' && markerStep(one.resume) === back.id)][0] ?? null
+      const stale = [...envelopes.filter(one => one.state === 'waiting' && typeof one.back === 'string' && tellsCheck(one, key, back.id, failed, items.get(back.id))), ...resumes.filter(one => one.state === 'waiting' && markerStep(one.resume) === back.id)][0] ?? null
       return result(STATES.WORKING, null, { step: back.id, takeBack: takenBack, ...(stale === null ? {} : { close: stale.id }) })
     }
     const isIn = one => !CLOSED.includes(one.state) || one.outcome?.typed === true || Number.isFinite(one.deliveredAt) || Number.isFinite(one.netAt)
-    const told = envelopes.filter(one => typeof one.back === 'string' && tellsCheck(one, key, back.id, failed) && isIn(one))
+    const told = envelopes.filter(one => typeof one.back === 'string' && tellsCheck(one, key, back.id, failed, items.get(back.id)) && isIn(one))
     // Chat 1's decision (2), point 2: also one still on its way (waiting or taken, not closed untyped): the same news never comes twice.
     const goneOn = resumes.some(one => markerStep(one.resume) === back.id && Number.isFinite(one.at) && one.at >= back.checkAt && (['delivered', 'waiting', 'taken'].includes(one.state) || one.outcome?.typed === true))
     const cannotTell = worker.state === 'off' || (worker.asleep === true && report?.state === 'busy') || isWakeFailed
