@@ -56,8 +56,10 @@ A limit reading over 30 min old while a worker works (the limits line says "(old
 limit at 80% or more, or the weekly at 90% or more; the board starts no sweep for an old low reading): look the limits up once,
 before anything else, with the app's usage tool `mcp__ccd_session_mgmt__get_usage`. It is a deferred tool: load it first
 with ToolSearch, query `select:mcp__ccd_session_mgmt__get_usage`, then call it with no arguments. The board reads that
-answer as a chat reading and keeps the newest reading of each limit itself, so it stands although your conversation is
-cleared right after, and the age starts again. While the person pauses all chats no sweep runs for it: nothing spends
+answer as a chat reading and keeps the readings itself (by the Claude account the app was on, B1725), so it stands although
+your conversation is cleared right after, and the age starts again. A limits line that says "no reading" has no figure whose
+window still runs (or the account in use names no such limit): nothing to look up for it; one that says "a lookup on the account
+in use ends it" stands by another account's figure, and the board looks the limits up itself soon after a switch. While the person pauses all chats no sweep runs for it: nothing spends
 then, and a reset is known by its time. The rule old-limit-reading raises an incident for a limit that is still old,
 over 60 min, once per limit, and only when its last reading is near a stop (the 5-hour limit at 80% or more, or the
 weekly at 90% or more). For an old low reading (X47, X55, X56: readings of 2% and 64%) file nothing: it changes no

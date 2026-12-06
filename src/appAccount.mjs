@@ -1,5 +1,6 @@
 // B1273 (F36a, 2026-11-19, the person: "I want to be able to switch accounts often"): which Claude account the desktop app is
-// on now, which account the board's chats live in, and the hold while the two differ.
+// on now, which account the board's chats live in, and the hold while the two differ. B1725: also which account the app was on
+// without a gap (`seenNext`, as a short key, never the id), so each limit reading is known as that account's (src/limits.mjs).
 //
 // The signal (never a guess): the app writes the account it is signed in with to its own `config.json` as
 // `lastKnownAccountUuid` (the reimport-chats skill picks its target the same way). On 2026-11-19 the file's time matched the

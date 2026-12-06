@@ -1157,7 +1157,10 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
 - *The bar.* In the head, in the title's row, once: the 5-hour limit with its figure, its reset and how long that
   is; the week smaller beside it; and how old the figure is (marked when older than 20 minutes). Calm below 80%
   (`limitWarnPercent`), a warning colour from there, and at 100%, or while a stop's reset is ahead, "Limit reached"
-  with when work goes on. After a known reset with no figure since, the bar is empty and says since when.
+  with when work goes on. B1725 (chat 1's point 11): a limit without a reading (its window is over, or the account in use names no
+  such limit) says "no reading", with no percent and no time, in the head, the simple view and the health summary; the head says
+  it for the 5-hour limit also when only the week was ever read. Inside, `used` is then null and `resetAt` says when the limit
+  ended (the rule that counts waits from a limit's end, `limitEndOf`, and a suspended lane's `heldUntil` read it).
 - *The week's stop line (B742, the fix of X95 and X96).* The person's rule (2026-10-19) stops all work at 98% of the week,
   so the week counts full from `weekStopAt` (config.json, 98; a missing or wrong value reads 98). That one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the rules that skip a full limit
   and the bar's "(full)" follow. At the stop line the board types each working worker once per week (`say.mjs`
@@ -1178,7 +1181,7 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   5-hour limit counted full only at 100. It now counts full from `fiveHourStopAt` (config.json, 95; a missing or wrong value
   reads 95) while its reset is more than `fiveHourStopMinutes` (10) away; within 10 min of the reset it hands out as before,
   and at 100 it is full always. A reset no chat read counts as far off (the line holds on a guess rather than spend extra
-  usage). The same one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the starts, the spawns, the rules
+  usage), for one window's length at most (B1725, below). The same one level (`limits.mjs`, `stopAt` beside `level`) is what the hand-out, the starts, the spawns, the rules
   that skip a full limit and the "(full)" follow, as for the week. At the line the board types each working worker once per
   window (`say.mjs` `fiveHourStopDue`, command `five-hour-stop`, the board's own word; a word sent inside the window the
   reset ends counts for it): "The 5-hour limit reached the stop line (95%): bring your work to a safe point (commit,
@@ -1191,6 +1194,42 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   the hand-out holds; at 94, or at 96 with the stop line set to 97, nobody is told; without the server's call that types
   the word it fails.)
   The word goes only to a worker that holds a step not yet reported (B771: see the week's stop line above).
+- *Whose figure, and how long it counts (B1725, chat 1, 2026-12-01: the page showed "5-hour limit 0% used, reset at 14:40" of
+  27 November days later; a figure of 97% whose reset nobody read stopped all work for good, and one of another account kept
+  the work stopped after a switch).* `src/limits.mjs` `limitOf`, with chat 1's three guarantees: if in doubt the stop stays; the
+  stop lines do not change and no paid extra usage is spent; switches are tested both ways in their real order.
+  - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
+    else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
+    the work by it. A reset older than a figure says nothing of it.
+  - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
+    app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
+    account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
+    seconds late, B1273); a board start, a failed read or a gap of over a minute (`SEEN_GAP_MS`) begins anew. The account is read
+    with every store read, at least every 30 s by the reconciler, page or not. Any other reading is nobody's: it can start or keep
+    a stop, never end one. Where no account was ever known (no app file), every reading is the one account's, as before.
+  - *What ends a stop before its window ends:* a newer, clear, low reading (below the line, or, for the 5-hour limit only, an
+    answer that gives the week's figure and names only weekly windows: `readingOfAnswer` `isNone`; a window without a figure or
+    with a name the board does not know ends nothing; a sample never says it) of the account in use, or of the stop's own
+    account. Each account keeps its own stop: back on it before its reset, it counts again at once. A reading asked before the stop
+    (a late answer) ends nothing. The app's stop of a chat counts as 100% and follows the same rule; its lane is lifted (`pauseLifted`
+    on the limit's `clear`, the account in use's newest reading) only below the stop line; a worker's own pause for the 5-hour
+    limit also ends when the account in use first names no such limit after it.
+  - *The end that does not move (point 5):* with an answer every 10 minutes, the limit's end (`resetAt`) is the FIRST answer
+    without the limit after the newest figure of any account; the newest only says it still holds.
+  - *Kept* (`keptReadings`, the project's `limit-readings.json`): for each account and for nobody's, each window's newest figure, its
+    newest at or over the stop line and its newest that names a reset (so a later sample keeps its window's end), and the newest
+    answer without the 5-hour limit with `since` the first. The app's samples go in too (`usageSamples`: a sample gives what it
+    names, also only the week). An entry older than 8 days goes (`KEEP_MS`). A board before B1725 reads the file's figures
+    newest per window and leaves the rest (a rollback keeps the newest figure at the line; its own write drops the accounts, which
+    then read as nobody's).
+  - *A lookup soon after a switch* (`hands.mjs` `usageDue`, point 9): from a minute after the app came on its account until the
+    board kept a reading of that account taken since, at most every 2 minutes (also once after each board start); otherwise the
+    other account's stop would last until the next 10-minute lookup. The health summary marks a stop that stands only by a
+    reading that is not the account in use's ("a lookup on the account in use ends it", `byOther`).
+  - *What failing looks like:* work goes on although the account in use is at or over the line, also just after a switch back; or
+    the board says "Limit reached" or holds the work over 15 minutes after the account in use showed room or named no such limit.
+    Trials: `logs/old-limit-trial/` (README); tests `test/oldLimit.test.mjs` (the 11 stories, the real switches, the doubts) and
+    `test/oldLimitBoard.test.mjs` (a running board through a switch and back).
 - *Suspended.* A state of its own, in place of working or free, in two cases. The app stopped the chat at the
   limit: its line is the last thing in the transcript, and names the time. Or a worker paused by itself: its last
   word to the main chat says in its first line "paused for the limit", with "until HH:MM" when it knows, and its
@@ -1201,7 +1240,8 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   clock time after it). A note's pause stands until, after the note's minute, the chat uses a tool of its own work or
   sends the main chat a message: its card, the work tool, the app's recap and a look at the limits are no work.
   B312: a worker's own pause also ends early once a reading of the limits taken after it (the board's own: the app's
-  usage file, a chat's look at its limits; `src/limits.mjs`, `pauseLifted`) shows the window it paused for back: that
+  usage file, a chat's look at its limits; `src/limits.mjs`, `pauseLifted`; B1725: a clear reading, the account in use's, never a
+  nobody's, and for the 5-hour limit also an answer that names no such limit) shows the window it paused for back: that
   window began after the pause (its reset time minus its length lies past the pause's start), or its use is below the
   percent the note names for it (the figure after "5-hour" or "week", else the only one; below 50% when it names
   none). Then the chat counts as not paused at all: free, or between two turns, with the hand-out and the "may wait

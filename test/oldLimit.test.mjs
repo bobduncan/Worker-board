@@ -421,3 +421,13 @@ test('without a reading `used` is null, with the end in resetAt; the answer with
   assert.deepEqual([after.fiveHour.used, after.fiveHour.noneAt, after.fiveHour.resetAt, after.fiveHour.level, after.fiveHour.byOther], [null, at(13), at(13), 'ok', undefined])
   assert.deepEqual(after.fiveHour.clear, { at: at(13), used: null, resetsAt: null, isNone: true })
 })
+
+test('the health summary says "no reading" with no percent and no time, and when a stop stands by another account\'s reading', async () => {
+  const { healthSummary } = await import('../src/supervisor/health.mjs')
+  const { buildView } = await import('../src/supervisor/view.mjs')
+  const lineOf = limits => /5-hour limit[^\n]*/.exec(healthSummary(buildView({ state: { chats: [] }, limits, pause: null, now: at(100) })))?.[0]
+  const words = lineOf({ fiveHour: { used: null, at: at(13), resetsAt: null, resetAt: at(13), level: 'ok', stopAt: 95, noneAt: at(13) }, week: { used: null, at: at(20), resetsAt: null, resetAt: at(20), level: 'ok', stopAt: 98 } })
+  assert.equal(words, '5-hour limit: no reading (the account in use names no such limit); weekly limit: no reading')
+  const other = lineOf({ fiveHour: { used: 97, at: at(90), resetsAt: null, resetAt: null, level: 'full', stopAt: 95, byOther: true }, week: null })
+  assert.match(other, /97% used \(full\).*a lookup on the account in use ends it/)
+})

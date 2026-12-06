@@ -2,6 +2,8 @@
 // machine already. The percentages are in a file the app keeps for its own usage card. The time a limit resets is
 // in a transcript: where a chat looked its limits up, and where the app stopped a chat at the limit. Everything
 // here is a pure function of those texts.
+// B1725: a figure counts only for its own window and its own Claude account (limitOf): before its window ends, only a clear,
+// newer, low reading of the account in use (or of the stop's own account) ends a stop; if in doubt, the stop stays.
 
 import { endsTurn, hasToolResult, resultText, textOf } from './transcript.mjs'
 
