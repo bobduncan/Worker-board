@@ -104,3 +104,15 @@ test('the person\'s home is CODEX_HOME of the environment, else ~/.codex; the cl
   const home = cleanCodexHome()
   assert.ok(!slash(home).startsWith(board), `${home} lies inside the board's folder`)
 })
+
+test('B1789: the clean home goes by LOCALAPPDATA at each use, never as it was when this file loaded (a board under test moves it)', { skip: process.platform !== 'win32' ? 'Windows only' : false }, async t => {
+  const root = await mkdtemp(join(tmpdir(), 'codex-home-at-use-'))
+  const before = process.env.LOCALAPPDATA
+  t.after(async () => {
+    process.env.LOCALAPPDATA = before
+    await rm(root, { recursive: true, force: true })
+  })
+  process.env.LOCALAPPDATA = join(root, 'local')
+  await prepareCodexHome({ userHome: join(root, 'user') })
+  assert.ok((await stat(join(root, 'local', 'worker-board', 'codex-home'))).isDirectory(), 'made under the LOCALAPPDATA of the moment')
+})

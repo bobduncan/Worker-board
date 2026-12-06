@@ -357,6 +357,8 @@ export function runTests({
   eventsFile = null,
   // F129: the files start in the order given (a go-live's main run: the longest first), through ORDERED_RUN in place of node --test.
   ordered = false,
+  // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
+  remove = rmSync,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -468,12 +470,12 @@ export function runTests({
         // no reporter's lines: no times
       }
       try {
-        rmSync(apps, { recursive: true, force: true })
+        remove(apps, { recursive: true, force: true })
       } catch {
         // a file still held: Temp keeps it
       }
       try {
-        if (folder !== null) rmSync(folder, { recursive: true, force: true })
+        if (folder !== null) remove(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
       }

@@ -49,6 +49,14 @@ test('a keeper start-board.mjs starts through WMI under test is a test board, an
   const port = await freePort()
   // No project (so no PC list of boards is written), no app folder: the board searches for one.
   writeFileSync(join(board, 'config.json'), JSON.stringify({ name: 'b1789', project: '', port, gamePort: await freePort(), gameRepo: '' }))
+  // The copy's server.mjs records, right after testAppsHome, what each of its processes (the keeper, the board) has: its arguments and
+  // its app folders (WMI gives the keeper the logon environment, so only its own record shows what it does with it).
+  const probe = join(board, 'data', 'probe.jsonl')
+  writeFileSync(join(board, 'src', 'b1789Probe.mjs'), `import { appendFileSync, mkdirSync } from 'node:fs'\nmkdirSync(${JSON.stringify(dirname(probe))}, { recursive: true })\nappendFileSync(${JSON.stringify(probe)}, JSON.stringify({ pid: process.pid, argv: process.argv.slice(2), roaming: process.env.APPDATA, local: process.env.LOCALAPPDATA }) + '\\n')\n`)
+  const server = readFileSync(join(board, 'server.mjs'), 'utf8')
+  const homeLine = "import './src/testAppsHome.mjs' // a test board's app folders in Temp (B1789)\n"
+  assert.ok(server.includes(homeLine))
+  writeFileSync(join(board, 'server.mjs'), server.replace(homeLine, `${homeLine}import './src/b1789Probe.mjs'\n`))
   const env = { ...startEnv(process.env), [TEST_APPS]: apps }
   for (const name of Object.keys(env)) if (name === 'WORKER_BOARD_START_ROUTE') delete env[name]
   t.after(async () => {
@@ -63,8 +71,20 @@ test('a keeper start-board.mjs starts through WMI under test is a test board, an
   assert.doesNotMatch(log, /A test board found the Claude app's folder/)
   const person = await appFolder(Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:WORKER_BOARD_TEST_APPS|NODE_TEST_CONTEXT)$/i.test(name))), 'win32')
   if (person !== null) assert.ok(!log.includes(person), `the person's folder ${person} in the board's log`)
-  const keepers = (await listNodeProcesses()).processes.filter(one => typeof one.commandLine === 'string' && one.commandLine.toLowerCase().includes(join(board, 'server.mjs').toLowerCase()))
-  assert.ok(keepers.some(one => one.commandLine.includes(`${TEST_APPS_ARG} ${apps}`)), keepers.map(one => one.commandLine).join('\n'))
+  // The keeper (its --log) and the board: each in its own folder in the test's, and neither holds the argument any more.
+  const seen = readFileSync(probe, 'utf8').trim().split('\n').map(line => JSON.parse(line))
+  const keeper = seen.find(one => one.argv.includes('--log'))
+  const child = seen.find(one => !one.argv.includes('--log'))
+  assert.ok(keeper !== undefined && child !== undefined, JSON.stringify(seen))
+  for (const one of [keeper, child]) {
+    assert.deepEqual([one.roaming, one.local], [join(apps, String(one.pid), 'Roaming'), join(apps, String(one.pid), 'Local')], `process ${one.pid}: its app folders in the test's own`)
+    assert.ok(!one.argv.includes(TEST_APPS_ARG), `process ${one.pid}: ${one.argv.join(' ')}`)
+  }
+  // The keeper's command line carries the folder (quoted when it holds a space); the board's does not.
+  const listed = (await listNodeProcesses()).processes.filter(one => typeof one.commandLine === 'string' && one.commandLine.toLowerCase().includes(join(board, 'server.mjs').toLowerCase()))
+  const line = pid => listed.find(one => one.pid === pid)?.commandLine ?? ''
+  assert.ok([`${TEST_APPS_ARG} ${apps}`, `${TEST_APPS_ARG} "${apps}"`].some(form => line(keeper.pid).includes(form)), line(keeper.pid))
+  assert.ok(line(child.pid) !== '' && !line(child.pid).includes(TEST_APPS_ARG), line(child.pid))
 })
 
 test('one owner per folder: a process that started a board and ended takes away only its own folder; the board takes its own at its end', async t => {

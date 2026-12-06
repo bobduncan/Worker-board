@@ -17,6 +17,7 @@ import { keeperCommandLine, startKeeper, wmiCreateScript } from '../src/keeperSt
 import { FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeTestArg } from '../src/testApps.mjs'
 import { findCodex } from '../src/codex.mjs'
 import { runTests } from '../tools/test.mjs'
+import { startsOf } from './boardStarts.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const named = file => relative(ROOT, file).replaceAll('\\', '/')
@@ -169,6 +170,30 @@ test('a test board never asks the Store for the person\'s Codex (it found the pe
   assert.equal(asked.length, 1, 'outside a test it asks')
 })
 
+test('the runner takes its app folder away also when its own events folder cannot be (held)', async () => {
+  const seen = []
+  const start = (program, args, options) => {
+    const child = new EventEmitter()
+    child.pid = 4243
+    seen.push(options.env[TEST_APPS])
+    setImmediate(() => child.emit('exit', 0))
+    return child
+  }
+  const held = []
+  const remove = (path, options) => {
+    if (path !== seen[0]) {
+      held.push(path)
+      throw Object.assign(new Error('held'), { code: 'EBUSY' })
+    }
+    rmSync(path, options)
+  }
+  const sink = new Writable({ write: (chunk, encoding, done) => done() })
+  assert.equal(await runTests({ files: ['test/a.test.mjs'], cores: 2, start, setPriority: () => {}, getPriority: () => 0, node: 'node.exe', env: {}, out: sink, err: sink, remove }), 0)
+  assert.equal(held.length, 1, 'its events folder could not be taken away')
+  assert.equal(existsSync(seen[0]), false, 'the app folder is gone all the same')
+  rmSync(held[0], { recursive: true, force: true })
+})
+
 /** The imports of `text` in their order, without its comments. */
 const importsOf = text => [...text.replace(/^[ \t]*\/\/.*$/gm, '').replace(/^[ \t]*\/\*[\s\S]*?\*\//gm, '').matchAll(/^\s*import\b(?:[^'"`;()]*?\bfrom)?\s*(['"])([^'"]+)\1/gm)].map(one => one[2])
 
@@ -207,151 +232,64 @@ test('a board\'s start under a direct run: its app folders in Temp, the person\'
 })
 
 /**
- * The tests' boards keep the marker: every start of server.mjs or start-board.mjs in test/ gives the board this process's environment
- * (none, or one made from process.env), or names the marker itself. A start is a call with an array (its program's words) that holds
- * the board's file, written out or through a name given it in that file (`const SCRIPT = join(..., 'start-board.mjs')`), also inside a
- * helper (spawnAsync). Its environment is followed through a name of the file (`const env = ...`, `env(board)`) and through a helper's
- * parameter to every call of that helper (runWatchingLog(args, env, words)). A start-board start that keeps it hands the marker to
- * its keeper (`--test-apps`, the WMI case below). A start with an environment of its own is named in KEEPS, with why it keeps it.
+ * The tests' boards keep the marker (test/boardStarts.mjs says how a start and its environment are read; what it cannot read is lost).
+ * A start that cannot be read is named here, with the call's first words and why it keeps the marker or is no start.
  */
-const KEEPS = new Map()
-/** An environment made from the test's own (a spread of it, startEnv's or cleanEnv's copy, or itself), or one that names the marker. */
-const KEPT = /\.\.\.\s*(?:process\.env\b(?!\s*\.)|startEnv\(process\.env\)|cleanEnv\(\)|outsideQueue\(process\.env\))|^\s*(?:startEnv\(process\.env\)|process\.env)\s*$|\bWORKER_BOARD_TEST_APPS\b/
+const KEEPS = [
+  { file: 'test/startBoard.test.mjs', call: 'spawnSync(process.execPath, [${JSON.stringify(SCRIPT)}', why: 'the shell script shellScript writes; jobKill runs it through tools/job-kill.ps1 with { ...startEnv(process.env), ...env }' },
+  { file: 'test/testOwner.test.mjs', call: "spawnSync(process.execPath, [join(folder, 'start-board.mjs')]", why: "the script written to run.mjs, run by spawn(process.execPath, [file], { env: { ...startEnv(process.env), TEMP, TMP } }); its boards are landWorld's made-up ones" },
+  { file: 'test/testOwner.test.mjs', call: "spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs')\")", why: 'a line of code the guard of that file compares, never run' },
+  { file: 'test/testOwner.test.mjs', call: "spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', x, join(ROOT, 'server.mjs'), '--demo'])", why: 'a line of code the guard of that file compares, never run' },
+  { file: 'test/windowsHide.test.mjs', call: "spawn(process.execPath, ['server.mjs'], {\"", why: 'lines of code the windowsHide guard reads, never run' },
+]
 
-/** From `open` (just after an opening bracket) to its closing one, strings skipped: the index after it. */
-function closeOf(text, open, pairs = '()') {
-  let depth = 1
-  let quote = null
-  let at = open
-  for (; at < text.length && depth > 0; at++) {
-    const one = text[at]
-    if (quote !== null) {
-      if (one === '\\') at++
-      else if (one === quote) quote = null
-    } else if (one === "'" || one === '"' || one === '`') quote = one
-    else if ('([{'.includes(one)) depth++
-    else if (')]}'.includes(one)) depth--
-  }
-  return at
-}
-/** An expression that starts at `from`: up to the first comma or closing bracket at its own depth. */
-function expressionAt(text, from) {
-  let depth = 0
-  let quote = null
-  for (let at = from; at < text.length; at++) {
-    const one = text[at]
-    if (quote !== null) {
-      if (one === '\\') at++
-      else if (one === quote) quote = null
-    } else if (one === "'" || one === '"' || one === '`') quote = one
-    else if ('([{'.includes(one)) depth++
-    else if (')]}'.includes(one)) {
-      if (depth === 0) return text.slice(from, at).trim()
-      depth--
-    } else if ((one === ',' || one === ';' || one === '\n') && depth === 0) return text.slice(from, at).trim()
-  }
-  return text.slice(from).trim()
-}
-
-/** The board starts of a file's `text`: `{ call, at }`, each call from its name to its closing bracket. */
-export function boardStarts(text) {
-  const names = [...text.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=[^\n;]*\b(?:server|start-board)\.mjs\b/g)].map(one => one[1])
-  const board = new RegExp(`\\[[^\\]]*(?:\\b(?:server|start-board)\\.mjs\\b${names.length > 0 ? `|\\b(?:${names.join('|')})\\b` : ''})`)
-  const out = []
-  for (const found of text.matchAll(/(?<!function\s+)\b[A-Za-z_$][\w$]*\s*\(/g)) {
-    const call = text.slice(found.index, closeOf(text, found.index + found[0].length))
-    if (board.test(call)) out.push({ call, at: found.index })
-  }
-  // The innermost: a test(...) or a helper's body around a start is no start of its own.
-  return out.filter(one => !out.some(other => other !== one && one.at <= other.at && other.at + other.call.length <= one.at + one.call.length))
-}
-
-/** The text that defines `name` last before `at` (a const or let, or a function, to its end), or null. */
-function definitionOf(text, name, at) {
-  const found = [...text.slice(0, at).matchAll(new RegExp(`\\b(?:(?:const|let|var)\\s+${name}\\s*=|function\\s+${name}\\s*\\()`, 'g'))].at(-1)
-  if (found === undefined) return null
-  const from = found.index + found[0].length
-  const body = text.indexOf('{', from)
-  return /^\s*(?:\(|[A-Za-z_$][\w$]*\s*=>)/.test(text.slice(from)) || found[0].startsWith('function') ? text.slice(found.index, closeOf(text, body + 1)) : expressionAt(text, from)
-}
-/** The function around `at` that has `name` among its parameters: its name, and where its parameter stands, or null. */
-function helperOf(text, name, at) {
-  const heads = [...text.slice(0, at).matchAll(/(?:function\s+([A-Za-z_$][\w$]*)\s*\(|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?\()/g)]
-  for (const head of heads.reverse()) {
-    const open = head.index + head[0].length
-    const shut = closeOf(text, open)
-    const params = text.slice(open, shut - 1)
-    // Only a function `at` stands in: its body (a block, or an arrow's expression) holds it.
-    const body = text.slice(shut).match(/^\s*(?:=>\s*)?([{(]?)/)
-    const end = body[1] === '' ? text.indexOf('\n', shut) : closeOf(text, shut + body[0].length)
-    if (at > end) continue
-    const index = params.split(',').findIndex(one => new RegExp(`^\\s*(?:\\{[^}]*\\b${name}\\b|${name}\\b)`).test(one) || new RegExp(`\\b${name}\\b`).test(one))
-    if (index >= 0) return { name: head[1] ?? head[2], index, open, destructured: params.split(',')[index].includes('{') }
-  }
-  return null
-}
-
-/** Whether the environment `expression` (as it stands at `at` in `text`) is the test's own, followed as the header says. */
-export function keptAt(text, expression, at, seen = new Set()) {
-  if (KEPT.test(expression)) return true
-  const name = expression.match(/^([A-Za-z_$][\w$]*)(?:\s*\(.*\))?$/s)?.[1]
-  if (name === undefined || seen.has(`${name}@${at}`)) return false
-  seen.add(`${name}@${at}`)
-  const helper = helperOf(text, name, at)
-  if (helper !== null && helper.name !== undefined) {
-    // A parameter: every call of its function gives one that is kept (or none, where it falls back to process.env).
-    const calls = [...text.matchAll(new RegExp(`(?<!function\\s+)\\b${helper.name}\\s*\\(`, 'g'))].filter(one => one.index + one[0].length !== helper.open)
-    return calls.length > 0 && calls.every(one => {
-      const args = []
-      for (let from = one.index + one[0].length; args.length <= helper.index;) {
-        const arg = expressionAt(text, from)
-        args.push(arg)
-        from = text.indexOf(arg, from) + arg.length
-        if (text[from] !== ',') break
-        from += 1
-      }
-      const given = args[helper.index]
-      // None given: the helper's own default (spawnAsync's is process.env); a destructured one ({ env }) goes by the whole object.
-      return given === undefined || given === '' || keptAt(text, given, one.index, seen) || (helper.destructured && /^\{/.test(given) && !/\benv\b/.test(given))
-    })
-  }
-  const defined = definitionOf(text, name, at)
-  return defined !== null && (KEPT.test(defined) || keptAt(text, defined.replace(/^[^=]*=\s*/, ''), at, seen))
-}
-
-/** Whether a board's start `call` (at `at` in `text`) keeps the test's environment. */
-export function keepsEnv(call, text = call, at = text.indexOf(call)) {
-  const key = call.match(/[{,]\s*env\s*:\s*/)
-  if (key !== null) return keptAt(text, expressionAt(call, key.index + key[0].length), at)
-  if (/[{,]\s*env\s*[,}]/.test(call)) return keptAt(text, 'env', at)
-  return true
-}
-
-test('every board a test starts keeps the test\'s environment, and so the marker, also through a name or a helper', () => {
+test('every board a test starts keeps the test\'s environment, and so the marker; a start that cannot be read is lost', () => {
   const walk = dir => readdirSync(dir, { withFileTypes: true }).flatMap(one => (one.isDirectory() ? walk(join(dir, one.name)) : [join(dir, one.name)]))
-  const starts = walk(join(ROOT, 'test')).filter(file => /\.m?js$/.test(file) && file !== fileURLToPath(import.meta.url)).flatMap(file => {
-    const text = readFileSync(file, 'utf8')
-    return boardStarts(text).map(one => ({ file: named(file), ...one, kept: keepsEnv(one.call, text, one.at) }))
-  })
-  assert.ok(starts.length > 70, `the check finds the boards' starts: ${starts.length}`)
-  assert.ok(starts.filter(one => one.file === 'test/startBoard.test.mjs').length >= 10, 'also those through SCRIPT and spawnAsync')
-  const own = [...new Set(starts.filter(one => !one.kept).map(one => `${one.file}: ${one.call.slice(0, 120)}`))].sort()
-  assert.deepEqual(own.filter(one => !KEEPS.has(one.split(':')[0])), [], 'a test starts a board with an environment of its own: give it {...process.env, ...}, or name it in KEEPS with why it keeps the marker')
+  const own = new Set([fileURLToPath(import.meta.url), join(ROOT, 'test', 'boardStarts.mjs')])
+  const starts = walk(join(ROOT, 'test')).filter(file => /\.m?js$/.test(file) && !own.has(file)).flatMap(file => startsOf(readFileSync(file, 'utf8')).map(one => ({ file: named(file), ...one })))
+  assert.ok(starts.length > 80, `the check finds the boards' starts: ${starts.length}`)
+  for (const [file, least] of [['test/startBoard.test.mjs', 12], ['test/testOwner.test.mjs', 5], ['test/testAppsKeeper.test.mjs', 2], ['test/cpuStartIdle.test.mjs', 3]]) {
+    assert.ok(starts.filter(one => one.file === file).length >= least, `${file}: also its starts through SCRIPT, a helper, a script or a positional env`)
+  }
+  const kept = one => KEEPS.some(keep => keep.file === one.file && one.call.startsWith(keep.call))
+  const lost = starts.filter(one => !one.kept && !kept(one)).map(one => `${one.file}: ${one.call.replace(/\s+/g, ' ').slice(0, 140)}`)
+  assert.deepEqual(lost, [], 'a test starts a board with an environment the check cannot read as the test\'s own: give it {...process.env, ...} where it is read, or name it in KEEPS with why it keeps the marker')
+  const unused = KEEPS.filter(keep => !starts.some(one => one.file === keep.file && one.call.startsWith(keep.call) && !one.kept))
+  assert.deepEqual(unused, [], 'a KEEPS line that names no lost start: take it out')
+})
 
-  // The check itself.
-  const kept = text => boardStarts(text).map(one => keepsEnv(one.call, text, one.at))
-  assert.deepEqual(kept("spawn(process.execPath, [join(board, 'server.mjs')], { env: { ...process.env, X: '1' } })"), [true])
-  assert.deepEqual(kept("spawn(process.execPath, [join(board, 'server.mjs')], { stdio: 'ignore' })"), [true])
-  assert.deepEqual(kept("spawn(process.execPath, [join(board, 'server.mjs')], { env: { PATH: process.env.PATH } })"), [false])
-  assert.deepEqual(kept("spawn(process.execPath, [join(board, 'server.mjs')], { env: { ...own, WORKER_BOARD_TEST_APPS: join(home, 'apps') } })"), [true])
+test('the start check itself: what it reads, what it follows, and what it counts as lost', () => {
+  const verdicts = text => startsOf(text).map(one => one.kept)
   const script = "const SCRIPT = join(HERE, '..', 'start-board.mjs')\n"
-  assert.deepEqual(kept(`${script}const said = await spawnAsync(process.execPath, [SCRIPT, '--demo'], { env: startEnv(process.env) })`), [true])
-  assert.deepEqual(kept(`${script}const said = await spawnAsync(process.execPath, [SCRIPT, '--demo'], { env: { PATH: process.env.PATH } })`), [false], 'a SCRIPT start with a fresh env')
-  assert.deepEqual(kept(`${script}const env = { ...process.env, A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [true])
-  assert.deepEqual(kept(`${script}const env = { A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [false])
-  assert.deepEqual(kept(`${script}const env = board => ({ ...startEnv(process.env), B: board })\nspawn(process.execPath, [SCRIPT], { env: env(b) })`), [true])
-  const helper = calls => `${script}async function runWatchingLog(args, env, words) {\n  return spawnAsync(process.execPath, [SCRIPT, ...args], { env })\n}\n${calls}`
-  assert.deepEqual(kept(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env), X: '1' }, 'w')\nawait runWatchingLog([], startEnv(process.env), 'v')")), [true])
-  assert.deepEqual(kept(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env) }, 'w')\nawait runWatchingLog([], { PATH: 'x' }, 'v')")), [false], 'one call of the helper with an env of its own')
-  assert.deepEqual(boardStarts(`${script}const x = join(SCRIPT, 'a')\ncp(join(ROOT, 'server.mjs'), to)\nspawn('git', ['status'])`), [], 'a path, a copy and git are no start')
+  // Direct starts of this process.
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], { env: { ...process.env, X: '1' } })"), [true])
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], { stdio: 'ignore' })"), [true], 'none given: inherited')
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')])"), [true])
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], { env: { PATH: process.env.PATH } })"), [false])
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], { env: { ...own, WORKER_BOARD_TEST_APPS: join(home, 'apps') } })"), [true])
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], { env: { ...own, WORKER_BOARD_TEST_APPS: '' } })"), [false], 'an empty marker')
+  assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], options)"), [false], 'options it cannot read')
+  assert.deepEqual(verdicts("const options = { cwd: x }\nspawn(process.execPath, [join(board, 'server.mjs')], options)"), [true], 'an options variable, followed')
+  // Through a name of the file, a const, a function.
+  assert.deepEqual(verdicts(`${script}const said = await spawnAsync(process.execPath, [SCRIPT, '--demo'], { env: startEnv(process.env) })\nfunction spawnAsync(command, args, { timeout = 1, env = process.env } = {}) { return spawn(command, args, { env }) }`), [true])
+  assert.deepEqual(verdicts(`${script}spawn(process.execPath, [SCRIPT, '--demo'], { env: { PATH: process.env.PATH } })`), [false], 'a SCRIPT start with a fresh env')
+  assert.deepEqual(verdicts(`${script}const env = { ...process.env, A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [true])
+  assert.deepEqual(verdicts(`${script}const env = { A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [false])
+  assert.deepEqual(verdicts(`${script}const env = board => ({ ...startEnv(process.env), B: board })\nspawn(process.execPath, [SCRIPT], { env: env(b) })`), [true])
+  assert.deepEqual(verdicts(`${script}function coldEnv(board) {\n  const env = { ...process.env, B: board }\n  return env\n}\nspawn(process.execPath, [SCRIPT], { env: coldEnv(b) })`), [true])
+  // A helper of the file: its parameter, followed to every call.
+  const helper = calls => `${script}function spawnAsync(command, args, { env = process.env } = {}) { return spawn(command, args, { env }) }\nasync function runWatchingLog(args, env, words) {\n  return spawnAsync(process.execPath, [SCRIPT, ...args], { env })\n}\n${calls}`
+  assert.deepEqual(verdicts(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env), X: '1' }, 'w')\nawait runWatchingLog([], startEnv(process.env), 'v')")), [true])
+  assert.deepEqual(verdicts(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env) }, 'w')\nawait runWatchingLog([], { PATH: 'x' }, 'v')")), [false], 'one call of the helper with an env of its own')
+  // Chat 1's three shapes (the short check of 9c620846, finding A): each lost.
+  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--demo'], { PATH: 'x' })`), [false], 'a positional env')
+  assert.deepEqual(verdicts(`const script = \`spawnSync(process.execPath, [${JSON.stringify('C:\\b\\start-board.mjs')}], {})\`\nspawn(process.execPath, ['-e', script], { env: { PATH: 'x' } })`), [false, false], 'a start in a script run with an env of its own')
+  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--demo'],\n  { PATH: 'x' },\n  'w')")), [false], 'a helper call over several lines')
+  // And their kept forms.
+  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--demo'], startEnv(process.env))`), [true])
+  assert.deepEqual(verdicts(`const script = \`spawnSync(process.execPath, [${JSON.stringify('C:\\b\\start-board.mjs')}], {})\`\nspawn(process.execPath, ['-e', script], { env: env(board) })\nconst env = board => ({ ...process.env, B: board })`), [false, false], 'env(board) defined after the start is not read')
+  assert.deepEqual(verdicts("writeFileSync(file, `spawnSync(process.execPath, ['C:/b/start-board.mjs'])`)"), [false], 'a start in a string nothing here runs')
+  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--demo'],\n  startEnv(process.env),\n  'w')")), [true])
+  assert.deepEqual(verdicts("unknownHelper([join(board, 'server.mjs')], {})"), [], 'a call that starts nothing (no function of the file, not node\'s) is no start')
+  assert.deepEqual(verdicts(`${script}const x = join(SCRIPT, 'a')\ncp(join(ROOT, 'server.mjs'), to)\nspawn('git', ['status'])\nconst words = ['server.mjs', /'x/]`), [], 'a path, a copy, git and a list are no start')
 })

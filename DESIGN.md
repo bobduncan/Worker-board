@@ -11846,11 +11846,17 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   not set), ~/.codex (a picture job copies its login) and the Codex on the PATH: they go by the home folder and PATH, not these two
   variables. A follow-up step gives test boards CLAUDE_CONFIG_DIR and CODEX_HOME in the test home and keeps findCodex off the PATH outside Temp.
 - **The tests:** test/testApps.test.mjs (in test/guard-files.json): the swap, one owner per folder and the guard on made-up folders, the
-  keeper's argument (a real command line as on main), the runner's marker, the import order of both boards, a start under a direct run (its
-  folders, its threads and git, nothing left after it), and that every start of server.mjs or start-board.mjs in test/ keeps process.env or
-  names the marker, also through a name of the file (SCRIPT), a const, a helper's parameter at every call (runWatchingLog). Not in the guard
-  stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test (the board's log names no app folder, the
-  keeper's command line carries the folder) and a launcher that ends while its board runs (the board's folder stays until the board ends).
+  keeper's argument (a real command line as on main), the runner's marker (also when its events folder cannot be taken away), the import
+  order of both boards, a start under a direct run (its folders, its threads and git, nothing left after it), and the start check
+  (test/boardStarts.mjs): every start of server.mjs or start-board.mjs in test/ keeps process.env or names the marker. A start is a call of
+  node's or of a function of the file that starts one, whose program's words name the board's file, written out or through a name of the
+  file (SCRIPT, a script in a string). Its environment is read through options, consts, functions and a helper's parameters at every call;
+  a direct start of node's without one inherits; anything it cannot read is lost. A start in a string goes by the start that runs that
+  string. The few it cannot read stand in KEEPS with why. codexHome.test.mjs: the Codex home follows LOCALAPPDATA at each use. Not in the
+  guard stage, test/testAppsKeeper.test.mjs: start-board.mjs of a board copy on the WMI route under test, whose server.mjs records each
+  process's arguments and folders (the keeper's and the board's in the test's folder, by their ids; neither holds the argument; only the
+  keeper's command line carries it; the board's log names no app folder), and a launcher that ends while its board runs (the board's folder
+  stays until the board ends).
 - **Measured** (B1786's probe, a board copy as restartKeepsToken starts it, idle PC): first /api/state 0.87-1.16 s with the person's
   folder, 0.25-0.45 s under test; the start itself the same.
 
