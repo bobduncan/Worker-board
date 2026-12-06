@@ -1,7 +1,8 @@
 // S12 (2026-12-06): a run's temporary files go to the project's own .heavy folder beside the main checkout, when it exists, so the
 // person can exclude that one folder from the virus scan (Defender took 2.5 cores mean, 5.3 at most, during a go-live check). Both
 // rules, tools/test.mjs heavyRoot and land.ps1 Get-HeavyRoot, give the same folder. Made-up repositories in a scratch folder only.
-// Mutants: the .heavy folder never used; the TMP/TEMP of the run not set; land.ps1's default left at the system temp.
+// Mutants: the .heavy folder never used; the TMP/TEMP of the run not set; land.ps1's default left at the system temp; the queue's
+// lock folder not passed on, or not read (chat 1's review: a test child would meet another lock and run beside a gate).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
@@ -12,6 +13,8 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { modeFileOf } from '../src/cpuTopology.mjs'
+import { lockPath } from '../tools/one-at-a-time.mjs'
 import { heavyRoot, runTests } from '../tools/test.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
@@ -71,6 +74,15 @@ test('runTests puts its folders in the temp it is given, and gives what it start
     assert.equal(given.TMP, temp)
     assert.equal(given.TEMP, temp)
     assert.ok(given.WORKER_BOARD_TEST_APPS.startsWith(join(temp, 'test-apps-')), given.WORKER_BOARD_TEST_APPS)
+    // The queue's lock stays this PC's: what it starts meets the same lock file and mode file as this process.
+    assert.equal(given.HEAVY_RUN_LOCK_DIR, process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir())
+    const kid = { ...given, HEAVY_RUN_LOCK: '' }
+    assert.equal(lockPath(kid), lockPath({ ...process.env, HEAVY_RUN_LOCK: '' }))
+    assert.equal(modeFileOf(kid), modeFileOf({ ...process.env, HEAVY_RUN_LOCK: '' }))
+    // The folder is read, whatever the process's own temp is.
+    const far = join(temp, 'pc-temp')
+    assert.equal(lockPath({ HEAVY_RUN_LOCK_DIR: far }), join(far, 'one-heavy-run.lock'))
+    assert.equal(modeFileOf({ HEAVY_RUN_LOCK_DIR: far }), join(far, 'one-heavy-run.lock.mode.json'))
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }

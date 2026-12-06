@@ -379,7 +379,8 @@ export function runTests({
   ordered = false,
   // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
   remove = rmSync,
-  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (heavyRoot).
+  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (heavyRoot); the queue's lock stays this PC's
+  // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
   temp = heavyRoot(cwd),
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
@@ -420,7 +421,7 @@ export function runTests({
   // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
   const apps = mkdtempSync(join(temp, 'test-apps-'))
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, TMP: temp, TEMP: temp } })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir() } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
