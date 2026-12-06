@@ -487,7 +487,7 @@ function unchecked(view) {
     }
     if (step !== undefined && stateOf(step) === 'review') {
       // Nobody took it, and the check it would make is not due (the person's answer, an open fix): the ready list holds it; here it goes.
-      const notDue = ['refined', 'queued'].includes(stateOf(task)) ? notDueWhy(step, byId, now, view.recaps ?? null) : null
+      const notDue = ['refined', 'queued'].includes(stateOf(task)) ? notDueWhy(step, byId, now) : null
       if (notDue === null) continue
       found.push(finding('unchecked', `qa-drop ${id} ${checks} not due`, id, `${id} checks ${checks}, but ${checks} ${notDue}: its QA task is dropped`, { do: 'qa-drop', id, why: `${checks} ${notDue}` }))
       continue

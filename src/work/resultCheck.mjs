@@ -459,6 +459,20 @@ function staleNotesOf(item, items) {
   return { notes, at: times.length === 0 ? Number.NaN : Math.max(...times) }
 }
 
+/** B1784 (R2): a fix the person's (or the partner's) Send back on an Accept card made (api.mjs `acceptAnswer`, its first History line). */
+const SEND_BACK = /: made by your (?:partner's )?Send back in Q\d+/
+/**
+ * B1784 (chat 1's review, 2 and R2): the fix of the newest round of the step, among its fixes `fixes` (sorted by id): the one its last
+ * check named, unless a Send back made a later one (then the newest fix); the newest fix when the check named none. undefined for none.
+ */
+function roundFixOf(item, fixes) {
+  const id = lastResult(item)?.match(/; fix (B\d+) for\b/)?.[1]
+  const named = id === undefined ? undefined : fixes.find(one => valueOf(one, 'Id') === id)
+  if (named === undefined) return fixes.at(-1)
+  const later = fixes.filter(one => numberOf(one) > numberOf(named))
+  return later.some(one => historyOf(one).some(line => SEND_BACK.test(line))) ? fixes.at(-1) : named
+}
+
 /** B1784: the words of a stale check's wait. */
 const staleWords = notes => `its points changed since its check (${notes.join(', ')}): waits for its check again`
 
@@ -933,10 +947,11 @@ function waitOf(item, items, held, now, depth, recaps = null) {
         : last.kind === 'checking' ? `: being checked by ${last.who}` : `, which ${last.text}`
     return { kind: 'fix', fix, chain, end, held: why, unrefined, last, since: resultCheckAtMs(item), text: `waits for its fix ${fix}${hold}${tail}` }
   }
-  // B1784 (chat 1's review, 2): the newest round's fix decides (the newest fix of the step; none is open here): an earlier round's done
-  // fix never hides a later one that was dropped (that goes on below: a stale check, or the card). A fix made after the check (the
-  // person's Send back, B883) is the newest round's too, so its done still asks for the check again.
-  const done = fixes.length > 0 && valueOf(fixes.at(-1), 'State') === 'done' ? fixes.at(-1) : undefined
+  // B1784 (chat 1's review, 2 and R2): the newest round's fix decides (none is open here): the fix the last check named, unless a Send
+  // back (B883) made a later one; else, and for a check that named none, the step's newest fix. An earlier round's done fix never hides
+  // a later round's dropped one (that goes on below: a stale check, or the card), and a later fix made outside a check (a next try
+  // with `work new`) never hides the done fix of the check it came after.
+  const done = [roundFixOf(item, fixes)].find(one => one !== undefined && valueOf(one, 'State') === 'done')
   if (done !== undefined) {
     // B1784: a fix done without its worker's hand-in on a stale check (`fixesThrough` does not count it): the wait says why.
     const stale = builtFix(done) ? null : staleNotesOf(item, items)

@@ -8138,13 +8138,16 @@ failed at 19:05 with fix B1783, Main changed the three failed points at 19:07, N
 19:08, nothing left to build; no check came and the card was due at 19:18): one way is not this state. A failed check is stale
 when a change of the step's points by the main chat or the partner that counts now (checkNotes.mjs `changesOf`, B1682) was not
 followed by it (its "Followed:" lines; resultCheck.mjs `staleChangesOf`, the one rule). The newest round's fix decides (the
-step's newest fix; an earlier round's done fix never hides a later dropped one). With a stale check:
-- its newest fix dropped, or none made: after an open fix (B1081), B630's block and B878's recap verdict, and before the card, the
+fix the last check named, unless a Send back made a later one; else the step's newest fix): an earlier round's done fix never hides
+a later round's dropped one, and a later fix made outside a check never hides the check's own done fix. With a stale check:
+- that fix dropped, or none made: after an open fix (B1081), B630's block and B878's recap verdict, and before the card, the
   step waits for its check again (`reviewWaitOf` kind 'check' with `stale` and `dropped`, "its points changed since its check
   (N3051, N3052, N3053): waits for its check again"). No card is due, an open one is withdrawn (4). It is no work under way for
-  the recap (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's verdict keeps waiting for it, and
-  the repair `unchecked` makes no task meanwhile (it and the drop of a task nobody took read the wait with the recaps).
-- its newest fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step
+  the recap while no check task of it is open (recapRound.mjs `isUnderWay`, `isStaleDrop`), so a part that waits for the person's
+  verdict keeps waiting for it, and the repair `unchecked` (which reads the wait with the recaps) makes no task meanwhile. An open
+  task keeps the part "Being reworked" and its check goes on, as before (chat 1's decision); so the drop of a task nobody took
+  (qaTask.mjs `notDueWhy`) and the ready list's hold (handOut.mjs `staleQaWhy`) need no recaps: while a task is open, both read 'check'.
+- that fix done without its worker's hand-in (the person's tick): not through (`fixesThrough`), so nothing closes the step
   unchecked; it waits for its check again, kind 'check' with that `fix` and `stale`.
 Either way the repair `unchecked` makes its check task, whose Why says "its points changed since its check (N...) and its fix
 B<n> was dropped" ("its check made no fix", "its fix B<n> was done without a report") ": file its check again by the points as

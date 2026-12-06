@@ -180,11 +180,10 @@ export function barredFrom(qa, items) {
 /**
  * Why the step a QA task checks is in review but not waiting for a result check (the person's answer to an ask point, an open
  * fix, a check that passed): the task's check is not due; null while it is due, or when the step is not in review (its own words
- * in the callers). `now` is the clock for resultCheck.mjs `reviewWaitOf`. B1784 (chat 1's review, 3): `recaps`, the goals' recap waits,
- * so the repair that drops a task nobody took reads the wait as the repair that makes one does (a recap verdict before a stale check).
+ * in the callers). `now` is the clock for resultCheck.mjs `reviewWaitOf`.
  */
-export function notDueWhy(step, items, now = null, recaps = null) {
+export function notDueWhy(step, items, now = null) {
   if (valueOf(step, 'State') !== 'review') return null
-  const wait = reviewWaitOf(step, items, null, now, recaps)
+  const wait = reviewWaitOf(step, items, null, now)
   return wait?.kind === 'check' ? null : wait === null ? 'waits for no result check' : `${wait.text}, not for a check`
 }
