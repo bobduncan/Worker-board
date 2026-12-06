@@ -239,7 +239,7 @@ const KEEPS = [
   { file: 'test/startBoard.test.mjs', call: 'spawnSync(process.execPath, [${JSON.stringify(SCRIPT)}', why: 'the shell script shellScript writes; jobKill runs it through tools/job-kill.ps1 with { ...startEnv(process.env), ...env }' },
   { file: 'test/testOwner.test.mjs', call: "spawnSync(process.execPath, [join(folder, 'start-board.mjs')]", why: "the script written to run.mjs, run by spawn(process.execPath, [file], { env: { ...startEnv(process.env), TEMP, TMP } }); its boards are landWorld's made-up ones" },
   { file: 'test/testOwner.test.mjs', call: "spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs')\")", why: 'a line of code the guard of that file compares, never run' },
-  { file: 'test/testOwner.test.mjs', call: "spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', x, join(ROOT, 'server.mjs'), '--demo'])", why: 'a line of code the guard of that file compares, never run' },
+  { file: 'test/testOwner.test.mjs', call: "spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', x, join(ROOT, 'server.mjs')", why: 'a line of code the guard of that file compares, never run' },
   { file: 'test/windowsHide.test.mjs', call: "spawn(process.execPath, ['server.mjs'], {\"", why: 'lines of code the windowsHide guard reads, never run' },
 ]
 
@@ -294,25 +294,25 @@ test('the start check itself: what it reads, what it follows, and what it counts
   assert.deepEqual(verdicts("spawn(process.execPath, [join(board, 'server.mjs')], options)"), [false], 'options it cannot read')
   assert.deepEqual(verdicts("const options = { cwd: x }\nspawn(process.execPath, [join(board, 'server.mjs')], options)"), [true], 'an options variable, followed')
   // Through a name of the file, a const, a function.
-  assert.deepEqual(verdicts(`${script}const said = await spawnAsync(process.execPath, [SCRIPT, '--demo'], { env: startEnv(process.env) })\nfunction spawnAsync(command, args, { timeout = 1, env = process.env } = {}) { return spawn(command, args, { env }) }`), [true])
-  assert.deepEqual(verdicts(`${script}spawn(process.execPath, [SCRIPT, '--demo'], { env: { PATH: process.env.PATH } })`), [false], 'a SCRIPT start with a fresh env')
+  assert.deepEqual(verdicts(`${script}const said = await spawnAsync(process.execPath, [SCRIPT, '--port'], { env: startEnv(process.env) })\nfunction spawnAsync(command, args, { timeout = 1, env = process.env } = {}) { return spawn(command, args, { env }) }`), [true])
+  assert.deepEqual(verdicts(`${script}spawn(process.execPath, [SCRIPT, '--port'], { env: { PATH: process.env.PATH } })`), [false], 'a SCRIPT start with a fresh env')
   assert.deepEqual(verdicts(`${script}const env = { ...process.env, A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [true])
   assert.deepEqual(verdicts(`${script}const env = { A: '1' }\nspawn(process.execPath, [SCRIPT], { env })`), [false])
   assert.deepEqual(verdicts(`${script}const env = board => ({ ...startEnv(process.env), B: board })\nspawn(process.execPath, [SCRIPT], { env: env(b) })`), [true])
   assert.deepEqual(verdicts(`${script}function coldEnv(board) {\n  const env = { ...process.env, B: board }\n  return env\n}\nspawn(process.execPath, [SCRIPT], { env: coldEnv(b) })`), [true])
   // A helper of the file: its parameter, followed to every call.
   const helper = calls => `${script}function spawnAsync(command, args, { env = process.env } = {}) { return spawn(command, args, { env }) }\nasync function runWatchingLog(args, env, words) {\n  return spawnAsync(process.execPath, [SCRIPT, ...args], { env })\n}\n${calls}`
-  assert.deepEqual(verdicts(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env), X: '1' }, 'w')\nawait runWatchingLog([], startEnv(process.env), 'v')")), [true])
-  assert.deepEqual(verdicts(helper("await runWatchingLog(['--demo'], { ...startEnv(process.env) }, 'w')\nawait runWatchingLog([], { PATH: 'x' }, 'v')")), [false], 'one call of the helper with an env of its own')
+  assert.deepEqual(verdicts(helper("await runWatchingLog(['--port'], { ...startEnv(process.env), X: '1' }, 'w')\nawait runWatchingLog([], startEnv(process.env), 'v')")), [true])
+  assert.deepEqual(verdicts(helper("await runWatchingLog(['--port'], { ...startEnv(process.env) }, 'w')\nawait runWatchingLog([], { PATH: 'x' }, 'v')")), [false], 'one call of the helper with an env of its own')
   // Chat 1's three shapes (the short check of 9c620846, finding A): each lost.
-  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--demo'], { PATH: 'x' })`), [false], 'a positional env')
+  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--port'], { PATH: 'x' })`), [false], 'a positional env')
   assert.deepEqual(verdicts(`const script = \`spawnSync(process.execPath, [${JSON.stringify('C:\\b\\start-board.mjs')}], {})\`\nspawn(process.execPath, ['-e', script], { env: { PATH: 'x' } })`), [false, false], 'a start in a script run with an env of its own')
-  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--demo'],\n  { PATH: 'x' },\n  'w')")), [false], 'a helper call over several lines')
+  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--port'],\n  { PATH: 'x' },\n  'w')")), [false], 'a helper call over several lines')
   // And their kept forms.
-  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--demo'], startEnv(process.env))`), [true])
+  assert.deepEqual(verdicts(`${script}function run(args, env) { return spawn(process.execPath, args, { env }) }\nrun([SCRIPT, '--port'], startEnv(process.env))`), [true])
   assert.deepEqual(verdicts(`const script = \`spawnSync(process.execPath, [${JSON.stringify('C:\\b\\start-board.mjs')}], {})\`\nspawn(process.execPath, ['-e', script], { env: env(board) })\nconst env = board => ({ ...process.env, B: board })`), [false, false], 'env(board) defined after the start is not read')
   assert.deepEqual(verdicts("writeFileSync(file, `spawnSync(process.execPath, ['C:/b/start-board.mjs'])`)"), [false], 'a start in a string nothing here runs')
-  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--demo'],\n  startEnv(process.env),\n  'w')")), [true])
+  assert.deepEqual(verdicts(helper("await runWatchingLog(\n  ['--port'],\n  startEnv(process.env),\n  'w')")), [true])
   assert.deepEqual(verdicts("unknownHelper([join(board, 'server.mjs')], {})"), [], 'a call that starts nothing (no function of the file, not node\'s) is no start')
   // Chat 1's third round. H: helpers written as an arrow without brackets, or with a body over several lines, are read.
   assert.deepEqual(verdicts(`${script}const run = async args => spawn(process.execPath, args, { env: { PATH: 'x' } })\nrun([SCRIPT])`), [false], 'a bracketless arrow helper')
