@@ -15,6 +15,7 @@ import { lineApply } from '../../src/goliveRunner.mjs'
 import { refineWhenDue } from '../../src/refineGate.mjs'
 import { buildState } from '../../src/state.mjs'
 import { WAKES_AFTER } from '../../src/work/api.mjs'
+import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
 import { isReady } from '../../src/work/guards.mjs'
 import { valueOf } from '../../src/work/item.mjs'
@@ -45,6 +46,8 @@ const owes = async (store, id) => owesResultCheck(await item(store.dir, id), awa
 async function withLine(work) {
   const data = await mkdtemp(join(tmpdir(), 'owed-line-'))
   const store = await fresh({ lineFile: lineFileOf(data), lineGit: async () => ({ remoteHead: HEAD, worktrees: [] }), chats: Object.keys(ROLES) })
+  // Part B (chat 1's re-check): the line is on only where the person's own flow.json says so; no file at all keeps it off.
+  await writeFile(join(store.dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
   try {
     await work(store)
   } finally {

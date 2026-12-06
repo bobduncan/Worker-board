@@ -12,7 +12,9 @@ import { valueOf } from './work/item.mjs'
 import { reworkWordsOf } from './stepStatus.mjs'
 
 /** The states in which a step is under way: made, given, taken, being worked on, or waiting for an answer mid-build. */
-export const UNDER_WAY_STATES = ['new', 'refined', 'queued', 'taken', 'in progress', 'waiting on you']
+// P3 (chat 1's core review of the combo, 2026-11-30): a fix in the go-live line is under way too (its landing may take hours), so the
+// recap asks no verdict on the old result meanwhile; autopilot.mjs reads the same list.
+export const UNDER_WAY_STATES = ['new', 'refined', 'queued', 'taken', 'in progress', 'waiting on you', 'in line']
 /** P7: what a step on the hand-out's ready list reads (the phrase is src/stepStatus.mjs's, the one status per step). */
 export { WAITING_FOR_A_WORKER } from './stepStatus.mjs'
 /** The key a kept look has among the rows of the popup's round (the answers of one Send are keyed by it). */
