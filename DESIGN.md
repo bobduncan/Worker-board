@@ -6794,6 +6794,8 @@ this order, the first that holds wins:
    on, which one ("B1 2026-11-30 11:31 #2"). No word goes while that check runs again (a word still waiting then, or
    one of an older failed check, is closed; so is one waiting while a report again is being checked). A new word is
    marked `named`; a word of before B1716 (the minute alone) told the newest failed check of its minute standing then.
+   Accepted case: a word of before B1716 written between two failed checks of one minute with the same words counts as told for the
+   second (History has minute precision only).
    Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
 5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
