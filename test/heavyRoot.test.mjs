@@ -8,14 +8,15 @@ import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeFileOf } from '../src/cpuTopology.mjs'
 import { lockPath } from '../tools/one-at-a-time.mjs'
-import { heavyRoot, runTests } from '../tools/test.mjs'
+import { heavyRoot } from '../src/heavyRoot.mjs'
+import { runTests } from '../tools/test.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^GIT_/i.test(name)))
@@ -85,6 +86,34 @@ test('runTests puts its folders in the temp it is given, and gives what it start
     assert.equal(modeFileOf({ HEAVY_RUN_LOCK_DIR: far }), join(far, 'one-heavy-run.lock.mode.json'))
   } finally {
     rmSync(temp, { recursive: true, force: true })
+  }
+})
+
+test('runTests without a temp, in a project with a .heavy folder: its folders and what it starts are under .heavy (chat 1\'s review, 7)', { timeout: 60_000 }, async () => {
+  const made = project(true)
+  try {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    let given = null
+    const out = new PassThrough().resume()
+    const code = await runTests({
+      files: ['test/a.test.mjs'], cores: 2, setPriority: () => {}, watchMs: 5, out, err: out, cwd: made.wt,
+      env: { WORKER_BOARD_HOME: join(made.top, 'no-boards') },
+      start: (_node, _args, options) => {
+        given = options.env
+        setImmediate(() => child.emit('close', 0))
+        return child
+      },
+    })
+    assert.equal(code, 0)
+    assert.equal(same(given.TEMP), same(made.heavy))
+    assert.equal(same(given.TMP), same(made.heavy))
+    // Gone after the run: its folder and its name.
+    assert.equal(same(dirname(given.WORKER_BOARD_TEST_APPS)), same(made.heavy))
+    assert.match(basename(given.WORKER_BOARD_TEST_APPS), /^test-apps-/)
+  } finally {
+    rmSync(made.top, { recursive: true, force: true })
   }
 })
 

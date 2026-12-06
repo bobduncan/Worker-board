@@ -63,7 +63,9 @@
 # in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
-# of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run.
+# of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run. tempRoot (where the
+# gate worktrees go) is by default the project's .heavy folder beside the main checkout when it exists, else the system temp (S12,
+# Get-HeavyRoot; src/heavyRoot.mjs holds the same rule).
 #
 # This file is plain ASCII: Windows PowerShell 5.1 reads a script without a byte-order mark in the console's code page.
 param(
@@ -609,18 +611,27 @@ function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {
 # worktree stays with its junction to node_modules. The junction goes first, with rmdir (never a recursive delete through it),
 # then git removes the worktree without force, then prune. A gate worktree whose owner (the file beside it, with the process id of
 # its landing) still runs belongs to a landing in progress and is left.
+# S12: while tempRoot is not the system temp (the .heavy folder), the system temp is swept too, the same way: a gate cut before the
+# switch left its worktree there.
 function Remove-LeftoverGates {
   $found = @{}
+  $roots = @($tempRoot)
+  if ("$env:TEMP" -ne '') {
+    $systemTemp = Get-Full $env:TEMP
+    if ($systemTemp -ne $tempRoot) { $roots += $systemTemp }
+  }
   $listed = Invoke-Git $mainDir @('worktree', 'list', '--porcelain')
   if ($listed.code -eq 0) {
     foreach ($line in ($listed.out -split "`n")) {
       if ($line -notlike 'worktree *') { continue }
       $path = Get-Full ($line.Substring(9).Trim().Replace('/', '\'))
-      if ((Split-Path -Leaf $path) -like 'land-gate-*' -and (Split-Path -Parent $path) -eq $tempRoot) { $found[$path] = $true }
+      if ((Split-Path -Leaf $path) -like 'land-gate-*' -and $roots -contains (Split-Path -Parent $path)) { $found[$path] = $true }
     }
   }
-  foreach ($folder in @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'land-gate-*' -ErrorAction SilentlyContinue)) {
-    if (-not $found.ContainsKey($folder.FullName)) { $found[$folder.FullName] = $false }
+  foreach ($root in $roots) {
+    foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'land-gate-*' -ErrorAction SilentlyContinue)) {
+      if (-not $found.ContainsKey($folder.FullName)) { $found[$folder.FullName] = $false }
+    }
   }
   foreach ($dir in @($found.Keys)) {
     $ownerFile = "$dir.owner"

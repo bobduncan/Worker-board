@@ -36,12 +36,13 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
-import { dirname, join, relative, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { heavyRoot } from '../src/heavyRoot.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
@@ -338,26 +339,6 @@ export function wholeLines(failed, cwd) {
 }
 
 /**
- * S12 (2026-12-06: Defender took 2.5 cores mean, 5.3 at most, during a go-live check): the folder a run's temporary files go to. The
- * project's own `.heavy` folder beside the main checkout (the parent of the repository's common git folder, so a worktree and a
- * go-live's own checkouts find the same one), when it exists: the person excludes that one folder from the virus scan. Else the
- * system's temp, as before. land.ps1 `Get-HeavyRoot` holds the same rule for its tempRoot (test/heavyRoot.test.mjs holds them equal).
- */
-export function heavyRoot(cwd = process.cwd(), { run = spawnSync, isFolder = path => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true } = {}) {
-  try {
-    const out = run('git', ['-C', cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8', windowsHide: true, timeout: 30_000 })
-    const common = out?.status === 0 ? String(out.stdout).trim() : ''
-    if (common !== '') {
-      const heavy = join(dirname(dirname(resolve(common))), '.heavy')
-      if (isFolder(heavy)) return heavy
-    }
-  } catch {
-    // no git, or no answer: the system's temp
-  }
-  return os.tmpdir()
-}
-
-/**
  * Runs node --test on `files` at `priority` (below normal unless asked), on half of `cores`; resolves to its exit code. `start`,
  * `setPriority` and `getPriority` are child_process.spawn, os.setPriority and os.getPriority (the tests give stand-ins). F39:
  * `timeoutMs` is node --test's per-test timeout, `stallMs` how long the run may write nothing before it is ended, `watchMs` how
@@ -379,7 +360,7 @@ export function runTests({
   ordered = false,
   // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
   remove = rmSync,
-  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (heavyRoot); the queue's lock stays this PC's
+  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (src/heavyRoot.mjs, the one rule); the queue's lock stays this PC's
   // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
   temp = heavyRoot(cwd),
 }) {
@@ -418,7 +399,7 @@ export function runTests({
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...files,
   ]
-  // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
+  // B1789: the boards of this run keep their app folders in a folder of its own in the run's temp (S12: .heavy, else Temp), never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
   const apps = mkdtempSync(join(temp, 'test-apps-'))
   const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir() } })
