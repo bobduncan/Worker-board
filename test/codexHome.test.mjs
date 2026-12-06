@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { CLEAN_HOME, cleanCodexHome, makePicture, prepareCodexHome, userCodexHome } from '../src/codex.mjs'
+import { cleanCodexHome, makePicture, prepareCodexHome, userCodexHome } from '../src/codex.mjs'
 
 const FAKE = [process.execPath, join(dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'fake-codex.mjs')]
 const USER_CONFIG = `model = "gpt-x"
@@ -101,5 +101,6 @@ test('the person\'s home is CODEX_HOME of the environment, else ~/.codex; the cl
   const slash = path => path.split('\\').join('/').toLowerCase()
   assert.equal(slash(cleanCodexHome({ LOCALAPPDATA: 'C:\\Users\\p\\AppData\\Local' }, 'win32')), 'c:/users/p/appdata/local/worker-board/codex-home')
   const board = slash(fileURLToPath(new URL('..', import.meta.url)))
-  assert.ok(!slash(CLEAN_HOME).startsWith(board), `${CLEAN_HOME} lies inside the board's folder`)
+  const home = cleanCodexHome()
+  assert.ok(!slash(home).startsWith(board), `${home} lies inside the board's folder`)
 })

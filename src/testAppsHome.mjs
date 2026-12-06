@@ -1,12 +1,15 @@
-// B1789: imported by a board (server.mjs, start-board.mjs) right after src/gitEnv.mjs. Under test (src/testApps.mjs isTestRun) it gives
-// this process, and so all it starts, APPDATA and LOCALAPPDATA in Temp (appEnv), and at its exit takes that folder away again when
-// something made it (most boards make nothing there; a board killed outright leaves what it made; test/testApps.test.mjs). Outside a
-// test it changes nothing.
+// B1789: imported by a board (server.mjs, start-board.mjs) right after src/gitEnv.mjs. A keeper started through WMI is told it is a test's
+// by its argument `--test-apps <folder>` (takeTestArg takes it out of process.argv, so the board never sees it). Under test (src/testApps.mjs
+// isTestRun) it gives this process, and so all it starts, APPDATA and LOCALAPPDATA in its own folder in Temp (appEnv), and at its exit takes
+// that folder away again (most boards make nothing there; a board killed outright leaves what it made; test/testApps.test.mjs). Each process
+// has its own folder: a board started by this one moves to its own (appEnv), so this one's removal never pulls a folder from under it.
+// Outside a test it changes nothing.
 import { rmSync, rmdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 
-import { APP_VARS, appEnv, homeOf, isTestRun } from './testApps.mjs'
+import { APP_VARS, appEnv, homeOf, isTestRun, takeTestArg } from './testApps.mjs'
 
+takeTestArg(process.argv, process.env)
 if (isTestRun(process.env)) {
   const swapped = appEnv(process.env)
   const moved = APP_VARS.filter(name => swapped[name] !== process.env[name])

@@ -468,8 +468,12 @@ export function runTests({
         // no reporter's lines: no times
       }
       try {
-        if (folder !== null) rmSync(folder, { recursive: true, force: true })
         rmSync(apps, { recursive: true, force: true })
+      } catch {
+        // a file still held: Temp keeps it
+      }
+      try {
+        if (folder !== null) rmSync(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
       }

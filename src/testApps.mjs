@@ -5,9 +5,13 @@
 //   every test file and the boards those start. A test file started by `node --test` directly carries NODE_TEST_CONTEXT (node sets it
 //   in every test file's process): its boards use FALLBACK in Temp.
 // - A board (server.mjs, start-board.mjs) imports src/testAppsHome.mjs right after src/gitEnv.mjs: under test its APPDATA and
-//   LOCALAPPDATA become <that folder>/<its process id>/Roaming and /Local, each only where it points outside Temp (a test that made
-//   its own app folder in Temp keeps it). The test files themselves keep the person's values (npm, Edge, codex, PowerShell).
-// - src/config.mjs searches with appEnv(env) and refuses (refuseFound) a folder found outside Temp under test: the guard.
+//   LOCALAPPDATA become <that folder>/<its process id>/Roaming and /Local, each only where it points outside Temp or into another
+//   process's folder there (a test that made its own app folder in Temp keeps it). One owner per folder: each process works in and
+//   removes only its own. A keeper started through WMI gets no environment, so start-board.mjs gives it `--test-apps <folder>`
+//   (keeperTestArgs), which testAppsHome takes back out of its arguments (takeTestArg).
+// - Test files that do not import those two keep the person's values (npm, Edge, codex, PowerShell). One that imports server.mjs or
+//   start-board.mjs (to test a part of it) runs testAppsHome too: its own process, and all it starts, then has these folders in Temp.
+// - src/config.mjs searches with appEnv(env) and refuses a folder found outside Temp under test (outsideWords): the guard.
 // What it cannot see: a test that starts a board with an environment of its own without these variables (test/testApps.test.mjs
 // looks at every start of a board in test/), and HOME on a Mac or Linux, which it leaves alone: there the guard fails such a board.
 import os from 'node:os'
@@ -36,28 +40,51 @@ export function isInside(path, folder, platform = process.platform) {
   return way === '' || (!way.startsWith('..') && !isAbsolute(way))
 }
 
-/** The app folders' home of a test board with process id `pid`: in the marker's folder, else in FALLBACK in Temp. PURE. */
-export function homeOf(env, pid) {
+/** The folder of all test boards' app folders: the marker's, else FALLBACK in Temp. PURE. */
+export function baseOf(env) {
   const marked = valueOf(env, TEST_APPS)
-  return join(filled(marked) ? marked : join(tempOf(env), FALLBACK), String(pid))
+  return filled(marked) ? marked : join(tempOf(env), FALLBACK)
 }
 
+/** The app folders' home of a test board with process id `pid`: its own folder in baseOf(env). PURE. */
+export const homeOf = (env, pid) => join(baseOf(env), String(pid))
+
 /**
- * `env` with APPDATA and LOCALAPPDATA under `home` (Roaming, Local), each only where it points outside Temp (or is not set); the
- * same object when it is no test's. A name in another letter case is replaced, not doubled. PURE.
+ * `env` with APPDATA and LOCALAPPDATA under `home` (Roaming, Local), each only where it points outside Temp (or is not set) or into
+ * another process's folder in baseOf(env) (one owner per folder: a board its launcher started never works in the launcher's folder,
+ * which the launcher removes at its exit); the same object when it is no test's. A name in another letter case is replaced, not
+ * doubled. PURE.
  */
 export function appEnv(env, { pid = process.pid, platform = process.platform } = {}) {
   if (!isTestRun(env)) return env
   const temp = tempOf(env)
+  const base = baseOf(env)
   const home = homeOf(env, pid)
   const out = { ...env }
   for (const [name, part] of [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local']]) {
     const now = valueOf(env, name)
-    if (filled(now) && isInside(now, temp, platform)) continue
+    const own = filled(now) && isInside(now, temp, platform) && (!isInside(now, base, platform) || isInside(now, home, platform))
+    if (own) continue
     for (const key of Object.keys(out)) if (key.toUpperCase() === name) delete out[key]
     out[name] = join(home, part)
   }
   return out
+}
+
+/**
+ * The keeper's argument that carries a test past WMI (F10: Win32_Process.Create takes no environment, so the keeper would get the
+ * person's own and be no test board): `--test-apps <baseOf(env)>` under test, nothing on a real start. PURE.
+ */
+export const TEST_APPS_ARG = '--test-apps'
+export const keeperTestArgs = env => (isTestRun(env) ? [TEST_APPS_ARG, baseOf(env)] : [])
+
+/** Takes `--test-apps <folder>` out of `argv` (a process's own) and makes `env` a test's with that folder; true when there was one. */
+export function takeTestArg(argv, env) {
+  const at = argv.indexOf(TEST_APPS_ARG)
+  if (at < 0 || !filled(argv[at + 1])) return false
+  env[TEST_APPS] = argv[at + 1]
+  argv.splice(at, 2)
+  return true
 }
 
 /** The guard's words, or null: under test, an app folder `found` outside Temp. PURE. */

@@ -112,7 +112,6 @@ export const cleanCodexHome = (env = process.env, platform = process.platform) =
   const local = platform === 'win32' ? env.LOCALAPPDATA ?? env.LocalAppData : null
   return typeof local === 'string' && local !== '' ? join(local, 'worker-board', 'codex-home') : join(homedir(), '.local', 'share', 'worker-board', 'codex-home')
 }
-export const CLEAN_HOME = cleanCodexHome()
 
 /** The person's Codex home: CODEX_HOME of the board's environment, else ~/.codex. Only ever read. */
 export const userCodexHome = (env = process.env) => (typeof env.CODEX_HOME === 'string' && env.CODEX_HOME !== '' ? env.CODEX_HOME : join(homedir(), '.codex'))
@@ -134,7 +133,7 @@ const topLevel = (text, key) => {
  * focus). It holds auth.json, copied from the person's home when missing or older (never written back), and a
  * config.toml with the model and effort only. Answers the folder.
  */
-export async function prepareCodexHome({ home = CLEAN_HOME, userHome = userCodexHome() } = {}) {
+export async function prepareCodexHome({ home = cleanCodexHome(), userHome = userCodexHome() } = {}) {
   await mkdir(home, { recursive: true })
   // auth.json (the sign-in) and cap_sid (the id the Windows sandbox's folder rights are made for: without the person's
   // own, the sandboxed command hangs): each is copied when missing or older, read from the person's home only.
@@ -165,7 +164,7 @@ export async function prepareCodexHome({ home = CLEAN_HOME, userHome = userCodex
  * in Codex's own `generated_images/<session>/*.png`): the PNGs of the board's own Codex home written at or after `since`
  * (ms). Answers `{ folder, found }`, `found` the paths, newest first. Only the board's clean home is read, never the person's.
  */
-export async function generatedSince({ home = CLEAN_HOME, since }) {
+export async function generatedSince({ home = cleanCodexHome(), since }) {
   const folder = join(home, 'generated_images')
   const found = []
   const walk = async (dir, depth) => {
@@ -190,7 +189,7 @@ const lastLine = text => text.split('\n').map(line => line.trim()).filter(line =
  * `seconds` how long it may take. Answers `{ ok: true, seconds }` or `{ ok: false, why, seconds }`; it never
  * throws. `onChild` is handed the way to stop it, and its folder.
  */
-export async function makePicture({ command, prompt, images, to, seconds, now = Date.now, onChild = () => {}, codexHome = CLEAN_HOME, userHome = userCodexHome() }) {
+export async function makePicture({ command, prompt, images, to, seconds, now = Date.now, onChild = () => {}, codexHome = cleanCodexHome(), userHome = userCodexHome() }) {
   const began = now()
   const took = () => Math.round((now() - began) / 1000)
   let dir = null
