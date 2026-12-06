@@ -73,6 +73,14 @@ test('landing.mjs gate-limit: the person\'s level from data/cpu.json (src/cpu.mj
   }
 })
 
+// Mutants: the main run without it, its line not written, the daily run or the mod check with it (Q992 is for the main run and the reruns).
+test('the wiring: the main run and the reruns go by the level, the line follows the main run, the daily run and the mod check keep theirs', () => {
+  assert.match(LAND, /^ {4}\$code = Invoke-GateCommand \$gateBoardCommand \$temp \$script:gateLog -HoldPlace -Minutes \$gateMinutes -Events \$mainEvents -LevelLimit\n {4}Write-LimitLine \$gateMinutes\n/m)
+  const calls = [...LAND.matchAll(/^\s*\$\w+ = Invoke-GateCommand (.+)$/gm)].map(one => one[1])
+  assert.equal(calls.length, 4)
+  assert.deepEqual(calls.map(one => / -LevelLimit\b/.test(one)), [true, false, true, false], 'the rerun, the daily run, the main run, the mod check')
+})
+
 const fn = (name) => {
   const from = LAND.search(new RegExp(`^function ${name}[ ({]`, 'm'))
   assert.ok(from >= 0, `land.ps1 has ${name}`)
