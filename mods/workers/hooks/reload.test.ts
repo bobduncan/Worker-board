@@ -3334,6 +3334,8 @@ describe('B1648: the report says whether a helper runs', () => {
         await started($)
         await turn($, 't1', () => flowRun($, w, OLD))
         make(w)
+        // Read at the next ping (within 5 s): past both waits then.
+        await pass(clock, 5_000)
         await clock.run(11 * MIN)
         expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.helper, tasks: [OLD] })
         expect(looked(w).length).toBeGreaterThan(0)
@@ -3447,6 +3449,12 @@ describe('B1648: the report says whether a helper runs', () => {
       put(w, 'units', record(OLD, 'killed'))
       const { hold, free } = holdOf()
       w.statHold = hold
+      // The ping whose look waits still reports, within KEPT_READ_MS of the look's start.
+      while (looked(w).length === 0) await clock.advance(100)
+      const atLook = w.reports.length
+      await clock.advance(1_500)
+      await rest()
+      expect(w.reports.length).toBeGreaterThan(atLook)
       const from = w.reports.length
       await pass(clock, 30_000)
       expect(w.reports.length - from).toBeGreaterThan(3)
