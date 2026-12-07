@@ -7,7 +7,7 @@
 // B1699: the store's files are in memory (test/memoryFiles.mjs) and a day of looks reads the store once, as nothing writes to it
 // between them: reading it from disk at each of some 17,000 looks was most of this file's time (the disk's own part of the store
 // is tested elsewhere). What failing looks like: a day ends with "the looks of a day leave the store as it was" (a look wrote to
-// the store, or changed what it was given), or a case ends with "nothing of the store is on disk" (a call went past the helper).
+// the store, or changed what it was given), or a case ends with "nothing of the store is on disk" (a write went past the helper).
 
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir as onDisk, rm } from 'node:fs/promises'
@@ -80,6 +80,7 @@ function rawOf(work, at, { cards = {}, closed = [], chats = Object.keys(ROLES) }
 async function garden(work) {
   const dir = await mkdtemp(join(tmpdir(), 'refine-back-'))
   const data = await mkdtemp(join(tmpdir(), 'refine-back-data-'))
+  await assert.rejects(files.readdir(dir), { code: 'ENOENT' }, 'the helper holds nothing of an earlier case here')
   await writeStore(dir, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks\n- [ ] B2 Sweep the paths\n', { now: START }), files, { now: START })
   // The person's own flow.json, with the line (part B, chat 1's re-check: a board without the file keeps no go-live line).
   await writeFile(join(dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))

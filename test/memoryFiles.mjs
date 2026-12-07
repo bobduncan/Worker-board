@@ -23,7 +23,11 @@ export function memoryFiles() {
     return found
   }
   return {
-    readFile: async path => one(path).text,
+    /** Without an encoding a Buffer, as the real one gives. */
+    readFile: async (path, options) => {
+      const { text } = one(path)
+      return (typeof options === 'string' ? options : options?.encoding) ? text : Buffer.from(text)
+    },
     writeFile: async (path, text, options) => {
       const at = resolve(path)
       if (options?.flag === 'wx' && files.has(at)) throw error('EEXIST', path)
