@@ -407,13 +407,16 @@ export function runTests({
   }
   // What an earlier run of the same name left.
   if (eventsFile !== null) keep(() => ['.open', '.open.new'].forEach(end => rmSync(`${eventsFile}${end}`, { force: true })))
+  // The sleep pool only through the ordered runner; anywhere else its files run with the rest, so none is ever left out.
+  const pooled = ordered && sleep.length > 0 && sleepAt >= 1
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
     '--test', `--test-concurrency=${slotsOf(env, cores)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
-    ...(ordered && sleep.length > 0 && sleepAt >= 1 ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
+    ...(pooled ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
     ...files,
+    ...(pooled ? [] : sleep),
   ]
   // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.

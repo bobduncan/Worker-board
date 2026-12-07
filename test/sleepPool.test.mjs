@@ -214,7 +214,11 @@ test('runTests gives the runner the sleep pool only on an ordered run, and write
   assert.equal(calls[0][0], ORDERED_RUN)
   const words = optionsOf(calls[0].slice(1))
   assert.deepEqual([words.files, words.sleep, words.sleepConcurrency, words.concurrency], [['test/a.test.mjs'], ['test/s.test.mjs'], 4, 12])
+  // Not ordered (or K = 0): the sleep files run with the rest, none left out.
   assert.equal(calls[1].some((word) => word.startsWith('--sleep')), false)
+  assert.deepEqual(calls[1].slice(-2), ['test/a.test.mjs', 'test/s.test.mjs'])
+  await runTests({ files: ['test/a.test.mjs'], sleep: ['test/s.test.mjs'], sleepAt: 0, ordered: true, ...quiet, out: sink().stream })
+  assert.deepEqual(optionsOf(calls[2].slice(1)).files, ['test/a.test.mjs', 'test/s.test.mjs'])
   assert.match(out.seen.text, /test files by time \(seconds\), 1 files:\n {4}2\.0 {2}test\/a\.test\.mjs\nseen test\/a\.test\.mjs 2\n/)
 })
 
