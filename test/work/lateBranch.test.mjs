@@ -11,7 +11,7 @@ import test from 'node:test'
 import { workApi } from '../../src/work/api.mjs'
 import { parseItem, valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
-import { putDownCheck } from '../../src/work/parked.mjs'
+import { isNoBranch, putDownCheck } from '../../src/work/parked.mjs'
 import { readStore, writeStore } from '../../src/work/store.mjs'
 
 const MIN = 60_000
@@ -48,6 +48,8 @@ test('F143: a take of its own step in progress with no branch records the branch
     const after = (await read()).get('B31')
     assert.equal(valueOf(after, 'Branch'), 'b31-lag-proof')
     assert.match(historyOf(after).at(-1), /Worker 5: branch b31-lag-proof recorded$/)
+    // The answer says what finishes a put-down: the checkpoint again (the review's item 3).
+    assert.match(took.result.text, /B31 is on b31-lag-proof now\. Push it, then write work step B31 commit <hash> next <words> again: a step blocked by another is put down at that checkpoint\.$/)
     assert.equal(historyOf(after).length, historyOf(before).length + 1)
     for (const key of ['State', 'Owner', 'Taken for', 'Since', 'Plan']) assert.equal(valueOf(after, key), valueOf(before, key), key)
     // Again, with the same branch: answered as before, nothing written.
@@ -76,6 +78,28 @@ test('F143: a step already on another branch refuses the new name; no branch giv
   }
 })
 
+test('F143 (the review\'s items 4 and 5): one test of "no branch" (no line, empty, -, none) for the step\'s Branch and the given one', async () => {
+  for (const none of [null, undefined, '', '  ', '-', 'none', 'None', ' NONE ']) assert.equal(isNoBranch(none), true, JSON.stringify(none))
+  for (const one of ['b31', 'none-of-it', 'b-', 'x']) assert.equal(isNoBranch(one), false, one)
+  // A step with no Branch line, and one with "-": each records the branch given late.
+  const noLine = held('none')
+  noLine.head.delete('Branch')
+  const { as, read, end } = await garden([noLine, held('-', { Id: 'B32', Title: 'Step B32' }), marker()])
+  try {
+    const w5 = as('Worker 5')
+    assert.equal(valueOf((await read()).get('B31'), 'Branch'), null, 'the fixture has no Branch line')
+    for (const id of ['B31', 'B32']) {
+      // A given branch of none or "-" is no branch: nothing is recorded, so it never blocks the real one later.
+      for (const given of ['none', '-']) assert.deepEqual([(await w5({ action: 'take', id, branch: given })).result.changed], [false], `${id} ${given}`)
+      const took = await w5({ action: 'take', id, branch: `${id.toLowerCase()}-late` })
+      assert.equal(took.ok, true, took.why)
+      assert.equal(valueOf((await read()).get(id), 'Branch'), `${id.toLowerCase()}-late`)
+    }
+  } finally {
+    await end()
+  }
+})
+
 test('F143, the real case: blocked by an unrefined step, its checkpoint after the record, the branch recorded late: put down at its next checkpoint', async () => {
   const lines = [said(30, 'Worker 5', 'blocked by B30')]
   const { as, read, end } = await garden([held('none', { 'Blocked by': 'B30', Checkpoint: `636738f9 · measure in the next Low period · ${stamp(ago(10))}` }, lines), marker()])
@@ -83,6 +107,10 @@ test('F143, the real case: blocked by an unrefined step, its checkpoint after th
     const w5 = as('Worker 5')
     let items = await read()
     assert.equal(putDownCheck(items.get('B31'), items, { who: 'Worker 5' }).why, 'checkpoint', 'without a branch it can never be put down')
+    // Its checkpoint without a branch: the answer names the late-branch take (the review's item 2).
+    const early = await w5({ action: 'step', id: 'B31', commit: '636738f9', next: 'measure in the next Low period' })
+    assert.match(early.result.text, /It stays yours until your checkpoint is in: push the branch \(it has none yet: record yours with work take B31 branch=<name>\) and write work step B31/)
+    assert.equal(valueOf((await read()).get('B31'), 'Owner'), 'Worker 5')
     assert.equal((await w5({ action: 'take', id: 'B31', branch: 'b31-lag-proof' })).ok, true)
     items = await read()
     assert.deepEqual(putDownCheck(items.get('B31'), items, { who: 'Worker 5' }), { ok: true, wait: { kind: 'blocked', on: ['B30'], words: 'waits for B30' }, branch: 'b31-lag-proof', commit: '636738f9' })
