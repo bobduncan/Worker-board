@@ -12139,7 +12139,7 @@ A board whose settings name a list of chats that is not there searches for the a
 LOCALAPPDATA. A test board did that and found the person's real app folder: it read every chat file there cold (1,241 that day), so its first
 answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read the person's chats. Now no test board looks there.
 
-- **How a board knows it is a test's** (src/testApps.mjs `isTestRun`): `WORKER_BOARD_TEST_APPS`, a folder in Temp that tools/test.mjs makes
+- **How a board knows it is a test's** (src/testApps.mjs `isTestRun`): `WORKER_BOARD_TEST_APPS`, a folder in the run's temp (S12: the project's .heavy folder, else Temp) that tools/test.mjs makes
   for each run, gives node --test and takes away after it. In a direct `node --test` run, node's own NODE_TEST_CONTEXT, with the folder
   `worker-board-test-apps` in Temp. Both reach every test file, and every board started with an environment made from process.env. A
   keeper start-board.mjs starts through WMI (F10) gets the person's logon environment instead: under test only, its command line carries
@@ -12623,6 +12623,24 @@ with no waiting line; `handover-unanswered` saying a step went back while it is 
 longer its own. Tests: `test/work/handoverNet.test.mjs` (decide, the one line, the look, the give-back),
 `test/work/handoverNetPlayed.test.mjs` (the played cases with the real state, pass, work API and file store).
 
+## S12: the heavy temporary files in one folder of the project (2026-12-06)
+
+Defender scanned what the go-live checks write to the temp folder: 2.27 cores on average (4.36 at most) during one check (the S0 reading
+said 2.5 and 5.3). The person excludes one folder from the scan; the board puts its heavy temporary files there.
+
+- **The rule** (src/heavyRoot.mjs `heavyRoot`, node built-ins and gitEnv.mjs only): the project's `.heavy` folder beside the main checkout
+  (the parent of the repository's common git folder, so the main checkout, a worktree and a go-live's own checkouts find the same one),
+  when that folder exists; else the system temp, as before. Removing .heavy switches everything back. Nothing is set in config.json.
+- **Who uses it:** tools/test.mjs (its run folders, and TMP/TEMP of the test files it starts), land.ps1's default tempRoot (its gate
+  worktrees; `Get-HeavyRoot`, the same rule in PowerShell, held equal by test/heavyRoot.test.mjs), goliveRunner's merge worktrees, and the
+  leaked-browser watch (supervisor/loop.mjs gives watchBrowsers both folders: a headless Edge a test leaks has its profile in .heavy).
+- **The queue's lock stays the PC's:** tools/test.mjs gives its children HEAVY_RUN_LOCK_DIR (this PC's temp); one-at-a-time.mjs
+  `lockDirOf`/`lockPath` is the one rule every reader uses (cpuTopology's mode file, slots-compare's runs file), so a test or a nested run
+  never meets another lock.
+- **The switch:** while tempRoot is not the system temp, land.ps1's sweep of cut gates looks in both (a gate cut before the switch).
+- **The person's part:** the exclusion of the .heavy folder in Windows Security (Virus & threat protection, Exclusions). Without it the
+  files are only in another folder; the measure (Defender's CPU during a go-live check, data in .claude/overview/chat4) shows the gain.
+- Tests: test/heavyRoot.test.mjs, test/supervisor/browsers.test.mjs (S12), test/landScriptFull.test.mjs (the sweep of the system temp).
 ## S6: board test runs follow the fence (2026-12-06, chat 2; chat 1's plan, early core review and decisions)
 
 S5 put every heavy run in a fence (tools/one-at-a-time.mjs: its cores as HEAVY_RUN_MASK and HEAVY_RUN_CORES, its priority as

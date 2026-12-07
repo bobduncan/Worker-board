@@ -15,9 +15,9 @@ import './gitEnv.mjs' // first (F125)
 import { execFile, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { heavyRoot } from './heavyRoot.mjs'
 import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
@@ -168,7 +168,8 @@ export { lineBy } from './work/goliveLine.mjs'
 /** The heads that may have landed for the item, lower case, once each: its head and every head the runner pushed (`pushed`): for landedOnMain alone. */
 export const ownHeadsOf = item => [...new Set([item.head, item.pushing, ...(Array.isArray(item.pushed) ? item.pushed : [])].filter(one => typeof one === 'string' && one !== '').map(one => one.toLowerCase()))]
 
-export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {}, onPushed = async () => {} }) {
+// S12: its worktree goes where the board's heavy temporary files go (src/heavyRoot.mjs).
+export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = heavyRoot(boardDir), id = () => randomBytes(4).toString('hex'), onPush = async () => {}, onPushed = async () => {} }) {
   // The merge is made in a worktree of the board's checkout on origin's head; the merged head is pushed to origin and handed to land.ps1.
   // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
   const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
@@ -399,7 +400,7 @@ export function byHandOf({ status = '', full = '' } = {}) {
  */
 export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall, runLand = ({ branch, by, head }) => startLand({ boardDir, branch, by, head }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
   now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockHolder = () => null, lockPid = () => lockPidOf(lockHolder()), runs = pidRuns, stepState = async () => null, stepLeftLine = async () => null, lineOn = async () => true, apply,
-  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir(), warn = () => {}, lineFs = LINE_FILES }) {
+  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = heavyRoot(boardDir), warn = () => {}, lineFs = LINE_FILES }) {
   const file = lineFileOf(dataDir)
   // Chat 1's small check, 2: every read and write of the line goes through one seam (`lineFs`), so a failed one at each point is tested.
   const updateLine = (path, change) => updateLineOf(path, change, lineFs)
