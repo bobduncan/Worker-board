@@ -156,8 +156,9 @@ test('readTestQueue: the lock, its slot files and the tickets, live pids only, i
     assert.deepEqual(landed.map(one => [one.cwd, one.gate ?? null]).at(-1), ['b1442-sandbox', 'C:\\Users\\x\\AppData\\Local\\Temp\\land-gate-697acf36'], 'F56: the gate\'s ticket reads as the lock\'s branch')
     assert.deepEqual(landed.slice(0, 3).map(one => one.cwd), found.slice(0, 3).map(one => one.cwd), 'the other runs are as they were')
     assert.equal(found[1].since, at(10, 58))
-    // a lock whose process is gone, or older than 75 minutes without a beat (F39), is stale: not running
-    assert.deepEqual(readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, now: at(13, 45), runs: alive }).filter(one => one.state === 'running'), [])
+    // a lock whose process is gone, or older than 125 minutes without a beat (F39, B1791), is stale: not running
+    assert.deepEqual(readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, now: at(14, 31), runs: alive }).filter(one => one.state === 'running'), [])
+    assert.equal(readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, now: at(14, 29), runs: alive }).filter(one => one.state === 'running').length, 1, '124 minutes old: still at work')
     assert.equal(readTestQueue({ tool, env: { HEAVY_RUN_LOCK: lock }, now, runs: pid => pid !== 11 && alive(pid) }).filter(one => one.state === 'running').length, 0)
     // nothing was written or removed (read only): the dead ticket still stands
     assert.equal(readTestQueue({ tool, env: { HEAVY_RUN_LOCK: path.join(dir, 'none.lock') }, now }).length, 0)
@@ -255,7 +256,7 @@ test('readTestQueue with F39 tickets: a beat keeps a holder at work, a stale bea
     mkdirSync(queue)
     const now = at(14, 0)
     const iso = ms => new Date(ms).toISOString()
-    // a holder that took its slot at 12:30 and beat a minute ago: at work (past the 75 min a lock without a beat gets) (startedAt moves with its beats)
+    // a holder that took its slot at 12:30 and beat a minute ago: at work by its beat, whatever its age (startedAt moves with its beats)
     writeFileSync(lock, JSON.stringify({ pid: 11, label: 'test', cwd: 'C:\\Work\\worker-board-b1300', since: iso(at(12, 30)), startedAt: iso(now - MIN), beat: iso(now - MIN), order: tool.ORDER_MARK }))
     const put = (name, body) => writeFileSync(path.join(queue, name), JSON.stringify({ order: tool.ORDER_MARK, ...body }))
     const ms = at => String(at).padStart(15, '0')

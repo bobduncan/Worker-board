@@ -580,11 +580,13 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   writeFileSync(harness, [
     "$ErrorActionPreference = 'Stop'",
     'Set-StrictMode -Version 2.0',
-    ...['Span-Words', 'Invoke-RerunAlone'].map(fn),
+    ...['Span-Words', 'Get-LimitWords', 'Invoke-RerunAlone'].map(fn),
     "$gateFileCommand = 'run {file}'; $rerunMinutes = [double]20; $script:gateCameAt = [long]5; $script:rerunUsed = [double]0; $script:gateUsed = [double]0; $script:gateTemp = 'G'",
+    // B1791: the PC stays on Full here (test/lowGateLimit.test.mjs has Low).
+    '$script:gateFactor = [double]1; function Update-GateLevel {}',
     'function Restore-HandOffPlace([string]$WorkDir) { "held $WorkDir" | Out-Host }',
-    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [string]$Limit, [string]$Events, [string]$HoldDir) {',
-    '  "$Command in $WorkDir at $CameAt for $Minutes of $Limit to $Events, held $HoldDir" | Out-Host',
+    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [double]$Spent, [string]$Note, [switch]$LevelLimit, [string]$Events, [string]$HoldDir) {',
+    '  "$Command in $WorkDir at $CameAt for $($Minutes - $Spent) of $(Get-LimitWords $Minutes $Note) level $LevelLimit to $Events, held $HoldDir" | Out-Host',
     '  $script:gateUsed = $script:takes',
     '  return 7',
     '}',
@@ -596,9 +598,9 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
   assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
-    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) to E, held G', 'code 7',
-    'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E, held G', 'code 7',
-    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
+    'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
+    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
     'code -1',
   ], ran.stdout + ran.stderr)
   const words = readFileSync(join(dir, '1.log'), 'utf8').trim()

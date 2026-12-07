@@ -81,6 +81,30 @@ function sinceReport(item) {
 const lastResult = item => sinceReport(item).filter(one => RESULT.test(one)).at(-1)
 
 /**
+ * B1727 (entry 31 of logs/b1642-other-patterns.md): the fix a failed result check made, read from its whole line as api.mjs `checked`
+ * writes it: "result check failed: <n> of <m> points pass[, score <the checker's score, 1 to 60 characters>]; fix B<n> for <owner>...". The
+ * score is the checker's free words and may hold "; fix B<n> for" itself, and the owner's and the followed notes' writers' names after the
+ * fix are chats' words too (the early core review, finding 3: a writer named "Spare; fix B9 for x" fell inside the longest score that
+ * fits). So the score is the one the same check stored (its "## Checked" Score line, `checkedOf`), and what follows it must be the board's
+ * "; fix B<n> for ". A line with no score when none was stored reads the same. Only a line whose check record is not its own (written
+ * before the Score line was kept, or replaced since) is read by the longest score that fits, as at first. The one reader of it
+ * (`fixesThrough`, `roundFixOf`, `reviewWaitOf`); undefined for none.
+ */
+const FAILED_HEAD = /^result check failed: \d+ of \d+ points pass/
+const FIX_AFTER = /^ *; fix (B\d+) for /
+const FIX_NAMED = /^result check failed: \d+ of \d+ points pass(?:, score .{1,60})?; fix (B\d+) for /
+function fixNamedOf(item) {
+  const line = lastResult(item)
+  const head = line === undefined ? null : FAILED_HEAD.exec(line)?.[0] ?? null
+  if (head === null) return undefined
+  const rest = line.slice(head.length)
+  const score = checkedOf(item)?.score ?? null
+  if (score !== null && rest.startsWith(`, score ${score}`)) return FIX_AFTER.exec(rest.slice(`, score ${score}`.length))?.[1]
+  if (score === null && !rest.startsWith(', score ')) return FIX_AFTER.exec(rest)?.[1]
+  return FIX_NAMED.exec(line)?.[1]
+}
+
+/**
  * Where the step's last result check since its last report stands: 'passed', 'failed', 'waits' (for the person), or
  * null (none yet).
  */
@@ -431,10 +455,13 @@ export function fixRootsOf(id, items) {
  * for ..."), so a fix of an earlier round counts for nothing; a dropped one counts for nothing either. B1784: nor does a fix
  * done without its worker's hand-in (`builtFix`: the person's tick) while the check is stale (`staleChangesOf`): nothing built
  * judged the points as they stand now, so the step waits for its check again (`reviewWaitOf`) and nothing closes it unchecked.
+ * B1727 (entry 31): the fix as the check's own line names it (`fixNamedOf`), and never while any fix of the step is open (`openFixesOf`,
+ * B1081's one rule), whatever the line says: the step closes once its own fix is done.
  */
 export function fixesThrough(item, items) {
   if (resultCheckOf(item) !== 'failed' || (checkedOf(item)?.points ?? []).some(one => one.verdict === 'ask')) return false
-  const fix = lastResult(item).match(/; fix (B\d+) for\b/)?.[1]
+  if (openFixesOf(valueOf(item, 'Id'), items).length > 0) return false
+  const fix = fixNamedOf(item)
   const made = fix === undefined ? undefined : items?.get(fix)
   if (made === undefined || valueOf(made, 'Fix of') !== valueOf(item, 'Id') || valueOf(made, 'State') !== 'done') return false
   return builtFix(made) || staleChangesOf(item, items).length === 0
@@ -473,7 +500,7 @@ const SEND_BACK = /: made by your (?:partner's )?Send back in Q\d+/
  * check named, unless a Send back made a later one (then the newest fix); the newest fix when the check named none. undefined for none.
  */
 function roundFixOf(item, fixes) {
-  const id = lastResult(item)?.match(/; fix (B\d+) for\b/)?.[1]
+  const id = fixNamedOf(item)
   const named = id === undefined ? undefined : fixes.find(one => valueOf(one, 'Id') === id)
   if (named === undefined) return fixes.at(-1)
   const later = fixes.filter(one => numberOf(one) > numberOf(named))
@@ -966,7 +993,9 @@ function waitOf(item, items, held, now, depth, recaps = null) {
     if (stale !== null && stale.notes.length > 0) return { kind: 'check', fix: valueOf(done, 'Id'), stale: stale.notes, since: !(stale.at <= since) ? stale.at : since, text: staleWords(stale.notes) }
     return { kind: 'check', fix: valueOf(done, 'Id'), since, text: 'waits for its check again' }
   }
-  const named = lastResult(item).match(/; fix (B\d+) for\b/)?.[1] ?? fixes.at(-1)?.head.get('Id') ?? null
+  // B1727 (the early core review, finding 3): the fix the line names only when it is a fix of this step (`fixes`: Fix of this step).
+  const own = fixNamedOf(item)
+  const named = (fixes.some(one => valueOf(one, 'Id') === own) ? own : undefined) ?? fixes.at(-1)?.head.get('Id') ?? null
   const gone = named === null ? undefined : items?.get(named)
   const since = gone === undefined ? resultCheckAtMs(item) : sinceMs(valueOf(gone, 'Since'))
   // B630 (X54): a dropped fix with the step blocked by an open step is a plan (the fix is made again after that step).
