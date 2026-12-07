@@ -12560,27 +12560,38 @@ test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).
 
 A go-live's main run gives its files min(12, the fence's threads) slots. Some files hold a slot a minute or two while they mostly wait on a
 real board's clock. Those a measurement found sleep-bound run in K extra slots of their own beside the CPU slots. Every file still runs, none
-is shortened, and each pool keeps the longest-first order.
+is shortened, and each pool keeps the longest-first order. (Chat 1's review round of 2026-12-07: .claude/plans/review-sleep-pool-2026-12-07.md.)
 - **The list** (test/sleep-bound.json): written only by `tools/sleepBound.mjs measure`, which runs alone in the queue as a `measure-` job.
-  Its candidates are the strict set from the newest 60 landed gates (75% or more of a file's time does not grow with the gate's load; its
-  90th percentile at most 1.25 × its 10th). For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender
-  alike) over the file's run alone, less a 20 s idle look before it. Sleep-bound: passed, 20 s or longer, 0.5 of a thread or less. Each
-  entry keeps the file's hash, wall and CPU seconds, threads, date and its band (10th to 90th percentile in the gates). The guard
-  (test/sleepBound.test.mjs, in the guard set) checks every entry whole, each file there, at most 40.
+  It measures the strict set: the brief's rule re-run on the newest 60 landed gates at the start (75% or more of a file's time does not grow
+  with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
+  file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
+  file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
+  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date and its band (10th to 90th percentile in the gates).
+  The run logs go to one fixed folder in Temp (sleep-bound-logs), emptied at the start. The guard (test/sleepBound.test.mjs, in the guard
+  set) checks every entry whole, each file there (sleepPool.mjs goneOf), at most 40.
 - **The plan** (src/sleepPool.mjs sleepPlan, in the gate's lines): K = min(4, floor(slots / 3)), from the run's own slots (tools/test.mjs
-  slotsOf): Full 4, a lane of 8 gives 2, Low 0. A listed file runs in the CPU slots when its content changed since it was measured, when its
-  time in the newest landed gate is over its band's top × 1.25 (the drift check), or when the sleep slots could not end it by the CPU
-  pool's expected end (its files placed on its slots by the newest gate's times), so a longer list never makes a gate slower. The line:
-  `sleep pool: K at once, N files (list of <date>); back in the 12: changed: …; over band: …; no room …`.
+  slotsOf): Full 4, a lane of 8 gives 2, Low 0. A run outside the queue's fence (no HEAVY_RUN_CORES: no fence, or a failed one) gets none:
+  `sleep pool: none (the run is unfenced)`. A listed file runs in the CPU slots when its content changed since it was measured; when any
+  landed gate since its `measured` day had it over its band's top x 1.25 (the drift check, sticky: the highest such time, until a new
+  measurement); or when the sleep slots could not end it by the CPU pool's expected end (its files placed on its slots by the newest gate's
+  times), so a longer list never makes a gate slower. The line: `sleep pool: K at once, N files (list of <date>); back in the 12: changed:
+  …; <file> (S s over L) over band since <date>: needs a measurement; no room …`.
 - **The run** (tools/orderedRun.mjs mergedRuns): only a go-live's ordered main run, through `--sleep-concurrency=K` and `--sleep-file=` words.
-  node's run() twice, merged into the one stream the reporters read: every event passes; each run's own end (its plan, summary lines and
-  summary) is held, and one plan, a line of when each pool ended, the summed summary lines and one summary (green only when both are) close
-  it. The stall watchdog, the open files, the file times and the exit code are as before. After the file times:
-  `sleep pool: CPU files at 1.00x their median` (over the newest 10 landed gates; it says so over 1.15).
+  node's run() twice, merged into the one stream the reporters read. One queue per pool and an owner: once a pool's test:start passes, only
+  its events pass until its next pass or fail (or its stream's end), as node's spec reporter checks each pass or fail against the newest
+  start; a describe holds no pool. Each run's own end (its plan, summary lines and summary) is held, and one plan, a line of when each pool
+  ended, the summed summary lines and one summary (green only when both are) close it; a summary that is no success sets code 1, so a pooled
+  run whose only failure is a timed-out case (`fail 0`, `cancelled 1`) is red. The open-files reporter is given both pools' files, so a sleep
+  file that never starts is named and red. The stall watchdog and the file times are as before. Two lines after the run: the spec's
+  `ℹ sleep pool ended at S s, CPU pool at C s`, and after the file times, in every ordered main run, pool or none, `sleep pool: CPU files at
+  1.00x their median` (over the newest 10 landed gates; `(over 1.15 while the sleep pool ran)` only with a pool, so the gates without one
+  are the baseline).
 - **Getting back in** always takes a new measurement. **Not in it:** the broad set; K to 0 by itself after slow gates; the daily run
   measuring stale entries (the brief's proposal: for chat 1 to decide).
 
-Failing looks like: a gate with two `ℹ tests` lines or two failing-test recaps; a file missing from the file times; a sleep pool in a Low
-gate; a listed file in the sleep pool after its content changed. Tests: test/sleepPool.test.mjs (the plan, the merge, the words, one pool
-against two on the same made-up files, the measurement's pieces), test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs,
-test/testOrder.test.mjs.
+Failing looks like: a gate with two `ℹ tests` lines, two failing-test recaps or an ERR_INTERNAL_ASSERTION of the spec reporter; a file
+missing from the file times; a sleep pool in a Low or unfenced gate; a listed file in the sleep pool after its content changed or once over
+its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
+against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
+test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.

@@ -4,8 +4,9 @@
 // written by tools/sleepBound.mjs measure) run in K extra slots of their own beside the CPU slots: every file still runs, none is shortened,
 // and each pool keeps the longest-first order. Only a go-live's ordered main run has one (tools/orderedRun.mjs runs the two pools).
 // A listed file goes back to the CPU slots when its content changed since it was measured (the safe side is the slow side), when its time in
-// the newest landed gate went over its band × 1.25 (the drift check: something it uses got heavier), and when the sleep pool could not end
-// it before the CPU pool's expected end (a longer list never makes a gate slower). Getting back in always takes a new measurement.
+// any landed gate since its measurement went over its band × 1.25 (the drift check: something it uses got heavier; it lasts until a new
+// measurement, chat 1's review of 2026-12-07), and when the sleep pool could not end it before the CPU pool's expected end (a longer list
+// never makes a gate slower). Getting back in always takes a new measurement. A run outside the fence (its call failed) has no sleep pool.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
@@ -22,7 +23,7 @@ export const MOST_LISTED = 40
 export const MOST_THREADS = 0.5
 /** ... and only over a run this long: a shorter file gains a sleep pool nothing, and its average says little. */
 export const LEAST_WALL_S = 20
-/** A listed file whose time in the newest gate is over its band's top × this goes back to the CPU slots. */
+/** A listed file whose time in a landed gate since its measurement is over its band's top × this goes back to the CPU slots. */
 export const BAND_SLACK = 1.25
 /** How many of the newest landed gates the CPU files' slowdown line takes its medians from. */
 export const MEDIAN_GATES = 10
@@ -85,16 +86,65 @@ export function laneEnds(times, lanes) {
   return ends
 }
 
+/** The day (YYYY-MM-DD, this PC's time) of an ISO time, or null. PURE but for the PC's time zone. */
+export function localDay(at) {
+  const when = new Date(at)
+  if (Number.isNaN(when.getTime())) return null
+  return `${when.getFullYear()}-${String(when.getMonth() + 1).padStart(2, '0')}-${String(when.getDate()).padStart(2, '0')}`
+}
+
+/**
+ * The landed gates of `since` (a day) or later, oldest first, read as the medians are: `[{ day, times }]` (times a Map of the key to seconds).
+ * `landings` is data/landings.jsonl's text; `readLog(path)` a log's text, or null; lines that are no JSON, refused go-lives and logs without
+ * file times are passed over. PURE but for what readLog does.
+ */
+export function gatesSince(landings, readLog, since) {
+  const gates = []
+  for (const line of String(landings ?? '').split('\n')) {
+    let one
+    try {
+      one = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const day = localDay(one?.at)
+    if (one?.result !== 'landed' || typeof one.gateLog !== 'string' || day === null || day < since) continue
+    const text = readLog(one.gateLog)
+    const found = text === null ? {} : logTimes(text)
+    if (found.times) gates.push({ day, times: new Map([...found.times].map(([file, value]) => [keyOf(file), value])) })
+  }
+  return gates
+}
+
+/**
+ * The drift check: per listed file (by its key), `{ since, seconds, limit }` when a landed gate of its `measured` day or later had it over its
+ * band's top × BAND_SLACK: `since` that gate's day, `seconds` its highest time over those gates. Sticky: only a new measurement (a later
+ * `measured`) clears it. `gates` gatesSince's answer, oldest first. PURE.
+ */
+export function driftOf({ entries, gates }) {
+  const drift = new Map()
+  for (const one of entries) {
+    const key = keyOf(one.file)
+    const limit = one.band[1] * BAND_SLACK
+    const seen = gates.filter((gate) => gate.day >= one.measured && gate.times.has(key))
+    const first = seen.find((gate) => gate.times.get(key) > limit)
+    if (first !== undefined) drift.set(key, { since: first.day, seconds: Math.max(...seen.map((gate) => gate.times.get(key))), limit })
+  }
+  return drift
+}
+
 /**
  * Which of a go-live's ordered main-run files run in the sleep pool: `{ cpu, sleep, k, lines }`, `cpu` and `sleep` each in `files`' order
  * (longest first). `files` the run's ordered files; `list` sleepListOf's answer; `hashOf(file)` the file's content hash now (null when it
- * cannot be read); `times` the newest landed gate's file times (a Map, as testOrder reads them; null without); `slots` the CPU slots.
+ * cannot be read); `times` the newest landed gate's file times (a Map, as testOrder reads them; null without); `slots` the CPU slots;
+ * `fenced` whether the run is inside the queue's fence (outside it, its slots say nothing of the PC's level: no pool); `drift` driftOf's answer.
  * The CPU pool's expected end is its files placed on `slots` slots by those times (a file without one counts 0 s: the end comes early, so
  * fewer sleep files fit). A candidate, longest first, goes on the sleep slot that ends first only when it ends there by that end. PURE.
  */
-export function sleepPlan({ files, list, hashOf, times, slots }) {
+export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = new Map() }) {
   const k = sleepSlots(slots)
   const none = (why) => ({ cpu: files, sleep: [], k: 0, lines: [`sleep pool: none (${why})`] })
+  if (fenced !== true) return none('the run is unfenced')
   if (k === 0) return none(`K = 0 at ${slots} slot${slots === 1 ? '' : 's'}`)
   if (list === null || list === undefined) return none(`${SLEEP_LIST} could not be read`)
   if (list.why) return none(list.why)
@@ -111,12 +161,12 @@ export function sleepPlan({ files, list, hashOf, times, slots }) {
       changed.push(file)
       continue
     }
-    const now = seconds.get(keyOf(file))
-    if (now !== undefined && now > one.band[1] * BAND_SLACK) {
-      over.push(`${file} (${Math.round(now)} s over ${Math.round(one.band[1] * BAND_SLACK)})`)
+    const drifted = drift.get(keyOf(file))
+    if (drifted !== undefined) {
+      over.push(`${file} (${Math.round(drifted.seconds)} s over ${Math.round(drifted.limit)}) over band since ${drifted.since}: needs a measurement`)
       continue
     }
-    candidates.push({ file, seconds: now ?? one.wallS })
+    candidates.push({ file, seconds: seconds.get(keyOf(file)) ?? one.wallS })
   }
   const taken = new Set(candidates.map((one) => one.file))
   const cpuEnd = Math.max(...laneEnds(files.filter((file) => !taken.has(file)).map((file) => seconds.get(keyOf(file)) ?? 0), slots))
@@ -132,7 +182,7 @@ export function sleepPlan({ files, list, hashOf, times, slots }) {
   }
   const back = [
     ...(changed.length > 0 ? [`changed: ${changed.join(', ')}`] : []),
-    ...(over.length > 0 ? [`over band: ${over.join(', ')}`] : []),
+    ...over,
     ...(noRoom.length > 0 ? [`no room before the CPU pool's end (${Math.round(cpuEnd)} s): ${noRoom.join(', ')}`] : []),
   ]
   const lines = [`sleep pool: ${k} at once, ${sleep.size} file${sleep.size === 1 ? '' : 's'} (list of ${list.measured})${back.length > 0 ? `; back in the ${slots}: ${back.join('; ')}` : ''}`]
@@ -173,9 +223,10 @@ export function medianTimes(landings, readLog, count = MEDIAN_GATES) {
 }
 
 /**
- * The line after a main run with a sleep pool: the CPU files' slowdown, the median over them (those with a median of 1 s or more) of their
- * time now / their median. `times` this run's file times as tools/test.mjs fileTimes gives them (`[{ file, seconds }]`), `sleep` the
- * sleep pool's files, `medians` medianTimes' answer. Over 1.15 it says so. PURE.
+ * The line after every ordered main run: the CPU files' slowdown, the median over them (those with a median of 1 s or more) of their time
+ * now / their median, so the gates without a pool give the number to compare with. `times` this run's file times as tools/test.mjs fileTimes
+ * gives them (`[{ file, seconds }]`), `sleep` the sleep pool's files ([] without one), `medians` medianTimes' answer. Over 1.15 with a pool, it
+ * says so. PURE.
  */
 export function slowdownLine({ times, sleep, medians }) {
   const asleep = new Set(sleep.map(keyOf))
@@ -184,7 +235,7 @@ export function slowdownLine({ times, sleep, medians }) {
   if (ratios.length === 0) return 'sleep pool: the CPU files\' slowdown cannot be told (no medians)'
   const half = Math.floor(ratios.length / 2)
   const mid = ratios.length % 2 === 1 ? ratios[half] : (ratios[half - 1] + ratios[half]) / 2
-  return `sleep pool: CPU files at ${mid.toFixed(2)}x their median${mid > 1.15 ? ' (over 1.15 while the sleep pool ran)' : ''}`
+  return `sleep pool: CPU files at ${mid.toFixed(2)}x their median${mid > 1.15 && sleep.length > 0 ? ' (over 1.15 while the sleep pool ran)' : ''}`
 }
 
 /** A file's bytes, or null when it cannot be read. */
@@ -197,18 +248,27 @@ const bytesOrNull = (file) => {
 }
 
 /**
- * sleepPlan for a go-live here: the list from `cwd`'s SLEEP_LIST, each listed file's hash from `cwd`. `read(path)` gives a file's bytes or
- * null (the tests' seam).
+ * sleepPlan for a go-live here: the list from `cwd`'s SLEEP_LIST, each listed file's hash from `cwd`, the drift from the landed gates the
+ * main checkout keeps (`git` finds it, as testOrder's; none found: no drift known) since the list's oldest measurement. `read(path)` gives a
+ * file's bytes or null (the tests' seam).
  */
-export function sleepPlanHere({ files, times, slots, cwd = process.cwd(), read = bytesOrNull }) {
+export function sleepPlanHere({ files, times, slots, fenced, git, cwd = process.cwd(), read = bytesOrNull }) {
   const text = read(path.join(cwd, SLEEP_LIST))
   const list = text === null ? null : sleepListOf(text.toString('utf8'))
   const hashOf = (file) => {
     const bytes = read(path.resolve(cwd, file))
     return bytes === null ? null : contentHash(bytes)
   }
-  return sleepPlan({ files, list, hashOf, times, slots })
+  const entries = list?.entries ?? []
+  const main = entries.length > 0 && typeof git === 'function' ? mainCheckout(git) : null
+  const textOf = (file) => read(file)?.toString('utf8') ?? null
+  const oldest = entries.map((one) => one.measured).sort()[0]
+  const drift = main === null ? new Map() : driftOf({ entries, gates: gatesSince(textOf(path.join(main, 'data', 'landings.jsonl')), textOf, oldest) })
+  return sleepPlan({ files, list, hashOf, times, slots, fenced, drift })
 }
+
+/** The listed files that are not there (`exists(file)` false): the guard's check, one rule. PURE but for what exists does. */
+export const goneOf = (entries, exists) => entries.filter((one) => !exists(one.file)).map((one) => one.file)
 
 /** medianTimes from what the main checkout keeps (its data/landings.jsonl and the logs it names); an empty Map when it cannot be read. */
 export function mediansHere({ git, read = bytesOrNull, count = MEDIAN_GATES }) {

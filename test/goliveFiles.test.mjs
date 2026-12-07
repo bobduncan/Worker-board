@@ -4,6 +4,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { dirname, join } from 'node:path'
@@ -174,6 +175,25 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.deepEqual(ordered.order, ['startBoard', 'first'])
     assert.match(ordered.text, /^ℹ fail 0$/m)
     assert.match(ordered.text, /\nmain run: \d+\.\d min awake\n$/)
+    // The sleep pool's real case (chat 1's review of 2026-12-07, item 3). Outside the queue's fence none, and every ordered main run says the
+    // CPU files' slowdown (startBoard's median of the landed log is 9 s; no flag without a pool). Inside a fence of 4 cores, alone (4 slots,
+    // so K = 1), a one-entry list with the file's right hash and a band puts that file in the sleep pool: its time from the landed log (0.1 s)
+    // fits before the CPU pool's end (9 s), and the merged run says when each pool ended. Mutant: the plan given no times (`times: null`):
+    // the file's measured 20 s finds no room.
+    const slowdown = /^sleep pool: CPU files at \d+\.\d\dx their median$/m
+    assert.match(ordered.text, /^sleep pool: none \(the run is unfenced\)$/m)
+    assert.match(ordered.text, slowdown)
+    const list = join(root, 'test', 'sleep-bound.json')
+    const hash = createHash('sha256').update(readFileSync(join(root, 'test', 'first.test.mjs'))).digest('hex')
+    writeFileSync(list, `${JSON.stringify({ entries: [{ file: 'test/first.test.mjs', hash, wallS: 20, cpuS: 1, threads: 0.05, measured: '2026-12-07', band: [0.05, 0.5] }] })}\n`)
+    const pooled = gate({ HEAVY_RUN_CORES: '4', HEAVY_RUN_AT_ONCE: '1' })
+    assert.match(pooled.text, /^sleep pool: 1 at once, 1 file \(list of 2026-12-07\)$/m)
+    assert.match(pooled.text, /^ℹ sleep pool ended at \d+ s, CPU pool at \d+ s$/m)
+    assert.deepEqual(pooled.seen, ['first', 'startBoard'])
+    assert.match(pooled.text, /^ℹ tests 2$/m)
+    assert.match(pooled.text, /^ℹ fail 0$/m)
+    assert.match(pooled.text, slowdown)
+    rmSync(list)
     writeFileSync(join(root, 'config.json'), '{ "longestFirst": false }\n')
     const off = gate(oneByOne)
     assert.match(off.text, /^go-live check: today's order \(switched off in config\.json \("longestFirst": false\)\)$/m)

@@ -57,16 +57,22 @@ export const SUMMARY_WORDS = ['tests', 'suites', 'pass', 'fail', 'cancelled', 's
 const SUMMARY_LINE = new RegExp(`^(${SUMMARY_WORDS.join('|')}) (\\d+(?:\\.\\d+)?)$`)
 
 /**
- * The events of `streams` (node's run() streams, CPU pool first) as one run's: every event passes in the order it comes, but each run's
- * end (its plan, its summary lines and its summary, none of a file) is held, and once every stream ended comes one plan, one line saying when
- * each pool ended (`poolEnds(ends)`, ms since the start), the summary lines summed (duration_ms: the whole run's) and one summary, a success
- * only when every run's was. A stream that fails counts as a run that did not succeed (its error is told through `told`). `now` is the
- * clock in ms.
+ * The events of `streams` (node's run() streams, CPU pool first) as one run's: every event passes, in the order it comes but for one rule,
+ * and each run's end (its plan, its summary lines and its summary, none of a file) is held; once every stream ended comes one plan, one line
+ * saying when each pool ended (`poolEnds(ends)`, ms since the start), the summary lines summed (duration_ms: the whole run's) and one summary,
+ * a success only when every run's was. A stream that fails counts as a run that did not succeed (its error is told through `told`). `now` is
+ * the clock in ms.
+ * The rule (chat 1's review, 2026-12-07): node's spec reporter checks each pass or fail against the newest test:start it saw, so a test of one
+ * pool must never report between a test:start of the other pool and that pool's next pass or fail (a CPU-pool and a sleep-pool test that
+ * report at the same moment crashed it, and the gate ended with no summary). A pool whose test:start passed owns the stream: only its events
+ * pass, the others wait in their pool's queue, until its next pass or fail, or its stream's end. Never longer: a describe holds no pool.
  */
 export async function * mergedRuns(streams, { now = () => performance.now(), poolEnds = null, told = () => {} } = {}) {
   const began = now()
   const tails = streams.map(() => ({ plan: 0, words: {}, summary: null, endMs: null, failed: false }))
-  const waiting = []
+  const queues = streams.map(() => [])
+  let arrived = 0
+  let owner = null
   let wake = null
   let open = streams.length
   const nudge = () => {
@@ -83,7 +89,8 @@ export async function * mergedRuns(streams, { now = () => performance.now(), poo
           const rootEnd = data.file === undefined && (event.type === 'test:summary' || (data.nesting === 0 && (event.type === 'test:plan'
             || (event.type === 'test:diagnostic' && SUMMARY_LINE.test(String(data.message))))))
           if (!rootEnd) {
-            waiting.push(event)
+            queues[index].push({ event, at: arrived })
+            arrived += 1
             nudge()
           } else if (event.type === 'test:plan') tail.plan += Number(data.count) || 0
           else if (event.type === 'test:diagnostic') {
@@ -100,14 +107,34 @@ export async function * mergedRuns(streams, { now = () => performance.now(), poo
       nudge()
     })()
   })
-  while (open > 0 || waiting.length > 0) {
-    if (waiting.length === 0) {
-      await new Promise((resolve) => {
-        wake = resolve
-      })
+  // The next event to pass: the owner's, else the one that came first of any pool; null to wait for more.
+  const next = () => {
+    if (owner !== null && queues[owner].length === 0) {
+      if (tails[owner].endMs === null) return null
+      owner = null
+    }
+    let from = owner
+    if (from === null) {
+      for (let index = 0; index < queues.length; index += 1) {
+        if (queues[index].length > 0 && (from === null || queues[index][0].at < queues[from][0].at)) from = index
+      }
+      if (from === null) return null
+    }
+    const { event } = queues[from].shift()
+    if (event.type === 'test:start') owner = from
+    else if (from === owner && (event.type === 'test:pass' || event.type === 'test:fail')) owner = null
+    return event
+  }
+  for (;;) {
+    const event = next()
+    if (event !== null) {
+      yield event
       continue
     }
-    yield waiting.shift()
+    if (open === 0 && queues.every((queue) => queue.length === 0)) break
+    await new Promise((resolve) => {
+      wake = resolve
+    })
   }
   const ms = now() - began
   const sum = (word) => tails.reduce((total, tail) => total + (tail.words[word] ?? 0), 0)
@@ -119,6 +146,9 @@ export async function * mergedRuns(streams, { now = () => performance.now(), poo
   const success = tails.every((tail) => !tail.failed && tail.summary?.success === true)
   yield { type: 'test:summary', data: { success, counts, duration_ms: ms, file: undefined } }
 }
+
+/** The files a listed reporter is given: every file of both pools, so a sleep file that never started is named and red too. PURE. */
+export const reportedFiles = ({ files, sleep }) => [...files, ...sleep]
 
 /** The line of when each pool ended: the CPU pool's and the sleep pool's ends, in seconds since the start. PURE. */
 export const poolEndsLine = ([cpu, sleep]) => `sleep pool ended at ${Math.round((sleep ?? 0) / 1000)} s, CPU pool at ${Math.round((cpu ?? 0) / 1000)} s`
@@ -145,7 +175,7 @@ if (import.meta.main) {
   }
   const { concurrency, timeout, reporters, files, sleep, sleepConcurrency } = options
   // Every reporter is loaded before the run starts, so none misses the run's first events. A listed reporter gets every file of both pools.
-  const loaded = await Promise.all(reporters.map(async ({ name, destination }) => ({ reporter: await reporterOf(name, [...files, ...sleep]), destination })))
+  const loaded = await Promise.all(reporters.map(async ({ name, destination }) => ({ reporter: await reporterOf(name, reportedFiles(options)), destination })))
   const pool = (poolFiles, at) => run({ files: poolFiles, ...(at === null ? {} : { concurrency: at }), ...(timeout === null ? {} : { timeout }) })
   const stream = sleep.length === 0 ? pool(files, concurrency) : Readable.from(mergedRuns([pool(files, concurrency), pool(sleep, sleepConcurrency)], {
     poolEnds: poolEndsLine,

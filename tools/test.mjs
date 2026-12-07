@@ -61,8 +61,7 @@ export const MOST_AT_ONCE = 12
  * one, half the PC's `cores` (B351, 2026-11-11). PURE.
  */
 export function threadsOf(env, cores) {
-  const fence = Number(env?.HEAVY_RUN_CORES)
-  return Number.isInteger(fence) && fence >= 1 ? fence : halfTheCores(cores)
+  return fencedRun(env) ? Number(env.HEAVY_RUN_CORES) : halfTheCores(cores)
 }
 /**
  * Test-slots (chat 1, 2026-11-30): how many test files go at once: the run's threads (threadsOf), at most MOST_AT_ONCE, shared out over the
@@ -76,6 +75,8 @@ export function filesAtOnce(threads, atOnce) {
 
 /** A run's slots, its --test-concurrency: filesAtOnce of the run's threads and its runs at once (the sleep pool's K comes from it too). */
 export const slotsOf = (env, cores) => filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)
+/** Whether the run is inside the queue's fence: the queue gives HEAVY_RUN_CORES only to a fenced run (threadsOf's test too). PURE. */
+export const fencedRun = (env) => Number.isInteger(Number(env?.HEAVY_RUN_CORES)) && Number(env?.HEAVY_RUN_CORES) >= 1
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
@@ -567,12 +568,13 @@ if (direct) {
     // Loaded here, as the guards' list is: the copies of this tool that only read a stopped run (landScriptFull.test.mjs) need no more files.
     const { orderHere } = await import('../src/testOrder.mjs')
     const order = orderHere({ files: picked.files, all, git })
-    // The sleep pool: only an ordered main run has one, its K from the same slots as the run's (filesAtOnce); Low's 2 give none.
+    // The sleep pool: only an ordered main run inside the queue's fence has one, its K from the same slots as the run's (filesAtOnce); Low's 2
+    // give none. Every ordered main run says the CPU files' slowdown after its file times (the gates without a pool are the baseline).
     const { mediansHere, sleepPlanHere, slowdownLine } = await import('../src/sleepPool.mjs')
     const slots = slotsOf(process.env, os.cpus().length)
-    const pool = order.ordered ? sleepPlanHere({ files: order.files, times: order.times, slots }) : { cpu: order.files, sleep: [], k: 0, lines: [] }
+    const pool = order.ordered ? sleepPlanHere({ files: order.files, times: order.times, slots, fenced: fencedRun(process.env), git }) : { cpu: order.files, sleep: [], k: 0, lines: [] }
     for (const line of [...picked.lines, ...order.lines, ...pool.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    const sleepLine = pool.sleep.length === 0 ? null : (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) })
+    const sleepLine = order.ordered ? (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) }) : null
     runTests({ files: pool.cpu, sleep: pool.sleep, sleepAt: pool.k, sleepLine, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }

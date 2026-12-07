@@ -7,15 +7,18 @@ import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
-import { basename, join } from 'node:path'
+import { basename, join, resolve } from 'node:path'
+import { compose, Readable } from 'node:stream'
 import test from 'node:test'
+import { spec } from 'node:test/reporters'
 
 import { gateVerdict } from '../src/landing.mjs'
-import { BAND_SLACK, contentHash, entryFault, laneEnds, medianTimes, MOST_LISTED, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
+import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
-import { fileThreads, gateRows, landedGates, listAfter, strictSet } from '../tools/sleepBound.mjs'
-import { mergedRuns, optionsOf, poolEndsLine, SUMMARY_WORDS } from '../tools/orderedRun.mjs'
-import { fileTimes, ORDERED_RUN, runTests, slotsOf } from '../tools/test.mjs'
+import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet } from '../tools/sleepBound.mjs'
+import { listedReporter } from '../tools/openFilesReporter.mjs'
+import { mergedRuns, optionsOf, poolEndsLine, reportedFiles, SUMMARY_WORDS } from '../tools/orderedRun.mjs'
+import { fencedRun, fileTimes, ORDERED_RUN, runTests, slotsOf, threadsOf } from '../tools/test.mjs'
 
 // As test/orderedRun.test.mjs: these runs are judged on their own, never by the fence of the run around them.
 for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_AT_ONCE']) delete process.env[name]
@@ -70,49 +73,88 @@ test('the plan: listed files whose content and time still hold, longest first, a
     entry('test/changed.test.mjs'), entry('test/drift.test.mjs'), entry('test/long.test.mjs', { band: [180, 200] }), entry('test/notInRun.test.mjs'),
   ])
   const hashOf = (file) => (file === 'test/changed.test.mjs' ? 'b'.repeat(64) : HASH)
-  const plan = sleepPlan({ files, list, hashOf, times, slots: 12 })
+  const drift = new Map([['test/drift.test.mjs', { since: '2026-12-08', seconds: 82, limit: 81.25 }]])
+  const plan = sleepPlan({ files, list, hashOf, times, slots: 12, fenced: true, drift })
   assert.equal(plan.k, 4)
-  // drift: 82 s over its band's top 65 × 1.25 = 81.25; long: 190 s would end after the CPU pool's 182 s; new: no time in the gate, its 40 s measured.
+  // drift: over its band since a gate of 12-08 (driftOf); long: 190 s would end after the CPU pool's 182 s; new: no time in the gate, its 40 s measured.
   assert.deepEqual(plan.sleep, ['test/s1.test.mjs', 'test/s2.test.mjs', 'test/s3.test.mjs', 'test/new.test.mjs'])
   assert.deepEqual(plan.cpu, ['test/changed.test.mjs', 'test/drift.test.mjs', 'test/long.test.mjs', ...cpu])
-  assert.deepEqual(plan.lines, ['sleep pool: 4 at once, 4 files (list of 2026-12-07); back in the 12: changed: test/changed.test.mjs; over band: test/drift.test.mjs (82 s over 81); no room before the CPU pool\'s end (182 s): test/long.test.mjs'])
-  assert.equal(65 * BAND_SLACK, 81.25)
-  // A file at its band's top × 1.25 exactly stays in.
-  assert.deepEqual(sleepPlan({ files, list, hashOf, times: new Map([...times, ['test/drift.test.mjs', 81.25]]), slots: 12 }).sleep.includes('test/drift.test.mjs'), true)
+  assert.deepEqual(plan.lines, ['sleep pool: 4 at once, 4 files (list of 2026-12-07); back in the 12: changed: test/changed.test.mjs; test/drift.test.mjs (82 s over 81) over band since 2026-12-08: needs a measurement; no room before the CPU pool\'s end (182 s): test/long.test.mjs'])
+  // Without its drift, it is in.
+  assert.deepEqual(sleepPlan({ files, list, hashOf, times, slots: 12, fenced: true }).sleep.includes('test/drift.test.mjs'), true)
   // Two sleep slots (a lane of 8: the CPU pool ends at 200 s there): long 190 on one; s1 90, s2 60 and s3 50 on the other (200 s);
   // new 40 would end at 230 s on either.
-  assert.deepEqual(sleepPlan({ files, list, hashOf, times, slots: 8 }).sleep, ['test/s1.test.mjs', 'test/s2.test.mjs', 'test/s3.test.mjs', 'test/long.test.mjs'])
+  assert.deepEqual(sleepPlan({ files, list, hashOf, times, slots: 8, fenced: true, drift }).sleep, ['test/s1.test.mjs', 'test/s2.test.mjs', 'test/s3.test.mjs', 'test/long.test.mjs'])
   // Nothing to say: the line has no "back in" part.
-  assert.deepEqual(sleepPlan({ files: ['test/s1.test.mjs', ...cpu], list: listOf([entry('test/s1.test.mjs', { band: [85, 95] })]), hashOf, times, slots: 12 }).lines, ['sleep pool: 4 at once, 1 file (list of 2026-12-07)'])
+  assert.deepEqual(sleepPlan({ files: ['test/s1.test.mjs', ...cpu], list: listOf([entry('test/s1.test.mjs', { band: [85, 95] })]), hashOf, times, slots: 12, fenced: true }).lines, ['sleep pool: 4 at once, 1 file (list of 2026-12-07)'])
 })
 
-test('the plan has no sleep pool at K = 0 (Low), without a list, or with a list that fails its check: every file in the CPU slots', () => {
+test('the plan has no sleep pool outside the fence, at K = 0 (Low), without a list, or with a list that fails its check: every file in the CPU slots', () => {
   const files = ['test/a.test.mjs', 'test/b.test.mjs']
   const list = listOf([entry('test/a.test.mjs')])
   const times = new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 500]])
   const none = (plan, line) => assert.deepEqual(plan, { cpu: files, sleep: [], k: 0, lines: [line] })
-  none(sleepPlan({ files, list, hashOf: () => HASH, times, slots: 2 }), 'sleep pool: none (K = 0 at 2 slots)')
-  none(sleepPlan({ files, list, hashOf: () => HASH, times, slots: 1 }), 'sleep pool: none (K = 0 at 1 slot)')
-  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, slots: 12 }), 'sleep pool: none (test/sleep-bound.json could not be read)')
-  none(sleepPlan({ files, list: sleepListOf('nonsense'), hashOf: () => HASH, times, slots: 12 }), 'sleep pool: none (test/sleep-bound.json is not JSON)')
-  none(sleepPlan({ files, list: listOf([]), hashOf: () => HASH, times, slots: 12 }), 'sleep pool: none (test/sleep-bound.json lists no file)')
+  none(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: true, slots: 2 }), 'sleep pool: none (K = 0 at 2 slots)')
+  // Outside the fence (its call failed), 12 slots say nothing of Low: no pool.
+  none(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: false, slots: 12 }), 'sleep pool: none (the run is unfenced)')
+  none(sleepPlan({ files, list, hashOf: () => HASH, times, slots: 12 }), 'sleep pool: none (the run is unfenced)')
+  assert.deepEqual([fencedRun({ HEAVY_RUN_CORES: '20' }), fencedRun({}), fencedRun({ HEAVY_RUN_CORES: '' }), fencedRun({ HEAVY_RUN_CORES: '0' })], [true, false, false, false])
+  assert.deepEqual([threadsOf({ HEAVY_RUN_CORES: '20' }, 24), threadsOf({}, 24)], [20, 12])
+  none(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: true, slots: 1 }), 'sleep pool: none (K = 0 at 1 slot)')
+  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json could not be read)')
+  none(sleepPlan({ files, list: sleepListOf('nonsense'), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json is not JSON)')
+  none(sleepPlan({ files, list: listOf([]), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json lists no file)')
   // A listed file that cannot be read now is changed: it runs in the CPU slots.
-  assert.deepEqual(sleepPlan({ files, list, hashOf: () => null, times, slots: 12 }).sleep, [])
-  assert.equal(sleepPlan({ files, list, hashOf: () => HASH, times, slots: 12 }).sleep[0], 'test/a.test.mjs')
+  assert.deepEqual(sleepPlan({ files, list, hashOf: () => null, times, fenced: true, slots: 12 }).sleep, [])
+  assert.equal(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: true, slots: 12 }).sleep[0], 'test/a.test.mjs')
 })
 
 test('the plan here reads the list and the files\' hashes from the folder', () => {
   const disk = new Map([[join('C:', 'b', 'test', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [entry('test/a.test.mjs', { hash: contentHash(Buffer.from('A')) })] }))], [join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A')]])
   const read = (file) => disk.get(file) ?? null
   const times = new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 500]])
-  const plan = sleepPlanHere({ files: ['test/b.test.mjs', 'test/a.test.mjs'], times, slots: 12, cwd: join('C:', 'b'), read })
+  const plan = sleepPlanHere({ files: ['test/b.test.mjs', 'test/a.test.mjs'], times, slots: 12, fenced: true, cwd: join('C:', 'b'), read })
   assert.deepEqual([plan.sleep, plan.cpu], [['test/a.test.mjs'], ['test/b.test.mjs']])
   disk.set(join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A changed'))
-  assert.deepEqual(sleepPlanHere({ files: ['test/b.test.mjs', 'test/a.test.mjs'], times, slots: 12, cwd: join('C:', 'b'), read }).sleep, [])
-  assert.match(sleepPlanHere({ files: ['test/a.test.mjs'], times, slots: 12, cwd: join('C:', 'nowhere'), read }).lines[0], /could not be read/)
+  assert.deepEqual(sleepPlanHere({ files: ['test/b.test.mjs', 'test/a.test.mjs'], times, slots: 12, fenced: true, cwd: join('C:', 'b'), read }).sleep, [])
+  assert.match(sleepPlanHere({ files: ['test/a.test.mjs'], times, slots: 12, fenced: true, cwd: join('C:', 'nowhere'), read }).lines[0], /could not be read/)
 })
 
 const timesLog = (rows) => [`test files by time (seconds), ${rows.length} files:`, ...rows.map(([seconds, file]) => `${seconds.toFixed(1).padStart(7)}  ${file}`)].join('\n')
+
+test('the drift check is sticky: a listed file over its band × 1.25 in any landed gate since its measurement stays in the CPU slots until a new measurement', () => {
+  // Band 55-65: the limit is 81.25 s, and exactly that stays in.
+  const one = entry('test/a.test.mjs', { measured: '2026-12-07', band: [55, 65] })
+  const gate = (day, seconds) => ({ day, times: new Map([['test/a.test.mjs', seconds]]) })
+  assert.deepEqual(driftOf({ entries: [one], gates: [gate('2026-12-07', 81.25)] }), new Map())
+  // Over in the gate of 12-08, within its band again in the one of 12-09: still over (the highest time since its measurement).
+  const gates = [gate('2026-12-06', 300), gate('2026-12-08', 90), gate('2026-12-09', 60)]
+  assert.deepEqual(driftOf({ entries: [one], gates }), new Map([['test/a.test.mjs', { since: '2026-12-08', seconds: 90, limit: 81.25 }]]))
+  // A gate before its measurement does not count; a new measurement (12-09) clears it.
+  assert.deepEqual(driftOf({ entries: [one], gates: [gate('2026-12-06', 300), gate('2026-12-07', 60)] }), new Map())
+  assert.deepEqual(driftOf({ entries: [{ ...one, measured: '2026-12-09' }], gates }), new Map())
+  // The landed gates of a day or later, read as the medians are; from the main checkout's records for a go-live here.
+  const day = (at) => localDay(at)
+  const landings = [
+    { at: '2026-12-06T10:00:00Z', result: 'landed', gateLog: 'old.log' }, { at: '2026-12-08T10:00:00Z', result: 'landed', gateLog: 'over.log' },
+    { at: '2026-12-08T11:00:00Z', result: 'refused', gateLog: 'refused.log' }, { at: '2026-12-09T10:00:00Z', result: 'landed', gateLog: 'within.log' },
+  ].map((record) => JSON.stringify(record)).join('\n')
+  const logs = { 'old.log': timesLog([[300, 'test/a.test.mjs']]), 'over.log': timesLog([[90, 'test/A.test.mjs']]), 'refused.log': timesLog([[999, 'test/a.test.mjs']]), 'within.log': timesLog([[60, 'test/a.test.mjs']]) }
+  const found = gatesSince(landings, (log) => logs[log] ?? null, '2026-12-07')
+  assert.deepEqual(found.map((one) => [one.day, one.times.get('test/a.test.mjs')]), [[day('2026-12-08T10:00:00Z'), 90], [day('2026-12-09T10:00:00Z'), 60]])
+  const main = join('C:/main', 'data', 'landings.jsonl')
+  const disk = new Map([[join('C:', 'b', 'test', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [{ ...one, hash: contentHash(Buffer.from('A')) }] }))], [join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A')],
+    [main, Buffer.from(landings)], ...Object.entries(logs).map(([log, text]) => [log, Buffer.from(text)])])
+  const git = () => 'C:/main/.git\n'
+  const here = sleepPlanHere({ files: ['test/b.test.mjs', 'test/a.test.mjs'], times: new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 500]]), slots: 12, fenced: true, git, cwd: join('C:', 'b'), read: (file) => disk.get(file) ?? null })
+  assert.deepEqual(here.sleep, [])
+  assert.match(here.lines[0], /test\/a\.test\.mjs \(90 s over 81\) over band since 2026-12-0\d: needs a measurement/)
+})
+
+test('the guard\'s check: the listed files that are gone', () => {
+  assert.deepEqual(goneOf([entry('test/here.test.mjs'), entry('test/gone.test.mjs')], (file) => file === 'test/here.test.mjs'), ['test/gone.test.mjs'])
+  assert.deepEqual(goneOf([entry('test/here.test.mjs')], () => true), [])
+})
 
 test('the medians come from the newest landed gates\' logs; the CPU files\' slowdown leaves out the sleep files and those under 1 s', () => {
   const landings = [
@@ -127,6 +169,8 @@ test('the medians come from the newest landed gates\' logs; the CPU files\' slow
   const line = (times) => slowdownLine({ times, sleep: ['test/s.test.mjs'], medians })
   assert.equal(line([{ file: 'test/a.test.mjs', seconds: 22 }, { file: 'test/s.test.mjs', seconds: 500 }, { file: 'test/tiny.test.mjs', seconds: 9 }]), 'sleep pool: CPU files at 1.10x their median')
   assert.equal(line([{ file: 'test/a.test.mjs', seconds: 24 }]), 'sleep pool: CPU files at 1.20x their median (over 1.15 while the sleep pool ran)')
+  // Without a pool (the gates before it, Low, no list): the number alone, the baseline.
+  assert.equal(slowdownLine({ times: [{ file: 'test/a.test.mjs', seconds: 24 }], sleep: [], medians }), 'sleep pool: CPU files at 1.20x their median')
   assert.equal(line([{ file: 'test/new.test.mjs', seconds: 24 }]), 'sleep pool: the CPU files\' slowdown cannot be told (no medians)')
 })
 
@@ -181,6 +225,89 @@ test('two pools merged: every event passes, and one plan, one pool line, one set
   const cut = await collect(mergedRuns([streamOf(cpu), streamOf(sleep.slice(0, 2))]))
   assert.equal(cut.at(-1).data.success, false)
   assert.equal(poolEndsLine([61_400, 30_600]), 'sleep pool ended at 31 s, CPU pool at 61 s')
+})
+
+// Each event after so many turns of the event loop, so the two pools' events come in a set order.
+const ticked = async function * (steps) {
+  for (const [turns, event] of steps) {
+    for (let turn = 0; turn < turns; turn += 1) await new Promise((done) => setImmediate(done))
+    yield event
+  }
+}
+const said = (type, name, nesting = 0) => ({ type, data: { nesting, name, file: `${name}.mjs`, details: { duration_ms: 1 } } })
+const specText = async (events) => {
+  let text = ''
+  for await (const chunk of compose(Readable.from(events, { objectMode: true }), new spec())) text += String(chunk)
+  return text
+}
+
+test('the two pools never cross inside a test: the pool whose test started owns the stream until its next pass or fail, so node\'s spec reporter reads it whole; a describe holds no pool', async () => {
+  const end = (count) => runEnd({ files: 1, counts: { tests: count, pass: count, fail: 0 }, success: true, ms: 10 }).map((event) => [1, event])
+  // As they come: A starts x, B starts y, A's x passes, B's y passes: passed on in that order, node's spec reporter fails its own check.
+  const crossing = await collect(mergedRuns([ticked([[1, said('test:start', 'x')], [4, said('test:pass', 'x')], ...end(1)]), ticked([[2, said('test:start', 'y')], [4, said('test:pass', 'y')], ...end(1)])]))
+  assert.deepEqual(crossing.filter((event) => event.data.file !== undefined).map((event) => `${event.type.slice(5)} ${event.data.name}`), ['start x', 'pass x', 'start y', 'pass y'])
+  const text = await specText(crossing)
+  assert.match(text, /✔ x \(/)
+  assert.match(text, /✔ y \(/)
+  assert.match(text, /ℹ tests 2\n/)
+  // A describe: its pool owns the stream only until its first test passed; the other pool's test comes in before the describe's end.
+  const group = await collect(mergedRuns([
+    ticked([[1, said('test:start', 'D')], [0, said('test:start', 'a', 1)], [0, said('test:pass', 'a', 1)], [6, said('test:start', 'b', 1)], [0, said('test:pass', 'b', 1)], [0, said('test:pass', 'D')], ...end(3)]),
+    ticked([[3, said('test:start', 'y')], [0, said('test:pass', 'y')], ...end(1)]),
+  ]))
+  assert.deepEqual(group.filter((event) => event.data.file !== undefined).map((event) => `${event.type.slice(5)} ${event.data.name}`),
+    ['start D', 'start a', 'pass a', 'start y', 'pass y', 'start b', 'pass b', 'pass D'])
+  assert.match(await specText(group), /ℹ tests 4\n/)
+  // A pool whose stream ends while it owns the stream lets the other go on.
+  const cut = await collect(mergedRuns([ticked([[1, said('test:start', 'x')]]), ticked([[2, said('test:start', 'y')], [1, said('test:pass', 'y')], ...end(1)])]))
+  assert.deepEqual(cut.filter((event) => event.data.file !== undefined).map((event) => `${event.type.slice(5)} ${event.data.name}`), ['start x', 'start y', 'pass y'])
+})
+
+test('a real run whose two pools report at the same moment: node\'s spec reporter reads it whole, one summary, green', { timeout: 120_000 }, async (t) => {
+  const folder = mkdtempSync(join(os.tmpdir(), 'sleep-pool-burst-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  // Every file waits for one moment, then its 1,500 tests report at once: in both pools at the same time.
+  const at = Date.now() + 6000
+  const burst = (tag) => `import { describe, test } from 'node:test'\nconst until = () => new Promise((done) => setTimeout(done, Math.max(0, ${at} - Date.now())))\n`
+    + `for (let n = 0; n < 1000; n += 1) test('${tag} ' + n, n === 0 ? until : () => {})\n`
+    + `describe('${tag} group', () => { for (let n = 0; n < 500; n += 1) test('${tag} in ' + n, () => {}) })\n`
+  const names = ['c1', 'c2', 's1', 's2']
+  for (const name of names) writeFileSync(join(folder, `${name}.test.mjs`), burst(name))
+  const path = (name) => join(folder, `${name}.test.mjs`).replace(/\\/g, '/')
+  const out = sink()
+  const code = await runTests({ files: [path('c1'), path('c2')], sleep: [path('s1'), path('s2')], sleepAt: 2, cores: 4, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream, eventsFile: join(folder, 'events.jsonl'), ordered: true })
+  assert.doesNotMatch(out.seen.text, /ERR_INTERNAL_ASSERTION|AssertionError/, out.seen.text.slice(-1500))
+  assert.deepEqual([code, (out.seen.text.match(/^ℹ tests 6000$/gm) ?? []).length, (out.seen.text.match(/^ℹ fail 0$/gm) ?? []).length], [0, 1, 1], out.seen.text.slice(-1500))
+  for (const name of names) assert.match(out.seen.text, new RegExp(`✔ ${name} in 499 \\(`))
+})
+
+test('a pooled run whose only failure is a sleep-pool case that timed out ends with 1: its summary says "fail 0", and it is no go-live', { timeout: 120_000 }, async (t) => {
+  const folder = mkdtempSync(join(os.tmpdir(), 'sleep-pool-cancelled-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  writeFileSync(join(folder, 'pass.test.mjs'), `${T}test('passes', () => {})\n`)
+  writeFileSync(join(folder, 'slow.test.mjs'), `${T}test('waits too long', () => new Promise((done) => setTimeout(done, 5000)))\n`)
+  const path = (name) => join(folder, `${name}.test.mjs`).replace(/\\/g, '/')
+  const out = sink()
+  const code = await runTests({ files: [path('pass')], sleep: [path('slow')], sleepAt: 1, cores: 4, start: realStart(), env: {}, cwd: folder, out: out.stream, err: out.stream, eventsFile: join(folder, 'events.jsonl'), timeoutMs: 1000, ordered: true })
+  assert.match(out.seen.text, /^ℹ fail 0$/m)
+  assert.match(out.seen.text, /^ℹ cancelled 1$/m)
+  assert.equal(code, 1, out.seen.text.slice(-800))
+  assert.equal(gateVerdict(out.seen.text, 'board', code).ok, false)
+})
+
+test('the listed reporter hears of both pools\' files: a sleep file that never started is named and red', async () => {
+  const options = optionsOf(['--test-concurrency=2', '--test-reporter=spec', '--test-reporter-destination=stdout', '--sleep-concurrency=1', '--sleep-file=test/never.test.mjs', 'test/a.test.mjs'])
+  assert.deepEqual(reportedFiles(options), ['test/a.test.mjs', 'test/never.test.mjs'])
+  // The CPU pool's file ran; the sleep pool's run broke before it started its file.
+  const ran = (type) => ({ type, data: { nesting: 0, name: 'passes', file: resolve('test/a.test.mjs'), details: { duration_ms: 1 } } })
+  const cpu = [{ type: 'test:dequeue', data: { nesting: 0, name: resolve('test/a.test.mjs'), file: resolve('test/a.test.mjs') } },
+    { type: 'test:enqueue', data: { nesting: 0, name: 'passes', type: 'test', file: resolve('test/a.test.mjs') } }, ran('test:start'), ran('test:pass'),
+    { type: 'test:summary', data: { file: resolve('test/a.test.mjs'), success: true, counts: { tests: 1, passed: 1 } } }, ...runEnd({ files: 1, counts: { tests: 1, pass: 1, fail: 0 }, success: true, ms: 5 })]
+  const merged = mergedRuns([streamOf(cpu), streamOf([], { throws: new Error('the sleep pool broke') })])
+  let text = ''
+  for await (const chunk of compose(Readable.from(merged, { objectMode: true }), listedReporter(reportedFiles(options)))) text += String(chunk)
+  const named = text.split('\n').filter(Boolean).map((line) => JSON.parse(line)).filter((one) => one.at === 'fail').map((one) => [basename(one.file), one.why])
+  assert.deepEqual(named, [['never.test.mjs', 'none']])
 })
 
 test('the runner\'s sleep words: files and their concurrency, together or not at all, no file in both pools', () => {
@@ -318,9 +445,24 @@ test('a measurement\'s list: old entries kept unless measured again or gone; onl
   assert.deepEqual(list.map((one) => one.file), ['test/again.test.mjs', 'test/edge.test.mjs', 'test/kept.test.mjs'])
   assert.deepEqual(list[0], { file: 'test/again.test.mjs', hash: HASH, wallS: 70, cpuS: 7, threads: 0.1, measured: '2026-12-08', band: [66, 74] })
   assert.ok(list.every((one) => entryFault(one) === null))
-  // The busy threads less the idle look's, never under 0.
-  assert.equal(fileThreads({ busy: 60_000, wallMs: 60_000, idleBusy: 10_000, idleMs: 20_000 }), 0.5)
-  assert.equal(fileThreads({ busy: 0, wallMs: 60_000, idleBusy: 10_000, idleMs: 20_000 }), 0)
+})
+
+test('a file\'s threads: its run\'s busy threads less the mean of the idle looks before and after it; looks far apart or a negative reading are no measurement', () => {
+  const look = (threads) => ({ busy: threads * 20_000, ms: 20_000 })
+  assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0.4), look(0.6)] }), { threads: 0.5 })
+  // Never clamped: a busy idle look must not make a file look quiet.
+  assert.deepEqual(fileThreads({ busy: 6_000, wallMs: 60_000, idle: [look(0.3), look(0.5)] }), { why: 'a reading of -0.30 threads' })
+  // The PC's own load moved by more than MOST_THREADS (0.5) between the looks: not measured. Exactly 0.5 apart is measured.
+  assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.75)] }), { why: 'the idle looks differ by 0.75 threads' })
+  assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.5)] }), { threads: 0.75 })
+})
+
+test('a measurement takes today\'s strict set, or the named files of it; a named file outside it is refused', () => {
+  const strict = ['test/a.test.mjs', 'test/b.test.mjs']
+  assert.deepEqual(measureFiles({ asked: [], strict }), { files: strict })
+  assert.deepEqual(measureFiles({ asked: ['test/B.test.mjs'], strict }), { files: ['test/B.test.mjs'] })
+  assert.deepEqual(measureFiles({ asked: ['test/a.test.mjs', 'test/busy.test.mjs'], strict }), { why: 'not in today\'s strict set: test/busy.test.mjs' })
+  assert.equal(basename(LOGS), 'sleep-bound-logs')
 })
 
 test('the measurement runs only alone in the queue: outside it, it starts nothing', () => {

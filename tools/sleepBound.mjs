@@ -1,15 +1,17 @@
 // The sleep pool's measurement (src/sleepPool.mjs; brief .claude/overview/briefs/sleep-pool.md, chat 2, 2026-12-06).
 //   node tools/sleepBound.mjs candidates          the strict set from the landed gates' logs, with each file's band (reads only)
-//   node tools/sleepBound.mjs measure [file...]   measures those files (the strict set when none is given) and writes test/sleep-bound.json
+//   node tools/sleepBound.mjs measure [file...]   measures today's strict set (or those of its files named) and writes test/sleep-bound.json
 // `measure` runs only alone in the queue, as a `measure-` job (tools/one-at-a-time.mjs runs a measure label with nothing beside it):
 //   node tools/one-at-a-time.mjs yield:measure-sleep-bound -- node tools/sleepBound.mjs measure
-// For each file: the whole PC's busy CPU (os.cpus() times: the test file, its boards, git, PowerShell and Defender's scans alike) over a
-// 20 s idle look, then over the file's run alone (`node tools/test.mjs <file>`, as a go-live runs it). Its threads are the run's busy
-// threads less the idle look's. A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used MOST_THREADS or fewer.
-// Its band is the 10th to 90th percentile of its times in the landed gates.
+// "The strict set" is the brief's rule re-run on the newest 60 landed gates (strictSet); a named file outside it is refused.
+// For each file: the whole PC's busy CPU (os.cpus() times: the test file, its boards, git, PowerShell and Defender's scans alike) over the
+// file's run alone (`node tools/test.mjs <file>`, as a go-live runs it), between two 20 s idle looks (each look after a file is the next one's
+// look before). Its threads are the run's busy threads less the looks' mean; looks that differ by more than MOST_THREADS, or a negative
+// reading, leave the file not measured (its old entry stays). A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used
+// MOST_THREADS or fewer. Its band is the 10th to 90th percentile of its times in the landed gates. The runs' output: one folder, LOGS.
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -90,8 +92,31 @@ export function landedGates(landings, readLog, { least = 600, count = RECENT_GAT
 /** The whole PC's busy CPU time so far, in ms summed over its threads (os.cpus(): all but idle). */
 export const busyMs = (cpus = os.cpus()) => cpus.reduce((total, { times }) => total + times.user + times.nice + times.sys + times.irq, 0)
 
-/** A file's threads from its run's busy ms and wall ms, less the idle look's busy threads. PURE. */
-export const fileThreads = ({ busy, wallMs, idleBusy, idleMs }) => Math.max(0, busy / wallMs - idleBusy / idleMs)
+/**
+ * A file's threads: its run's busy threads (busy ms / wall ms) less the PC's idle load, the mean of the idle looks before and after it
+ * (`idle`: two `{ busy, ms }`). `{ threads }`, or `{ why }` when it is not measured: the two looks differ by more than MOST_THREADS (the
+ * PC's own load moved), or the reading is negative. Never clamped: a busy idle look must not make a file look quiet. PURE.
+ */
+export function fileThreads({ busy, wallMs, idle }) {
+  const [before, after] = idle.map((look) => look.busy / look.ms)
+  if (Math.abs(before - after) > MOST_THREADS) return { why: `the idle looks differ by ${Math.abs(before - after).toFixed(2)} threads` }
+  const threads = busy / wallMs - (before + after) / 2
+  if (!(threads >= 0)) return { why: `a reading of ${threads.toFixed(2)} threads` }
+  return { threads }
+}
+
+/**
+ * The files a measurement takes: the strict set when none is asked; else the asked ones, each in today's strict set, or `{ why }`. PURE.
+ */
+export function measureFiles({ asked, strict }) {
+  if (asked.length === 0) return { files: strict }
+  const set = new Set(strict.map(keyOf))
+  const off = asked.filter((file) => !set.has(keyOf(file)))
+  return off.length > 0 ? { why: `not in today's strict set: ${off.join(', ')}` } : { files: asked }
+}
+
+/** The one folder the measurements keep their output in, emptied at each start. */
+export const LOGS = path.join(os.tmpdir(), 'sleep-bound-logs')
 
 /**
  * The list after a measurement: the old entries whose files were not measured now (and still exist: `exists(file)`), and the measured files
@@ -163,20 +188,30 @@ async function main(words) {
     for (const row of strict) console.log(`  ${row.med.toFixed(0).padStart(5)} s  band ${row.p10.toFixed(0)}-${row.p90.toFixed(0)}  fixed ${row.fixed.toFixed(2)}  ${row.file}`)
     return 0
   }
-  const files = asked.length > 0 ? asked.map((file) => file.replace(/\\/g, '/')) : strict.map((row) => row.file)
-  const bands = new Map(rows.map((row) => [keyOf(row.file), [row.p10, row.p90]]))
-  const logs = path.join(os.tmpdir(), `sleep-bound-${process.pid}`)
-  mkdirSync(logs, { recursive: true })
-  console.log(`measuring ${files.length} files alone (an idle look of ${IDLE_MS / 1000} s before each); their output in ${logs}`)
-  const measured = []
-  for (const file of files) {
-    const idleBefore = busyMs()
-    const idleBegan = performance.now()
+  const picked = measureFiles({ asked: asked.map((file) => file.replace(/\\/g, '/')), strict: strict.map((row) => row.file) })
+  if (picked.why) {
+    console.error(`tools/sleepBound.mjs: ${picked.why}`)
+    return 2
+  }
+  const { files } = picked
+  const bands = new Map(strict.map((row) => [keyOf(row.file), [row.p10, row.p90]]))
+  rmSync(LOGS, { recursive: true, force: true })
+  mkdirSync(LOGS, { recursive: true })
+  console.log(`measuring ${files.length} files alone (an idle look of ${IDLE_MS / 1000} s before and after each); their output in ${LOGS}`)
+  const look = async () => {
+    const busyBefore = busyMs()
+    const began = performance.now()
     await wait(IDLE_MS)
-    const idleMs = performance.now() - idleBegan
-    const idleBusy = busyMs() - idleBefore
-    const ran = await runAlone(file, path.join(logs, `${path.basename(file)}.log`))
-    const threads = fileThreads({ busy: ran.busy, wallMs: ran.wallMs, idleBusy, idleMs })
+    return { busy: busyMs() - busyBefore, ms: performance.now() - began }
+  }
+  const measured = []
+  let before = await look()
+  for (const file of files) {
+    const ran = await runAlone(file, path.join(LOGS, `${path.basename(file)}.log`))
+    const after = await look()
+    const reading = fileThreads({ busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
+    const looks = `idle looks ${(before.busy / before.ms).toFixed(2)} and ${(after.busy / after.ms).toFixed(2)}`
+    before = after
     const bytes = (() => {
       try {
         return readFileSync(file)
@@ -184,10 +219,14 @@ async function main(words) {
         return null
       }
     })()
-    const one = { file, hash: bytes === null ? null : contentHash(bytes), wallS: ran.wallMs / 1000, cpuS: (threads * ran.wallMs) / 1000, threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
+    if (reading.why) {
+      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  not measured (${reading.why}): not listed, its old entry kept  ${file}`)
+      continue
+    }
+    const one = { file, hash: bytes === null ? null : contentHash(bytes), wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
     measured.push(one)
     const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
-    console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${one.threads.toFixed(2)} threads (idle look ${(idleBusy / idleMs).toFixed(2)})  ${verdict}  ${file}`)
+    console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${one.threads.toFixed(2)} threads (${looks})  ${verdict}  ${file}`)
   }
   const oldText = readOrNull(SLEEP_LIST)
   const old = oldText === null ? { entries: [] } : sleepListOf(oldText)

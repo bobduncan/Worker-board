@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { MOST_LISTED, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
+import { goneOf, MOST_LISTED, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -16,5 +16,5 @@ test('the sleep pool\'s list: whole entries, each measured sleep-bound, at most 
   const list = sleepListOf(readFileSync(join(ROOT, SLEEP_LIST), 'utf8'))
   assert.equal(list.why, undefined, list.why)
   assert.ok(list.entries.length <= MOST_LISTED)
-  for (const one of list.entries) assert.ok(existsSync(join(ROOT, one.file)), `${one.file} is listed in ${SLEEP_LIST} but is gone`)
+  assert.deepEqual(goneOf(list.entries, (file) => existsSync(join(ROOT, file))), [], `listed in ${SLEEP_LIST} but gone`)
 })
