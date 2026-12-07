@@ -30,8 +30,8 @@ export const minuteOf = line => String(line).match(HISTORY_TIME)?.[0].replace(/^
  * B1682 (a side chat titled "Maps: refined is ready (2" ended a change of the main chat's: what `wordsOf` reads began inside its name):
  * a chat's name as a History line has it (store.mjs `appendHistory`): its colons with white space after them as one space, so
  * `wordsOf` and each reader that looks for ": " finds the words only after the name. U+0085 too, which the store writes as a space.
- * A colon with nothing after it stays in a listed chat's name; held.mjs, handover.mjs, clearOwed.mjs, repair.mjs (`partnerTouchMs`)
- * and api.mjs (`historyWords`) stop at that one too. A side chat's name has no colon at all (`sideName`). A reader that compares a
+ * A colon with nothing after it stays in a listed chat's name, and readers that look for ":" (held.mjs, handover.mjs, among others:
+ * DESIGN.md, "A name is never the board's words") stop at that one too; since B1645 the Workers mod lets no chat join under a colon. A side chat's name has no colon at all (`sideName`). A reader that compares a
  * line's writer with a chat's name compares it with this.
  */
 export const writerName = name => String(name).replace(/:+[\s\u0085]+/g, ' ')

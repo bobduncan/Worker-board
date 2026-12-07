@@ -41,11 +41,20 @@ function node(tag) {
 }
 const all = (root, test) => (typeof root === 'string' ? [] : [...(test(root) ? [root] : []), ...root.children.flatMap(child => all(child, test))])
 
-function page({ fetch = async () => ({ ok: true, json: async () => null }), setTimeout = () => {} } = {}) {
+/**
+ * B1727 (its gate of 2026-12-07): the page's clock is pinned to NOW. A redraw without a time of its own (drawAwayBack() after a refused
+ * Seen) read the real clock, so from 7 Dec on the card wrote the day beside each time and C5 failed on every day after the samples' day.
+ */
+const pinnedDate = now => class extends Date {
+  constructor(...args) { if (args.length === 0) super(now); else super(...args) }
+  static now() { return now }
+}
+
+function page({ fetch = async () => ({ ok: true, json: async () => null }), setTimeout = () => {}, now = NOW } = {}) {
   const card = node('section')
   card.hidden = true
   const context = {
-    TOKEN: 't', fetch, setTimeout, JSON, Date, Math, Number, String, Array,
+    TOKEN: 't', fetch, setTimeout, JSON, Date: pinnedDate(now), Math, Number, String, Array,
     document: { getElementById: id => (id === 'away-back' ? card : null), createElement: node },
   }
   vm.runInNewContext(`
