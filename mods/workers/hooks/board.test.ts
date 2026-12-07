@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 
-import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict, endsCompaction } from './board'
+import { GAVE_WAY_WHY, TAKEN_ALREADY_WHY, TURN_OR_PROMPT_WHYS, heldLineVerdict, isTurnOrPromptWhy, LONG_WORD_CHARS, LONG_WORD_TAIL, contextForTake, restoredDropped, takeWordsOf, MOD_VERSION, MOST_CHARS, NO_OUTCOME, NO_TURN_WORDS, WHOAMI_PATH, WORK_ACTIONS, WORK_FIELDS, BOARD_LAUNCHER, backgroundStartOf, boardLogOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, boardStarts, isPaused, parseBoard, parseEnvelope, parseHandover, parseHeld, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, MERGED_MIN_CHARS, WORK_DENY, workFieldsOf, workCallRefusal, takeDue, statusVerdict, endsCompaction, parseRunRecord, recordEnd, runOf } from './board'
 import type { TurnReport, TurnWords } from './board'
 
 const KEY = 'ab'.repeat(32)
@@ -651,7 +651,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.45.0')
+    expect(MOD_VERSION).toBe('0.46.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {
@@ -773,5 +773,26 @@ describe('B1653: which tool call ends a compaction whose end was missed', () => 
     expect(endsCompaction('engine', 'a1')).toBe(false)
     expect(endsCompaction('workers')).toBe(false)
     expect(endsCompaction('another-mod')).toBe(false)
+  })
+})
+
+describe('B1696: a workflow\'s run and its record, as the mod reads them', () => {
+  const DIR = 'C:\\Users\\me\\.claude\\projects\\C--Web-p\\4f57b1d6-eab9-4111-985f-6d23532e1251\\subagents\\workflows\\wf_78bf54e0-669'
+  test('runOf: the run of a start\'s result and the folders of its record; none for any other shape', () => {
+    expect(runOf({ result: { runId: 'wf_78bf54e0-669', transcriptDir: DIR } })).toEqual({ id: 'wf_78bf54e0-669', project: 'C:\\Users\\me\\.claude\\projects\\C--Web-p', session: '4f57b1d6-eab9-4111-985f-6d23532e1251' })
+    expect(runOf({ result: { runId: 'wf_78bf54e0-669', transcriptDir: DIR.replaceAll('\\', '/') } })?.session).toBe('4f57b1d6-eab9-4111-985f-6d23532e1251')
+    for (const out of [null, {}, { result: 'x' }, { result: { runId: 'wf_78bf54e0-669' } }, { result: { runId: 'wf_78bf54e0-669', transcriptDir: `${DIR}0` } }, { result: { runId: '../x', transcriptDir: DIR.replace('wf_78bf54e0-669', '../x') } }, { result: { taskId: 'r1', status: 'remote_launched', sessionUrl: 'u' } }, { result: { runId: 'wf_78bf54e0-669', transcriptDir: 'D:\\t' } }]) {
+      expect(runOf(out), JSON.stringify(out)).toBe(null)
+    }
+  })
+  test('the record: the whole JSON, its own task and status; only completed, failed or killed of that very task is an end', () => {
+    const text = JSON.stringify({ runId: 'wf_1', taskId: 'waqj2uyqu', result: [{ status: 'completed' }], status: 'killed' })
+    const record = parseRunRecord(text)
+    expect(record).toEqual({ taskId: 'waqj2uyqu', status: 'killed' })
+    expect(record === null ? null : recordEnd(record, 'waqj2uyqu')).toBe('killed')
+    expect(record === null ? null : recordEnd(record, 'wb3h0eo4a')).toBe(null)
+    for (const status of ['completed', 'failed', 'killed']) expect(recordEnd({ taskId: 't1', status }, 't1')).toBe(status)
+    for (const status of ['running', 'paused', 'remote_launched', '']) expect(recordEnd({ taskId: 't1', status }, 't1')).toBe(null)
+    for (const bad of ['', text.slice(0, -1), '[]', 'null', '{"taskId":5,"status":"killed"}', '{"taskId":"t1"}']) expect(parseRunRecord(bad), bad).toBe(null)
   })
 })
