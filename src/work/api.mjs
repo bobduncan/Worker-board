@@ -41,7 +41,7 @@ import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followN
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked, isSideNameOf, sideName, writerName } from './reportLines.mjs'
+import { isReport, isReportOrAsked, isSideNameOf, nameInLine, sideName, writerName } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -5991,7 +5991,8 @@ async function rename(body, w) {
     const next = found.ok ? renamedItem(found.item, from, to, w.prefix) : null
     if (!found.ok) failed.push(found.why)
     if (next === null) continue
-    const done = await save(said(next, w, `${from} renamed to ${to}${same}`), found.text, w)
+    // B1727 (the early core review, finding 1): the names without move marks, so no title makes this line read as the board's move.
+    const done = await save(said(next, w, `${nameInLine(from)} renamed to ${nameInLine(to)}${same}`), found.text, w)
     if (done.ok) moved.push(id)
     else failed.push(done.why)
   }

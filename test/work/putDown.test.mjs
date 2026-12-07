@@ -17,7 +17,7 @@ import { workApi } from '../../src/work/api.mjs'
 import { overlapIn } from '../../src/work/guards.mjs'
 import { CHOICE_WHY, NEARLY_RANK, isNearlyFinished, match, readyList } from '../../src/work/handOut.mjs'
 import { STATES, decide } from '../../src/work/handover.mjs'
-import { GIVEN_BACK, continuationOf, givenBackFrom, givenBackOf, givenBackRefusal, putDownLine, putDownOf, putDownWords } from '../../src/work/holderTimers.mjs'
+import { continuationOf, givenBackLine, givenBackFrom, givenBackOf, givenBackRefusal, putDownLine, putDownOf, putDownWords } from '../../src/work/holderTimers.mjs'
 import { parseItem, valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
 import { putDownCheck, recordOf, recordWriterOf, waitOf } from '../../src/work/parked.mjs'
@@ -395,9 +395,9 @@ test('the sweep: a put-down\'s worktree is left while the step still has no owne
   assert.equal(isLeftBack(null, runs, unowned), false)
 })
 
-test('the words and their reading: GIVEN_BACK reads the put-down line as a give-back; the head line parses; a plain give-back still refuses the worker that dropped it', () => {
+test('the words and their reading: givenBackLine reads the put-down line as a give-back; the head line parses; a plain give-back still refuses the worker that dropped it', () => {
   const line = `- ${stamp(NOW)} server: in progress → refined (${putDownWords('Worker 1', 'waits for B1440')})`
-  assert.match(line, GIVEN_BACK)
+  assert.equal(givenBackLine(line)?.putDown, true)
   const item = step('B1442', 'refined', { 'Put down': putDownLine('Worker 1', NOW) }, { History: [said(600, 'Worker 1', 'queued → taken'), line] })
   assert.deepEqual(givenBackOf(item), [{ at: NOW, chat: 'Worker 1', putDown: true }])
   assert.deepEqual(putDownOf(item), { builder: 'Worker 1', at: NOW })

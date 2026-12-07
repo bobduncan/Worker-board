@@ -142,7 +142,7 @@ const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = copiedAside()
   for (const one of copies) assert.equal(one.from, one.to, 'each keeps its place')
-  assert.deepEqual(copies.map(one => one.to).sort(), ['src/compareWithMain.mjs', 'src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/guardFiles.mjs', 'src/landing.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/callTrace.mjs', 'src/compareWithMain.mjs', 'src/cpu.mjs', 'src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/guardFiles.mjs', 'src/landing.mjs', 'src/psText.mjs', 'src/runStop.mjs', 'src/spawnThread.mjs', 'src/testEvents.mjs', 'src/write.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
   assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
@@ -160,6 +160,11 @@ test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-
     assert.equal(said.status, 0, said.stderr)
     assert.deepEqual(JSON.parse(said.stdout), { gapMs: sleepGapOf(2000) })
     assert.equal(asked('0').status, 2, 'a wrong call')
+    // B1791: and gate-limit, which loads src/cpu.mjs only when asked, reads the PC's level from the copies.
+    writeFileSync(join(dir, 'cpu.json'), '{"level":"low"}')
+    const level = spawnSync(process.execPath, [join(dir, 'tools', 'landing.mjs'), 'gate-limit', '--file', join(dir, 'cpu.json')], { encoding: 'utf8', windowsHide: true })
+    assert.equal(level.status, 0, level.stderr)
+    assert.deepEqual(JSON.parse(level.stdout), { level: 'low', levels: ['low'], factor: 6, low: 6, gapMs: 180000, beatMs: 60000, why: null })
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -302,7 +307,8 @@ test('F95, real: land.ps1\'s own holder, ended by its cap after a sleep, is star
       '[System.IO.File]::WriteAllText($lockFile, "{`"pid`":$PID}")',
       // Its cap is the four limits and the time to spare together: 4 s here, as after a sleep past it.
       '$gateMinutes = [double](0.8 / 60); $rerunMinutes = $gateMinutes; $dailyMinutes = $gateMinutes; $modMinutes = $gateMinutes; $handOffSpareMinutes = $gateMinutes; $script:gateCameAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
-      '$script:handOff = $null; $script:handOffStop = $null; $script:sleptCount = 0; $script:handOffAgain = 0',
+      // B1791: what Low would make of the main run's and the reruns' limits; 1 keeps the cap at the five together.
+      '$script:handOff = $null; $script:handOffStop = $null; $script:sleptCount = 0; $script:handOffAgain = 0; $script:lowFactorOf = [double]1',
       'function Get-Place { for ($n = 0; $n -lt 100; $n += 1) { $seen = @(Get-ChildItem -LiteralPath $queue -Filter "*.json" -ErrorAction SilentlyContinue); if ($seen.Count -gt 0) { return $seen[0].Name.Split("-")[0] }; Start-Sleep -Milliseconds 50 }; return "none" }',
       'Start-HandOffPlace ($script:gateCameAt + 1) $root',
       '$first = $script:handOff.Id',

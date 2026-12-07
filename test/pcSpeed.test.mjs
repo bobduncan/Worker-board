@@ -60,12 +60,12 @@ test('the log says the starts, the CPU level and the main run\'s time, slow only
   const log = (...lines) => lines.join('\r\n')
   // A test may quote such lines between the two real ones.
   const whole = log('gate: npm test -- --gate', startsLine(starts, 'low'), startsLine({ ...starts, medianMs: 1 }, 'full'), mainRunLine(MIN), 'ℹ fail 0', mainRunLine(10 * MIN), '')
-  assert.deepEqual(checkOf(whole), { starts, level: 'low', mainMin: 10, slow: true })
-  assert.deepEqual(checkOf(`\u001b[2m${startsLine(starts, null)}\u001b[0m\n${mainRunLine(5 * MIN)}\n`), { starts, level: null, mainMin: 5, slow: false })
+  assert.deepEqual(checkOf(whole), { starts, level: 'low', mainMin: 10, slow: true, limit: null })
+  assert.deepEqual(checkOf(`\u001b[2m${startsLine(starts, null)}\u001b[0m\n${mainRunLine(5 * MIN)}\n`), { starts, level: null, mainMin: 5, slow: false, limit: null })
   const none = { of: 12, failed: 12, medianMs: null, highestMs: null }
   assert.equal(startsLine(none, 'full'), 'pc speed: 12 program starts, none worked, 12 failed; CPU level full')
-  assert.deepEqual(checkOf(startsLine(none, 'full')), { starts: none, level: 'full', mainMin: null, slow: null }, 'a run that was stopped has no time')
-  assert.deepEqual(checkOf('  main run: 5.0 min awake\nthe pc speed: 12 program starts\n'), { starts: null, level: null, mainMin: null, slow: null }, 'an older log, or no such line')
+  assert.deepEqual(checkOf(startsLine(none, 'full')), { starts: none, level: 'full', mainMin: null, slow: null, limit: null }, 'a run that was stopped has no time')
+  assert.deepEqual(checkOf('  main run: 5.0 min awake\nthe pc speed: 12 program starts\n'), { starts: null, level: null, mainMin: null, slow: null, limit: null }, 'an older log, or no such line')
 })
 
 test('tools/landing.mjs check-of reads them from a gate log, also one that is not there; land.ps1 asks it right after the main run and before any rerun, and never refuses on it', () => {
@@ -74,9 +74,9 @@ test('tools/landing.mjs check-of reads them from a gate log, also one that is no
     const file = join(dir, 'gate.log')
     writeFileSync(file, `${startsLine({ of: 12, failed: 0, medianMs: 20, highestMs: 31 }, 'full')}\r\n${mainRunLine(360_000)}\r\n`)
     const ask = path => spawnSync(process.execPath, [fileURLToPath(new URL('../tools/landing.mjs', import.meta.url)), 'check-of', '--file', path], { encoding: 'utf8', windowsHide: true })
-    assert.deepEqual(JSON.parse(ask(file).stdout), { starts: { of: 12, failed: 0, medianMs: 20, highestMs: 31 }, level: 'full', mainMin: 6, slow: false })
+    assert.deepEqual(JSON.parse(ask(file).stdout), { starts: { of: 12, failed: 0, medianMs: 20, highestMs: 31 }, level: 'full', mainMin: 6, slow: false, limit: null })
     const missing = ask(join(dir, 'none.log'))
-    assert.deepEqual([missing.status, JSON.parse(missing.stdout)], [0, { starts: null, level: null, mainMin: null, slow: null }])
+    assert.deepEqual([missing.status, JSON.parse(missing.stdout)], [0, { starts: null, level: null, mainMin: null, slow: null, limit: null }])
     const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
     const part = land.slice(land.indexOf("$code = Invoke-GateCommand $gateBoardCommand"), land.indexOf("Invoke-Landing @('gate-check', '--kind', 'board', '--file', $script:gateLog"))
     assert.match(part, /\$measured = Invoke-Landing @\('check-of', '--file', \$script:gateLog\)\n/)
