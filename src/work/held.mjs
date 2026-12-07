@@ -9,7 +9,7 @@ import { sizeMinutes, withoutNotes } from '../backlog.mjs'
 import { backStepsOf, checkingStepsOf } from '../clearOwed.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { checkpointOf } from './pause.mjs'
-import { isMoveToReview } from './reportLines.mjs'
+import { isMoveToReview, takenForOf } from './reportLines.mjs'
 import { estimateAtOf, planOf } from './stepPlan.mjs'
 
 /** The states in which a step is its worker's work now, in the order one of them is picked over another (R1). */
@@ -18,8 +18,6 @@ export const HELD_RANK = ['in progress', 'waiting on you', 'taken']
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*(.*)$/
 /** Addendum 4: the words of a take: a move to taken, taken to in progress, or a claim (by the holder itself). */
 const TAKE_WORDS = /(?:→ taken\b|^taken → in progress\b|^claimed\b)/
-/** The server's move to taken for a chat: "queued → taken (for Worker 1)". */
-const TAKEN_FOR = /→ taken \(for ([^)]+)\)/
 /** eta-remaining (review A): the work API's History line that it asked the holder a fresh estimate, for the estimate given then. */
 export const ASKED_ESTIMATE = /\basked a fresh estimate \(estimated (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\)/
 /** Addendum 7: a checkpoint's next action is clipped to this many characters (B855's ran to ~300). */
@@ -48,7 +46,8 @@ export function takenAtOf(item, prefix = '') {
   const owner = valueOf(item, 'Owner')
   if (owner === null) return null
   const takes = linesOf(item).filter(line => (plain(line.who, prefix) === plain(owner, prefix) && TAKE_WORDS.test(line.words))
-    || (plain(line.who) === 'server' && plain(TAKEN_FOR.exec(line.words)?.[1] ?? '', prefix) === plain(owner, prefix)))
+    // B1727: the server's take for a chat only as its whole move, "queued → taken (for Worker 1)" (reportLines.mjs `takenForOf`).
+    || (plain(line.who) === 'server' && plain(takenForOf(line.line) ?? '', prefix) === plain(owner, prefix)))
   return takes.length === 0 ? null : Math.max(...takes.map(line => line.at))
 }
 

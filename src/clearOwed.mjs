@@ -185,7 +185,7 @@ export function clearedStageOf(envelopes) {
 export function clearOwed({ lane, items, prefix = '', afterStep = null, conversationAt = null, clearedStage = null }) {
   if (afterStep !== 'clear' || lane === null || lane === undefined || lane.isMain === true || lane.isLeftover === true) return null
   // Signals change 3: a step the board gave back from it ends its work on that step as a report does: it owes a clear too,
-  // as of the give-back's time (its History line, holderTimers.mjs `GIVEN_BACK`).
+  // as of the give-back's time (its History line, read whole by holderTimers.mjs `givenBackLine` through `givenBackOf`, B1727).
   const reported = lastPassedReport(items, lane.name, prefix)
   const back = lastGivenBack(items, lane.name, prefix)
   const report = back !== null && (reported === null || back.at > reported.at) ? back : reported

@@ -8,6 +8,7 @@
 import { noChangeOf } from './check.mjs'
 import { modelOf } from './effort.mjs'
 import { madeAtMs, newestReportOf, sinceMs, valueOf } from './item.mjs'
+import { takenForOf } from './reportLines.mjs'
 import { fixesOf, reviewWaitOf } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -20,8 +21,6 @@ const CLOSED = ['done', 'dropped']
 const HISTORY_LINE = /^-\s+\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?\s+(.+?): (.*)$/
 /** The words of a History line that say a chat took the step: queued → taken, taken → in progress, claimed (in progress). */
 const TOOK = /(?:→ (?:taken|in progress)\b|^claimed \(in progress\))/
-/** The board's own take for a chat: "queued → taken (for Worker 3)". */
-const TAKEN_FOR = /→ taken \(for (.+?)\)/
 
 /** Whether the item is a Quality Assurance task: its head `Checks` names the step it checks. */
 export const isQaTask = item => valueOf(item, 'Checks') !== null
@@ -61,9 +60,11 @@ export function buildersOf(item) {
   add(valueOf(item, 'Owner'))
   for (const line of item?.sections?.get('History') ?? []) {
     const found = HISTORY_LINE.exec(String(line).trim())
-    if (found === null || !TOOK.test(found[2])) continue
-    const forChat = TAKEN_FOR.exec(found[2])?.[1]
-    add(found[1] === 'server' ? forChat : found[1])
+    if (found === null) continue
+    // B1727: the board's own take for a chat only as its whole move, "queued → taken (for Worker 3)" (reportLines.mjs `takenForOf`);
+    // no other line of the board's names a builder, whatever words it repeats.
+    if (found[1] === 'server') add(takenForOf(line))
+    else if (TOOK.test(found[2])) add(found[1])
   }
   return names
 }

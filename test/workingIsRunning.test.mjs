@@ -131,7 +131,7 @@ test('working-not-running: not for a chat that runs or that cannot be told, nor 
 test('B1168: working-not-running leaves out a worker whose step the board gave back since its stop began, and a stop its incident\'s close answered', () => {
   const key = 'working-not-running Painter'
   const stepOf = (id, history) => parseItem(`Id: ${id}\nKind: step\nTitle: Step ${id}\nState: queued\nSince: ${stamp(MIN_AGO(60))}\n\n## History\n${history.join('\n')}\n`)
-  const given = (id, ago) => stepOf(id, [`- ${stamp(MIN_AGO(ago))} server: in progress → queued (given back by the board: Painter did not resume it)`])
+  const given = (id, ago) => stepOf(id, [`- ${stamp(MIN_AGO(ago))} server: in progress → refined (given back by the board: Painter did not resume it (asked 21:20))`])
   const incident = (closes) => parseItem(`Id: X72\nKind: incident\nTitle: Painter's card works\nState: done\nKey: ${key}\nSince: ${stamp(MIN_AGO(60))}\n\n## History\n${closes.map(ago => `- ${stamp(MIN_AGO(ago))} Supervisor: closed: no fault`).join('\n')}\n`)
   const items = (...list) => new Map(list.map(one => [one.head.get('Id'), one]))
   const off = ago => watchLane('Painter', { state: 'off', offSince: MIN_AGO(ago) })

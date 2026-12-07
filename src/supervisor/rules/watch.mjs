@@ -19,6 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
+import { givenToOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -1691,8 +1692,11 @@ function weekStopIgnored(view, ctx) {
  */
 const FIVE_HOUR_READ_MS = 2 * MIN
 
-/** B758: the History line of the board's give (api.mjs `give`), with its time. */
-const GIVEN_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+server: .*→ queued \(given by the board to /
+/**
+ * B758: the time of the board's give (api.mjs `give`), from its History line, or undefined. B1727 (entry 27): only that move, read whole
+ * (reportLines.mjs `givenToOf`), so a landing's or a sync check's line that repeats "→ queued (given by the board to " is no give.
+ */
+const givenAtOf = line => givenToOf(line)?.at
 
 /**
  * 21. B758 (X99, the rule the sweep wanted: at 99% of the 5-hour limit with its reset 25 min off, B744, B743 and B746 were given
@@ -1707,7 +1711,7 @@ function fiveHourStopIgnored(view) {
   if (isPaused(view) || five === null || five.level !== 'full' || !Number.isFinite(five.used) || !Number.isFinite(five.stopAt) || five.used < five.stopAt || !Number.isFinite(five.at)) return []
   const after = afterPause(view, five.at + FIVE_HOUR_READ_MS)
   const sent = (view.outbox ?? []).filter(word => Number.isFinite(word.at) && word.at > after && ['failed', 'expired', 'dropped'].includes(word.state) === false)
-  const gives = stepsOf(view).flatMap(item => (item.sections?.get('History') ?? []).map(line => line.match(GIVEN_LINE)?.[1])
+  const gives = stepsOf(view).flatMap(item => (item.sections?.get('History') ?? []).map(givenAtOf)
     .filter(stamp => stamp !== undefined && sinceMs(stamp) >= after).map(stamp => ({ about: idOf(item), at: sinceMs(stamp) })))
   const starts = sent.filter(word => (word.command === 'start' || word.command === 'spawn') && Number.isFinite(word.reported))
   if (gives.length === 0 && starts.length === 0) return []

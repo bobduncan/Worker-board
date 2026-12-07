@@ -30,7 +30,7 @@ import { reconcile } from '../../src/work/reconcile.mjs'
 import { HANDOVER_COMMAND, HANDOVER_MOD, STATES, contractOf, decide, lineFor, notOfferedAgain } from '../../src/work/handover.mjs'
 import { carryable, handOver } from '../../src/work/handoverBoard.mjs'
 import {
-  GIVEN_BACK, GIVE_BACK_MINUTES, RESUME_KIND, continuationLine, goneWords, continuationOf, giveBackWords, givenBackFrom, givenBackRefusal, goOnLine, goOnWords, hourMinute, resumeMarker,
+  givenBackLine, GIVE_BACK_MINUTES, RESUME_KIND, continuationLine, goneWords, continuationOf, giveBackWords, givenBackFrom, givenBackRefusal, goOnLine, goOnWords, hourMinute, resumeMarker,
 } from '../../src/work/holderTimers.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { stamp } from '../../src/work/migrate.mjs'
@@ -370,7 +370,7 @@ const givenBack = (more = {}) => held({ State: 'refined', Owner: '-', Refined: '
 
 test('the give-back\'s words: the History line the move will write, read back by every reader', () => {
   assert.equal(giveBackWords('Worker 1', at(5)), 'given back by the board: Worker 1 did not resume it (asked 10:05)')
-  assert.equal(GIVEN_BACK.exec(backLine)?.[2], 'Worker 1')
+  assert.equal(givenBackLine(backLine)?.chat, 'Worker 1')
   assert.deepEqual(continuationOf(givenBack()), { at: BACK_AT, chat: 'Worker 1', putDown: false })
   // Once a worker took it again, it is no continuation any more.
   const retaken = givenBack()
