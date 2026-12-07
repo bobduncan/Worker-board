@@ -64,7 +64,7 @@ import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
 import { askedForOf, takenAtOf, takenForLine } from './held.mjs'
 import { RETIRED_WATCH_RULES, TIMED_STATES, continuationOf, givenBackRefusal, goOnWords, putDownLine, putDownWords, retiredWords } from './holderTimers.mjs'
-import { ACTIVE, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
+import { ACTIVE, isNoBranch, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
 import { REMOVE_TOOL } from './worktrees.mjs'
 import { routingAction } from './routing/api.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
@@ -668,6 +668,25 @@ const changed = (item, text = recordOf(item), more = {}) => ({ ok: true, result:
 /** B832: why a size cannot be used (null when it names minutes: "about 45 min", "2 hours", "1.5 h"). */
 const sizeProblem = (size, who = 'a size') => (sizeMinutes(size) === null ? `Give ${who} the board reads as minutes in "size" (about 45 min, about 2 hours), so every task shows a time.` : null)
 
+/**
+ * F143 (chat 1, 2026-12-07): `work take` on the holder's own step in progress. With no branch given (none, `-` and empty count as
+ * none, parked.mjs isNoBranch), or the one it names, it answers as before. A step with no branch records one made after the take (one
+ * History line), so F74 can put it down at its next checkpoint; a step on another branch refuses. Nothing else changes: no move, no
+ * Taken for, no plan reset.
+ */
+async function lateBranch(item, text, branch, w) {
+  const id = valueOf(item, 'Id')
+  const now = valueOf(item, 'Branch')
+  const unchanged = { ok: true, result: { id, text: recordOf(item), title: valueOf(item, 'Title'), changed: false } }
+  if (isNoBranch(branch) || branch === now) return unchanged
+  if (!/^[\w./-]+$/.test(branch)) return refuse(400, 'A branch is a name such as b12-the-strip.')
+  if (!isNoBranch(now)) return refuse(409, `${id} is on ${now}`)
+  const recorded = said(put(copy(item), 'Branch', branch), w, `branch ${branch} recorded`)
+  const done = await save(ordered(recorded), text, w)
+  const next = ` ${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
+  return done.ok ? changed(ordered(recorded), `${recordOf(ordered(recorded))}\n${next}`, { title: valueOf(recorded, 'Title') }) : done
+}
+
 /** Takes a step: queued for this chat (the board moves it to taken), or taken; then in progress, and the branch. */
 async function take(body, w) {
   const found = await load(body.id, w, { kind: ['step'] })
@@ -682,7 +701,7 @@ async function take(body, w) {
   const givenBack = givenBackRefusal(item, w.who, w.prefix)
   if (givenBack !== null) return refuse(409, givenBack)
   if (HELD.includes(state) && owner !== null && !isOwner(item, w.who, w.prefix)) return refuse(409, `${id}: ${owner} holds it (${state}).`)
-  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return { ok: true, result: { id, text: recordOf(item), title: valueOf(item, 'Title'), changed: false } }
+  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return lateBranch(item, found.text, line(body.branch, 120), w)
   // Review 2: a step the backlog showed in progress without naming its worker is the first taker's.
   // B832 (the person, 2026-10-31: no time on a card): a step is taken with the time left for the whole step, in minutes.
   const minutes = planMinutes(body.minutes)
@@ -859,7 +878,9 @@ async function putDownWaiting(item, w) {
     }
   }
   const check = putDownCheck(item, w.store.items, { who: w.who, prefix: w.prefix, landing })
-  if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
+  // F143: a step with no branch is told how to record the one it made since its take.
+  const record = isNoBranch(valueOf(item, 'Branch')) ? ` (it has none yet: record yours with work take ${id} branch=<name>)` : ''
+  if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch${record} and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
   // Chat 1's re-check: the commit must be KNOWN to be on the remote (the next worker fetches the branch): the server answers from git before the
   // call enters the store's queue (`isPushed`, server.mjs `pushedAheadOf`); no answer, or none to ask, counts as not pushed: the step stays.
   const pushed = typeof w.isPushed === 'function' ? await Promise.resolve().then(() => w.isPushed({ branch: check.branch, commit: check.commit })).catch(() => null) : null

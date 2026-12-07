@@ -14,8 +14,11 @@
 // right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
 // error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
-//   list of pieces (names and changes, in their order) and text of this file and src/landing.mjs (the rule for what an answer is), in a clean
+//   list of pieces (names and changes, in their order) and version of the rule for what an answer is (ANSWER_RULE, B1806: the text of its
+//   parts in this file and src/landing.mjs, and of what they call; a change elsewhere in the two files keeps the results), in a clean
 //   worktree. Otherwise its piece runs again, and it says why.
+// - B1806: under a `yield:` run of the board's tools/one-at-a-time.mjs, started as `node <script>`, it tells the queue each result it saved,
+//   and gives way between two pieces when the queue asks: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`". One job per run.
 // - The control runs first at every start, on the unchanged files. Unless it is right, nothing counts and nothing else runs.
 // - `changes` are made before a piece runs and put back after it, to the byte. What a killed start left is put back first, only if the
 //   commit is the same and every file is exactly as it was or as that start changed it; else it is left alone and nothing runs. With such
@@ -34,7 +37,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:net'
 import { basename, join, relative, resolve } from 'node:path'
 import { setTimeout as nap } from 'node:timers/promises'
@@ -43,12 +46,153 @@ import { promisify } from 'node:util'
 import { failuresOf, gatePassed, stripAnsi } from '../src/landing.mjs'
 
 const hash = text => createHash('sha256').update(text).digest('hex')
-/** What judges a result. src/landing.mjs imports only node's own modules; another import there must be added here as well (a test says when). */
+/** The files that hold the rule for what an answer is. src/landing.mjs imports only node's own modules; another import there must be added here as well (a test says when). */
 const RULES = [import.meta.filename, join(import.meta.dirname, '..', 'src', 'landing.mjs')]
-const HELPER = hash(JSON.stringify(RULES.map(one => readFileSync(one, 'utf8'))))
+/** Where the rule starts in each of RULES: what an answer is (answerOf, caught, resultOf), how a saved one is read, and the gate's own rule. */
+const RULE_ROOTS = [['answerOf', 'caught', 'resultOf', 'savedResult'], ['gatePassed', 'failuresOf', 'stripAnsi']]
+
+/** B1806: where a top-level declaration, an import or an export starts (a comment is no such place: it may stand inside a body). */
+const TOP = /^(?:export\s|export\{|import\s|import\{|async\s+function|function|const\s|let\s|var\s|class\s)/
+/** A comment line, or an empty one: what the end of a part loses (the comment above the next declaration). */
+const COMMENT = /^\s*(?:\/\/|\/\*|\*|$)/
+
+/** Whether the first line of a `const`, `let` or `var` declaration names more than one (`let a, b`, `const a = 1, b = 2`): a comma at depth 0. */
+function namesSeveral(line) {
+  let depth = 0
+  let quote = null
+  for (let n = 0; n < line.length; n += 1) {
+    const char = line[n]
+    if (quote !== null) {
+      if (char === '\\') n += 1
+      else if (char === quote) quote = null
+    } else if (`'"\``.includes(char)) quote = char
+    else if (line.startsWith('//', n)) return false
+    else if ('([{'.includes(char)) depth += 1
+    else if (')]}'.includes(char)) depth -= 1
+    else if (char === ',' && depth === 0) return true
+  }
+  return false
+}
+
+/**
+ * B1806: the top-level declarations of a module's text, `name` → its text: from its first line to the next declaration, import or export, less
+ * the comment lines at its end (the comment above the next one). A comment at the line's start inside a body stays in it. Throws on a declaration
+ * whose name it cannot read (`const { a } = ...`) or that names several: a part of the rule could hide there. (Exported for its tests.)
+ */
+export function declarationsOf(text) {
+  const found = new Map()
+  let [name, lines] = [null, []]
+  const close = () => {
+    while (lines.length > 0 && COMMENT.test(lines.at(-1))) lines.pop()
+    if (name !== null) found.set(name, lines.join('\n'))
+  }
+  for (const line of text.split(/\r?\n/)) {
+    if (TOP.test(line)) {
+      close()
+      const declares = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(function\*?|const|let|var|class)\b/.exec(line)?.[1]
+      name = declares === undefined ? null : /^(?:export\s+(?:default\s+)?)?(?:async\s+)?(?:function\*?\s*|(?:const|let|var|class)\s+)([A-Za-z_$][\w$]*)(?![\w$])/.exec(line)?.[1] ?? null
+      if (declares !== undefined && name === null) throw new Error(`a top-level declaration whose name cannot be read: ${line.trim()}`)
+      if (['const', 'let', 'var'].includes(declares) && namesSeveral(line.replace(/^.*?\b(?:const|let|var)\s+/, ''))) throw new Error(`a top-level declaration that names several: ${line.trim()}`)
+      lines = []
+    }
+    if (name !== null) lines.push(line)
+  }
+  close()
+  return found
+}
+
+/** B1806: a module's imports, `local name` → `{ from, as }` (the specifier, and whether it is renamed, a default or a namespace). */
+function importsOf(text) {
+  const found = new Map()
+  for (const [, what, from] of text.matchAll(/^import\s+([^'"]*?)\s+from\s+['"]([^'"]+)['"]/gm)) {
+    const named = /\{([^}]*)\}/.exec(what)?.[1] ?? ''
+    for (const one of named.split(',').map(part => part.trim()).filter(Boolean)) {
+      const [, imported, local] = /^([\w$]+)(?:\s+as\s+([\w$]+))?$/.exec(one) ?? [null, one, null]
+      found.set(local ?? imported, { from, as: local != null && local !== imported })
+    }
+    for (const local of what.replace(/\{[^}]*\}/, '').split(',').map(part => part.replace(/^\*\s+as\s+/, '').trim()).filter(Boolean)) found.set(local, { from, as: true })
+  }
+  return found
+}
+
+/**
+ * B1806: the parts of the rule for what an answer is, `[file, name, text]`: each root, and each declaration whose name stands in the text of one
+ * already in (its own file first, else the other of RULES), so a helper a part calls is in it by itself. Throws on a word of a part that is
+ * imported from a module outside RULES (node's own aside), or renamed by its import: such a part of the rule would not be followed. (Exported
+ * for its tests.)
+ */
+export function ruleParts(files = RULES, roots = RULE_ROOTS) {
+  const modules = files.map(file => {
+    const text = readFileSync(file, 'utf8')
+    return { file: basename(file), path: file, parts: declarationsOf(text), imports: importsOf(text) }
+  })
+  const todo = roots.flatMap((names, n) => names.map(name => [modules[n], name]))
+  const taken = new Map()
+  while (todo.length > 0) {
+    const [module, name] = todo.shift()
+    const key = `${module.file} ${name}`
+    if (taken.has(key)) continue
+    const text = module.parts.get(name)
+    if (text === undefined) throw new Error(`the rule's part ${name} is not in ${module.file}`)
+    taken.set(key, [module.file, name, text])
+    for (const word of new Set(text.match(/[A-Za-z_$][\w$]*/g))) {
+      const imported = module.parts.has(word) ? undefined : module.imports.get(word)
+      if (imported !== undefined && !imported.from.startsWith('node:')) {
+        const inRules = files.some(one => resolve(one) === resolve(module.path, '..', imported.from))
+        if (!inRules || imported.as) throw new Error(`${module.file}: ${name} uses ${word}, imported ${imported.as ? 'under another name ' : ''}from ${imported.from}: the rule's key cannot follow it`)
+      }
+      const home = [module, ...modules.filter(one => one !== module)].find(one => one.parts.has(word))
+      if (home !== undefined && !(home === module && word === name)) todo.push([home, word])
+    }
+  }
+  return [...taken.values()].sort(([a, b], [c, d]) => (a === c ? (b < d ? -1 : 1) : a < c ? -1 : 1))
+}
+
+/**
+ * B1806: the version of the rule that judges an answer, which a saved result must have been judged by (its `helper`). Only the parts of that rule
+ * count (ruleParts), not the whole text of this file and src/landing.mjs: a go-live that changes neither part keeps every saved result.
+ */
+export const ANSWER_RULE = hash(JSON.stringify(ruleParts())).slice(0, 32)
+const HELPER = ANSWER_RULE
 /** One that was written after this process began: it may have loaded the text of before it, and HELPER has the one of after. */
 const CHANGED = RULES.find(one => statSync(one).mtimeMs >= performance.timeOrigin)
-const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of pieces.mjs or src/landing.mjs' }
+const DIFFERENT = { commit: 'another commit', script: 'another script', list: 'another list of pieces', helper: 'another version of the rule that judges an answer (in pieces.mjs or src/landing.mjs)' }
+
+/**
+ * B1806: the job's side of the signal with the queue (roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`"). Only the job's own process
+ * takes the file HEAVY_RUN_PIECES names (node started one of its scripts, and it is no test's child), by making it; a job that a piece or the
+ * control starts finds it made. It adds `kept <piece>` for each result it saves, and before each piece it runs, once it saved one in this
+ * start, it looks for `<file>.give-way`: then it adds `gave way` and ends with GAVE_WAY_CODE. `{ signal, why }`: why it took none.
+ */
+export const GAVE_WAY_CODE = 75
+const GAVE_WAY = 'gave way to a gate: what it kept stays, and the rest runs at its next turn'
+const BUSY = /^(?:EPERM|EACCES|EBUSY)$/
+const pauseMs = ms => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+function queueSignal(scripts, env) {
+  const file = env.HEAVY_RUN_PIECES
+  if (typeof file !== 'string' || file === '') return { signal: null, why: null }
+  if (env.NODE_TEST_CONTEXT) return { signal: null, why: 'it runs inside a test' }
+  const same = one => (process.platform === 'win32' ? realpathSync.native(resolve(one)).toLowerCase() : realpathSync.native(resolve(one)))
+  try {
+    const own = typeof process.argv[1] === 'string' ? same(process.argv[1]) : null
+    if (!scripts.some(one => same(one) === own)) return { signal: null, why: 'node did not start one of its scripts' }
+    closeSync(openSync(file, 'wx'))
+  } catch (error) {
+    return { signal: null, why: error.code === 'EEXIST' ? 'another job of this run took it' : `its file cannot be made (${error.code ?? error.message})` }
+  }
+  // A line the queue can no longer take (its turn ended) is lost; one that another program holds a moment is tried again, as putWhole does.
+  const add = line => {
+    for (let left = 20; ; left -= 1) {
+      try {
+        return appendFileSync(file, `${line}\n`)
+      } catch (error) {
+        if (left > 0 && BUSY.test(error.code)) pauseMs(50)
+        else return undefined
+      }
+    }
+  }
+  return { signal: { kept: name => add(`kept ${name}`), asked: () => existsSync(`${file}.give-way`), gave: () => add('gave way') }, why: null }
+}
 const inside = (folder, file) => !/^(?:\.\.(?:[\\/]|$)|[a-z]:)/i.test(relative(folder, file))
 
 /** Writes `bytes` in `results` and moves them to `file`: a kill leaves the old file or the new one, never half of one. `written`: a test's seam. */
@@ -67,7 +211,7 @@ async function putWhole(file, bytes, results, written = () => {}) {
       return renameSync(temp, file)
     } catch (error) {
       // Windows refuses it while another program (a virus scanner) has the file open.
-      if (left > 0 && /^(?:EPERM|EACCES|EBUSY)$/.test(error.code)) await nap(50)
+      if (left > 0 && BUSY.test(error.code)) await nap(50)
       else {
         rmSync(temp, { force: true })
         throw error
@@ -178,7 +322,7 @@ export function savedResult(file, name, of) {
  * `{ name, answer, ok, text, limit, kept }` (kept: since when, or null); stopped: why it stopped early, or null. `say` gets its lines. Throws,
  * before anything runs, when it may not start. `at`: the tests' seam, called at each point of a piece.
  */
-export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {} }) {
+export async function runPieces({ folder: given, results: saves, script, control, pieces, say = console.log, at = () => {}, env = process.env }) {
   if (CHANGED !== undefined) throw new Error(`${basename(CHANGED)} changed while this job started (a go-live): start it again`)
   const scripts = [script].flat()
   const names = pieces.map(one => one.name)
@@ -232,6 +376,9 @@ export async function runPieces({ folder: given, results: saves, script, control
       return odd === undefined ? null : `${odd.file} is not as it was`
     }
 
+    // B1806: taken before the control, so that no job a piece or the control starts can take it.
+    const { signal, why: untaken } = queueSignal(scripts, env)
+    if (untaken !== null) say(`the queue's signal (HEAVY_RUN_PIECES) is not taken (${untaken}): in a turn the queue keeps, this job cannot give way to a gate`)
     const controlled = await resultOf(control)
     let stopped = await moved()
     if (!controlled.ok || stopped !== null) {
@@ -245,10 +392,19 @@ export async function runPieces({ folder: given, results: saves, script, control
     if (whys.length > 0) say(`saved results that are not used: ${[...new Set(whys)].map(why => `${whys.filter(one => one === why).length} (${why})`).join(', ')}: those pieces run again`)
 
     const done = []
+    /** B1806: the results this start saved. */
+    let fresh = 0
     for (const piece of pieces) {
       const { name } = piece
       let result = saved.get(name)?.result
       if (result === undefined) {
+        // B1806: between pieces, never in one, and only once this start kept a piece (so a job always gets on): the queue asks while a gate
+        // waits in a turn it keeps.
+        if (fresh > 0 && signal?.asked()) {
+          stopped = GAVE_WAY
+          signal.gave()
+          break
+        }
         stopped = await moved()
         if (stopped !== null) break
         const mine = files.get(name)
@@ -282,6 +438,8 @@ export async function runPieces({ folder: given, results: saves, script, control
           try {
             await putWhole(fileOf(name), JSON.stringify({ piece: name, at: new Date().toISOString(), ok, text, limit, of }), results, () => at('written', name))
             at('saved', name)
+            fresh += 1
+            signal?.kept(name)
           } catch (error) {
             say(`${name}: not saved (${error.message})`)
           }
@@ -290,12 +448,13 @@ export async function runPieces({ folder: given, results: saves, script, control
       done.push({ name, ...result })
       say(`${(result.answer ? (result.ok ? 'ok' : 'WRONG') : 'NO ANSWER').padEnd(10)}${name}: ${result.text}${result.limit ? ' (caught by a time limit)' : ''}${result.kept === null ? '' : ` (kept from ${result.kept})`}`)
     }
-    if (stopped !== null) say(`STOPPED: ${stopped}. The rest did not run`)
+    if (stopped === GAVE_WAY) say(`GAVE WAY: ${stopped}`)
+    else if (stopped !== null) say(`STOPPED: ${stopped}. The rest did not run`)
     const kept = done.flatMap(one => one.kept ?? []).sort()
     const count = test => done.filter(test).length
     say(`${done.length} pieces: ${done.length - kept.length} run now, ${kept.length} kept${kept.length > 0 ? ` (from ${kept[0]} to ${kept.at(-1)})` : ''}, ${count(one => !one.answer)} without an answer, `
       + `${count(one => one.limit)} caught by a time limit; ${count(one => one.answer && !one.ok)} wrong`)
-    return { code: stopped === null && done.every(one => one.answer && one.ok) ? 0 : 1, control: controlled, pieces: done, stopped }
+    return { code: stopped === GAVE_WAY ? GAVE_WAY_CODE : stopped === null && done.every(one => one.answer && one.ok) ? 0 : 1, control: controlled, pieces: done, stopped }
   } finally {
     for (const giveBack of taken) await giveBack()
   }
