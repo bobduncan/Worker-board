@@ -817,7 +817,15 @@ happens after it (an answer, a question under the step that closes, the step com
 worker board itself is refined to the board's design principles (`PRINCIPLES.md` in the board's folder), and its
 "What we build" names the incidents that would show it failing; a step that changes what the page shows also names its
 before/after picture and only what was asked for on the page (principle 16, a clean page). The refine reply shows the person's earlier words on the row: name each in what we build, or say why it no longer holds; a step made with `of` is a try in a chain, so its what names `Tried before:` (the Supervisor's chain-long rule reads it). Then write its refine block with the work tool, the only change you make: `work refine B<id>` with `summary`, `picture`, `goal`,
-`size`, `model`, `effort` and `questions` while refining, and `work refined B<id>` with `what` once every question is answered. The board
+`size`, `model`, `effort` and `questions` while refining, and `work refined B<id>` with `what` once every question is answered. B1692:
+a round without questions goes in ONE call: `work refine B<id>` with `summary`, `size` (and the rest) and `what` writes the round and
+makes it ready in one save, or changes nothing (the same file as the two calls). It is refused, with nothing written, when either
+call would be, when it has questions, when a text is over its limit (summary 600, picture 200, size 40, standard 300, a what line
+300: its length is given; the two calls cut them), and for a step with the person's earlier words (the refusal shows them): that one
+goes in two calls. No answer shows the step's record any more (refine, refined and unblock answer in a few lines: its state, round
+and holds, and what was cut, read as a field, raised, asked, withdrawn or is still open), so read the step's file with its "Your
+words" first. A question of an earlier round the one call could not withdraw is named in its answer ("Still open: Q9: ..."): withdraw
+it, or nobody is handed the step. The board
 writes the block in the form below; `refined` folds the questions away and moves a new step to refined, as the flow
 file says. What a refined step
 is, as the user approved it on 2026-10-17 ("1 fully comprehensive description that is compact with pictures and
@@ -941,7 +949,7 @@ the feedback. It reads as the finished description, not as a talk:
   4 AP; Long Shot hits within 6 for 2. Advised: yes, far and weak up close"); a refine with a longer question, or with
   words before it, is refused. An answer may also be the user's own words. An answer that raises a new question opens
   one more short round with only that question (a question with options gives each its picture, see above); keep what is settled under "What we build" already. No question at
-  all: write it ready at once.
+  all: write it ready at once, in one call (B1692: `refine` with `what`).
 - **Your words** (the user, 2026-10-30: "retain the feedback i gave it so when i tries to suggest new ways to accomplish
   what i want it can verify what i originally asked"): read the step's `## Your words` (a fix step carries its step's)
   before you ask, refine again or suggest another way. Each point is an answer, rejection or note of the user's with what

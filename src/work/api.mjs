@@ -5103,8 +5103,11 @@ function checkerWords(item, w) {
  * with its effort, given now or in an earlier round; model per step: and its model.
  */
 async function refine(call, w) {
+  // B1692: the one call is this round as `refine` writes it without `what`, then its ready form as `refined` writes it with
+  // `what` (`ready`: the call with the Standard, Effort and Model lines of what read): one file, the same byte for byte.
   const isWhole = lines(call.what).length > 0
-  const body = withModel(withEffort(isWhole ? withStandard(call) : call))
+  const body = withModel(withEffort(isWhole ? { ...call, what: undefined } : call))
+  const ready = isWhole ? withModel(withEffort(withStandard(call))) : null
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const reported = refineRefused(found.item, w)
@@ -5122,7 +5125,7 @@ async function refine(call, w) {
   if (isWhole) {
     if (questions.length > 0) return refuse(400, 'A round with questions is not ready: leave out "what" (or the questions). Nothing changed.')
     // The Advisor's addition: a ready step may go to a worker within seconds, so a text over its limit is refused, never cut.
-    const cuts = cutsOf(call, body, ['summary', 'picture', 'size', 'standard', 'what'])
+    const cuts = [...cutsOf(call, body, ['summary', 'picture', 'size']), ...cutsOf(call, ready, ['standard', 'what'])]
     if (cuts.length > 0) return refuse(400, `Too long: ${cuts.join('; ')}. Nothing changed.`)
     const words = rowWordsBlock(found.item, w)
     if (words !== '') return refuse(409, `${body.id} goes in two calls (refine, then refined), so you read the person's earlier words first. Nothing changed.${words}`)
@@ -5167,7 +5170,7 @@ async function refine(call, w) {
     // the open questions of the step's own earlier round do not stop it: this round replaces them, and they are withdrawn after the save.
     const id = valueOf(next, 'Id')
     const own = new Set(refineAsksOf(w, id).map(one => valueOf(one, 'Id')))
-    const made = readyOnto({ item: next }, body, w, openAsksUnder(w.store.items, id, next).filter(one => !own.has(valueOf(one, 'Id'))))
+    const made = readyOnto({ item: next }, ready, w, openAsksUnder(w.store.items, id, next).filter(one => !own.has(valueOf(one, 'Id'))))
     if (!made.ok) return made
     next = made.item
     readyRaised = made.raised
@@ -5188,7 +5191,7 @@ async function refine(call, w) {
   }
   const more = [
     ...(call.what !== undefined && !isWhole ? ['"what" was empty: the round stays open.'] : []),
-    ...readAsLines(call, body),
+    ...readAsLines(call, ready ?? body),
     ...raisedLines(raised ?? readyRaised),
     ...(asked.length === 0 ? [] : [`Asked: ${asked.join(', ')}.`]),
     ...(withdrawn.length === 0 ? [] : [`Withdrawn: ${withdrawn.join(', ')} (replaced by round ${round}).`]),
