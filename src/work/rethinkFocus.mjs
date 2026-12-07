@@ -4,6 +4,7 @@
 
 import { valueOf } from './item.mjs'
 import { plainTitle } from './rethink.mjs'
+import { takenForOf } from './reportLines.mjs'
 import { yourWordsOf } from './yourWords.mjs'
 
 const HOLD_OF = goal => new RegExp(String.raw`the rethink of ${goal} "([^"]*)" \((\d{4}-\d\d-\d\d \d\d:\d\d)\)`, 'g')
@@ -23,9 +24,12 @@ function formerWorker(item, prefix) {
   const stopAt = history.findLastIndex(one => STOPPED.test(one))
   for (let at = stopAt - 1; at >= 0; at -= 1) {
     const found = LINE.exec(history[at])
-    if (found === null || !TAKEN.test(found[2])) continue
-    const server = /→ taken \(for ([^)]+)\)/.exec(found[2])
-    return plain(server !== null ? server[1] : found[1], prefix) || null
+    if (found === null) continue
+    // B1727: the board's own take for a chat only as its whole move, "queued → taken (for Worker 1)" (reportLines.mjs `takenForOf`);
+    // no other line of the board's is a take, whatever words it repeats.
+    const server = found[1] === 'server' ? takenForOf(history[at]) : null
+    if (found[1] === 'server' ? server === null : !TAKEN.test(found[2])) continue
+    return plain(server ?? found[1], prefix) || null
   }
   return null
 }

@@ -1188,7 +1188,7 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   checkpoint), then send the paused note until 12:50" (without "until ..." when the reset is not known); the worker's paused
   note makes its lane Suspended until then and the lane goes on after it, as for the week. The watch rule
   `five-hour-stop-ignored` (`rules/watch.mjs`) opens one incident when a step is given (the History line "refined → queued
-  (given by the board to ...)") or a worker is started (a `start` or `spawn` word of the hand-out) more than 2 min after
+  (given by the board to ...)", read whole since B1727: reportLines.mjs `givenToOf`) or a worker is started (a `start` or `spawn` word of the hand-out) more than 2 min after
   the figure at the line was read, while the limit stands at the line; it names them and clears when the limit leaves it.
   (B773: `test/fiveHourStopBoard.test.mjs` runs this through a running board: at 96 each working worker is told once and
   the hand-out holds; at 94, or at 96 with the stop line set to 97, nobody is told; without the server's call that types
@@ -3742,7 +3742,8 @@ worker for another try, until the attempts stall; only then the person's call, w
 10. The review's findings: the result check counts from the step's last report (a report anew asks anew); a History
     line is read by its words, whoever wrote it; "Not in it" lines and a Standard of none ask for no check. A failed
     step is through once every fix of it is done or dropped and one at least done, with no point waiting for the
-    person (`fixesThrough`; the second review: only the fix that check made, named in its line): the guard reads it,
+    person (`fixesThrough`; the second review: only the fix that check made, named in its line; B1727: read from the whole line,
+    after the score that check stored, and never while any fix of the step is open): the guard reads it,
     so a fix closed by the person's tick or the board's own move lets the
     reconciler close the step too; only dropped fixes do not, and the partner checks it anew. B1784: nor does a fix done
     without its worker's hand-in while the check is stale (B1784: the rule stands in "A step nothing else closes goes to the
@@ -7390,7 +7391,7 @@ which the board never writes, is cleared by that clear, and the reconciler's 'ca
 why }`, beside handOut.mjs `strandedGives`, which takes back the queued ones, unless their envelope is in flight), waiting on you too: no note to the main
 chat; its asks stay open for the person.
 
-**What reads the give-back's History line** (holderTimers.mjs `GIVEN_BACK`):
+**What reads the give-back's History line** (holderTimers.mjs `givenBackLine`; B1727: only the board's own move, read whole, see "A chat's words inside the board's own lines"):
 - `notOfferedAgain` keeps the step from the worker that dropped it until it takes another task;
 - the dropped worker's later `step`, `report` and `take` on it are refused: "B12 was given back by the board at HH:MM: stop
   that work and run work next" (`givenBackRefusal`; a board text, no mod change);
@@ -10745,8 +10746,8 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
 
 - **A run at work keeps its slot** (tools/one-at-a-time.mjs). The holder beats: it writes a new `beat` into its slot file every
   minute (HEAVY_RUN_BEAT_MS) while its command runs. A lock is stale when its process is gone, it cannot be read, or its beat is
-  older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 75 minutes, above
-  land.ps1's 20-minute gate clock (60 until 2026-11-30; a test reads both).
+  older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 125 minutes, above
+  land.ps1's longest gate clock: its 20 minutes x LOW_FACTOR_MAX on Low, 120 (B1791; 60 until 2026-11-30; a test reads them).
 - **Fair order** (`queueOrder`, one pure function, so two runs never both think it is their turn). A first-class ticket counts as
   if it came 30 minutes earlier than it did. A landing jumps at most 30 minutes ahead, and a worker that has waited 30 minutes or
   more goes before a landing that came after that (an old copy's ordinary ticket goes after every other: see the review fixes
@@ -10922,6 +10923,23 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   (`rerunMinutes`; `Invoke-RerunAlone` gives each what the ones before it left, and one with nothing left does not start), 10 for
   the daily run (`dailyMinutes`) and 20 for the mod check (`modMinutes`). The wait for a slot keeps its 120. Each number stands once, at
   the top of land.ps1, and a test runs those lines. Nothing is tried again by itself.
+- **Longer on Low** (B1791, the person's "sure" of 2026-12-05 and Q992's 6x of 2026-12-06). On Low the tests run on 2 cores at
+  Idle beside the person's game; the three Low go-lives of the logs were each stopped at the main run's 20 minutes with nothing red,
+  and needed about 3.6, 3.6 and 7.7 times that. Once the PC was on Low in a go-live, the limits of the runs that can refuse it are
+  `LOW_FACTOR_MAX` (6, src/landing.mjs) times longer: 120 minutes for the main run, 120 for the reruns together, 120 for the mod
+  check. The daily run refuses nothing and keeps its 10. The level is data/cpu.json's (src/cpu.mjs readKept, config.json's
+  `cpuLimit` as its default, as the board reads it), asked through `landing.mjs gate-limit` at a run's launch and then once a minute
+  with the lock's beat (`Update-GateLevel`); the levels a go-live has seen only grow, so a switch back to Full never cuts a limit and a
+  switch to Low lengthens it within a minute. A read that fails keeps the factor, and its why goes into the gate log once. Low keeps
+  its cores and priority, and the stall watch (15 quiet minutes) still ends a hung run. A stop on Low says it ("the gate ran longer
+  than 120 minutes (CPU level low) ..."); after the main run the gate log has "main run limit: <n> min, CPU level <full|low|unknown>"
+  (unknown: no level was read), which the landing line keeps as `check.limit`. What hangs on these limits follows, as Low makes them
+  from the start (land.ps1's own `$lowFactorMax`, equal to `LOW_FACTOR_MAX`; `Initialize-GateFactor` confirms it): the hand-off place's cap; the queue's own cap of a level run, its
+  Low limit and 5 minutes (`HEAVY_RUN_MAX_MS`, under the waiters' 130; the queue does not hand it on to the command); a level run
+  counts a sleep only as the queue holder does (its beat's threshold, 180 s, and one beat of 60 s of each as awake); the age rule of a lock without a beat, 125 minutes; and
+  the go-live line's cap of a landing (`LANDING_CAP_MS`, 9 hours, made from `GATE_LIMITS`, which a test holds equal to land.ps1's
+  numbers). A test's -Config may set `lowFactor` lower, never above 6. Tests: test/lowGateLimit.test.mjs (the rule, the command,
+  the limits, the real script with a fake clock, the stall watch on Low).
 - **The mod check goes through the test queue** (`mod-check`). It held no slot before, so another run could go beside it. Now it runs
   as the reruns do: first-class, at the gate's place (`gateCameAt`), through the gate worktree's own queue tool. The hand-off place
   stands until it has ended, and starts again in the gate worktree after a sleep (`$HoldDir`). Its place in the queue, folder and exit code
@@ -11451,7 +11469,7 @@ PUT DOWN. Design note: `.claude/plans/2026-11-27-f74-simple-design.md`; brief `.
 - The put-down is the give-back the board already has (api.mjs `giveBackHeld`: the flow's server move taken or in progress to refined, Owner
   cleared), with three differences (`putDown`): the step keeps its wait record, it gets the head line `Put down: <builder> · <stamp>`
   (holderTimers.mjs `putDownLine`, `putDownOf`), and its History line says `given back by the board: Worker 1 put it down (waits for B1440)`
-  (`putDownWords`; GIVEN_BACK reads it as a give-back, so the next worker gets the continuation line from the branch and the checkpoint).
+  (`putDownWords`; `givenBackLine` reads it as a give-back, its `putDown` only that line (B1727), so the next worker gets the continuation line from the branch and the checkpoint).
 - When: api.mjs `putDownWaiting`, after the holder's own `work block` (a step into Blocked by, or a chat into Waits on: parked.mjs `waitOf`,
   the one reading of "only waits": a blocker not done, a chat's answer; no landing kind) and after its `work step` (the checkpoint), only with
   a checkpoint that has a commit and a branch that is not none. Not put down: a step without its checkpoint (the answer says what to write and
@@ -12206,6 +12224,8 @@ in one commit.
   never the board's words"), so `wordsOf` reads them as any other chat's. Only a line written before that could be missed, as
   `wordsOf` stops at its first ": "; the store had none on 2026-12-01. The rule stays strict: if it skipped to a later ": ", free
   words would count again. Since B1645 no chat joins under such a name ("A chat's name holds no colon").
+- **B1727** made the readers of a give-back, a put-down, a give, a take and a failed check's fix as strict (entries 27 and 31 of
+  logs/b1642-other-patterns.md): see the next part.
 - **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
   words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
   words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
@@ -12216,6 +12236,67 @@ in one commit.
 - **Tests**: `test/work/reportLines.test.mjs`: the whole chain through `buildState` to `decide`, each reader with each kind of free
   words before, after and between real reports, and every real report line of 2026-12-01 (`fixtures/report-lines.txt`, the names
   are stand-ins: 1,277 moves to review, 105 "reported again", 9 "check asked again").
+
+## A chat's words inside the board's own lines (B1727, 2026-12-06)
+
+Several lines the board writes itself in a History repeat a chat's or the person's words, so neither "the board wrote it" nor the
+line's start is proof that it says what a reader looks for. Run on main 4e8f4806 (Worker 3, B1723; trials in logs/board-words-trial):
+a checker's score "70 of 75; fix B2 for the rest", with B2 an older fix that was done, let the flow close a step while its new fix B3
+was open; and a wait's words repeated in the landing's line ("no longer waits on chat 1 (<the wait's words>, since ...)") made a step
+read as given back: not offered to its worker, "did not resume" on its row, a clear owed, its calls refused once it was another's, a
+false five-hour incident, another take time, a builder that never built. No real line had such words (1,803 steps and 25,372 lines on
+2026-12-06: every reader gives the same answer before and after, logs/b1727/compare-*.txt).
+
+- **One reader of the board's moves**: reportLines.mjs `boardMoveOf` reads a move as `move` writes it with the writer "server", the
+  WHOLE line: its time (seconds too), the state it left and the one it went to, each one of the real states that move of the board's
+  leaves from and goes to (the early core review, finding 1: "Main renamed to" passed as a state before), and its why in brackets to
+  the line's end. Each reader then takes only its own why, whole, in the form the board writes it; a chat's name there has no brackets:
+  - a give-back (holderTimers.mjs `givenBackLine`): from taken, in progress, waiting on you or review to refined, "given back by the
+    board: <chat>" with "did not resume it (asked <time>)", "left the list of chats" or "put it down (...)"; what the put-down's
+    brackets hold (the wait's words, maybe cut at the why's 200 characters) is never read, and a why that ends in " (same chat" is a
+    rename's, never a give-back. Its `putDown` is that line alone (before: `isPutDownLine`, "put it down" anywhere in any line; gone,
+    its readers ask `givenBackLine`). Readers:
+    `givenBackOf`, `continuationOf`, `givenBackRefusal`, `givenBackFrom`, handover.mjs `notOfferedAgain`, clearOwed.mjs, health.mjs,
+    worktrees.mjs, reconcile.mjs;
+  - a take for a chat (reportLines.mjs `takenForOf`): queued to taken, "for <chat>": held.mjs `takenAtOf`, qaTask.mjs `buildersOf`,
+    rethinkFocus.mjs (the former worker of a stopped step); any other line of the board's is no take there;
+  - a give (`givenToOf`): refined to queued, "given by the board to <chat>": watch.mjs `five-hour-stop-ignored`;
+  - a take-back of a task not taken in its turn (handover.mjs `takenBackLine`): queued to refined, "taken back from <chat>: did not
+    take it in its turn", "; stuck" after it or nothing.
+- **The failed check's fix** (resultCheck.mjs `fixNamedOf`, the one reader for `fixesThrough`, `roundFixOf` and `reviewWaitOf`): the
+  whole line as `checked` writes it, "result check failed: <n> of <m> points pass[, score <1 to 60 characters>]; fix B<n> for ", read
+  after the score the same check stored (its "## Checked" Score line): the early core review (finding 3) showed that the owner's and
+  the followed notes' writers' names follow the fix within reach of a longest score that fits ("Spare; fix B9 for x"). Only a line whose
+  check record is not its own is read by the longest score that fits, as at first. The dropped fix's wait names the line's fix only when
+  it is a fix of this step, else the step's newest fix. And `fixesThrough` is false while any fix of the step is open (`openFixesOf`,
+  B1081's one rule), whatever the line names: the step closes once its own fix is done (closeFixed, through real calls in the tests).
+- **The board's lines with free words** (B1727 point 5; reportLines.mjs keeps the same list). On a step: the landing's line (a wait's
+  words, who landed); the sync check's and a take's "no longer waits for: <a hold's words>" (and its why); "no longer waits on <chat>
+  (<what>, since ...)"; a check line and a check run again (the report's facts, git's words, the why); the go-live line's return, hold
+  and its own lines (their why, the gate's words); a take-back's why (also the app's error text); a put-down's why (the wait's words);
+  the result check's line (the checker's score, the owner's and the followed notes' writers' names; checked B<n>: its summary); a
+  rename ("<old> renamed to <new> (same chat)", it starts with a chat's name); the go words of a step in the line. On an ask: the recap's close (the person's answer), "to the person: <why>",
+  "withdrawn: <why>", answers ("answered: ...", "answered in the chat: ...", "answered by ...: ... (why: ...)"), and words that joined
+  it ("also from <chat>: ..."). On an incident or an instruction: what it was closed as, and a re-key's why. What keeps the readers
+  above safe from each: none of them is a move of the board's to the state a reader asks with that reader's why, read whole. The take-
+  back's and the go-live line's return are moves to refined, but their why starts with their own words. A rename writes its names
+  without move marks (reportLines.mjs `nameInLine`: "→" as "->", brackets as "[" "]", api.mjs `rename`), and a rename line written
+  before that is no move either: "Main renamed to" is no state, and a give-back's why never ends in " (same chat". Not done: a chat's
+  title at its join keeps its marks (only the rename's line repeats names where a move is read).
+- **Not in it**: entries 26, 28 to 30 and 32 to 37 of that list (later steps), a limit on what a score may say, and a chat's name with
+  ": " (B1682 writes it as a space).
+- **Failing would look like**: a step done while its newest fix is open, or a worker that goes on read as given back (its row says
+  "did not resume", its step is not offered to it); or the other way round, a real give-back, put-down, give or take not seen (a step
+  not offered, its next worker not going on from the checkpoint).
+- **Tests**: `test/work/boardWords.test.mjs` (31: real `checked` calls with such scores, the new fix open, done and dropped, a fix of
+  a fix, and the second read with the rule dropped-fix and the Accept card) and `test/work/boardWordsMoves.test.mjs` (27: each line of
+  the list with each kind of bad words, and each real line from every state, also with seconds). Chat 1's point 2:
+  `test/work/boardWordsReal.test.mjs` reads every real line of the store of 2026-12-06 that the old readers took
+  (`fixtures/board-lines.txt`: stand-in names, the checkers' words with their letters as x) and gets the old answer from each new
+  reader: 39 give-backs, 9 take-backs, 7 takes for a chat, 1,424 gives and 281 failed checks, each failed check's step through with its
+  fix done and never with it open. The early core review's round: closeFixed through real calls (a fix finished while the step's own
+  fix is open, then its own), the stored score with a followed note's writer named "Spare; fix B9 for x", and the board's rename in
+  its real "(same chat)" form on both routes (a worker's title, the main chat's), each with a name the old reader took.
 
 ## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
 
