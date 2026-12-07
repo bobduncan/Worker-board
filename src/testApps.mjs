@@ -76,7 +76,7 @@ export function appEnv(env, { pid = process.pid, platform = process.platform } =
  * person's own and be no test board): `--test-apps <baseOf(env)>` under test, nothing on a real start. PURE.
  */
 export const TEST_APPS_ARG = '--test-apps'
-export const keeperTestArgs = env => (isTestRun(env) ? [TEST_APPS_ARG, baseOf(env)] : [])
+export const keeperTestArgs = env => [...(isTestRun(env) ? [TEST_APPS_ARG, baseOf(env)] : []), ...(cpuOff(env) ? [CPU_OFF_ARG] : [])]
 
 /** Takes `--test-apps <folder>` out of `argv` (a process's own) and makes `env` a test's with that folder; true when there was one. */
 export function takeTestArg(argv, env) {
@@ -84,6 +84,29 @@ export function takeTestArg(argv, env) {
   if (at < 0 || !filled(argv[at + 1])) return false
   env[TEST_APPS] = argv[at + 1]
   argv.splice(at, 2)
+  return true
+}
+
+/**
+ * S6 (PC plan; chat 1, 2026-12-06): a test board runs no CPU limiter, which lists the PC's processes with PowerShell every few seconds in
+ * every board. The runner (tools/test.mjs) gives its test files WORKER_BOARD_CPU=off, server.mjs reads it (cpuOff), and a keeper started
+ * through WMI gets it as `--cpu-off` (keeperTestArgs), which src/testAppsHome.mjs takes back out (takeCpuArg). The limiter's own board
+ * tests start their boards with it on.
+ * It counts only in a test's environment (isTestRun, chat 1's review): a real board (4310, 4314, land.ps1's restarts, watch-boards) runs its
+ * limiter whatever a process that starts it carries, and its keeper's command line never gets the argument. This is the one place of
+ * its name and meaning.
+ */
+export const CPU_SWITCH = 'WORKER_BOARD_CPU'
+export const CPU_OFF_ARG = '--cpu-off'
+/** Whether `env` turns the CPU limiter off: a test's environment with WORKER_BOARD_CPU=off. PURE. */
+export const cpuOff = env => isTestRun(env) && valueOf(env, CPU_SWITCH) === 'off'
+
+/** Takes `--cpu-off` out of `argv` (a process's own) and turns the limiter off in `env`; true when there was one. */
+export function takeCpuArg(argv, env) {
+  const at = argv.indexOf(CPU_OFF_ARG)
+  if (at < 0) return false
+  env[CPU_SWITCH] = 'off'
+  argv.splice(at, 1)
   return true
 }
 
