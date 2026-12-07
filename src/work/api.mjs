@@ -3972,7 +3972,8 @@ async function fixStep(origin, failed, w, points = failed, size = '', { open = f
   const anotherWay = tries.length >= TRIES_BEFORE_ANOTHER_WAY
   // B883: the person's Send back of a step nothing else closed: its fix waits open for the partner's refine, as B664's does.
   const isOpen = anotherWay || open
-  const what = fixLines(pairs, anotherWay ? tries : [])
+  // First-check-pass (B1664/B1765: a look fix merged under its target): a fix of a scored Standard carries the ask-before-merge rule.
+  const what = fixLines(pairs, anotherWay ? tries : [], targetOf(origin))
   const named = pairs.map(one => one.makes).filter(one => one !== null)
   const summary = (named.length === 0
     ? `Fix what the result check of ${originId} found: ${failed.map(one => one.text).join('; ')}`

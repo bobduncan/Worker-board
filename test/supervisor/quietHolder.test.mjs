@@ -226,3 +226,22 @@ test('review 7: the description of the rule takes its time from the settings', (
   assert.match(rule.says, new RegExp(`${SUPERVISOR_DEFAULTS.checkpointMinutes} minutes`))
   assert.doesNotMatch(rule.says, /2 hours/)
 })
+
+test('clean-up 2 (B1785 point 6): the docs quote quietHolderWords as it is: DESIGN.md the whole line, roles/worker.md its opening', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const flat = text => text.replace(/\s+/g, ' ')
+  const doc = async path => flat(await readFile(new URL(path, import.meta.url), 'utf8'))
+  // The words with the docs' place-holders for the id and the time.
+  const wordsOf = (id, checkpoint) => quietHolderWords(id, { checkpoint, quiet: 3 * 60 * MIN, since: SINCE, waited: null, queueSeen: null }, NOW)
+    .replace(/ for 3 h 0 min | after 3 h 0 min /, found => found.replace('3 h 0 min', '<time>'))
+  const quiet = wordsOf('<id>', 'a checkpoint')
+  assert.match(quiet, /^<id>: no checkpoint for <time> while you work on this step\. .*work block\.$/)
+  const design = await doc('../../DESIGN.md')
+  assert.ok(design.includes(`"${quiet}"`), quiet)
+  const first = wordsOf('<id>', null)
+  assert.ok(design.includes(`"${first.slice(0, first.indexOf(' Write one now'))}"`), first)
+  const worker = await doc('../../roles/worker.md')
+  const line = wordsOf('B<n>', 'a checkpoint')
+  const opening = line.slice(0, line.indexOf(' (a run'))
+  assert.ok(worker.includes(`"${opening} ..."`), opening)
+})

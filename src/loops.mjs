@@ -41,6 +41,9 @@ export const LOOP_WORDS = {
   'chat-list': 'reading the list of chats for the CPU',
   // B465: the board's list of stuck states (the supervisor's repair rules, src/supervisor).
   sync: 'the board\'s sync check',
+  // B1708: a failed save of one of the sync check's two files (supervisor/loop.mjs `keep`), until that file's next good save.
+  'sync-file': 'keeping what the sync check told',
+  'supervisor-file': 'keeping what the supervisor saw',
   // The supervisor (spec 2026-10-24): its findings filed as incidents, and the incidents whose fix is done.
   incidents: 'filing the supervisor\'s incidents',
   'incidents-fixed': 'marking the fixed incidents',

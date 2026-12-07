@@ -44,6 +44,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { awakeClock } from '../src/awakeClock.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
+import { fencePriority } from '../src/fencePriority.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
 import { startedDirectly } from './one-at-a-time.mjs'
@@ -52,18 +53,28 @@ import { startedDirectly } from './one-at-a-time.mjs'
 export function halfTheCores(cores) {
   return Math.max(1, Math.floor(cores / 2))
 }
+/** S6: the most test files at once, whatever the threads (12 of a 24-thread PC, as since B351). */
+export const MOST_AT_ONCE = 12
 /**
- * Test-slots (chat 1, 2026-11-30): how many test files go at once: half the cores (12 of 24), shared out over the runs that may go at once
- * when this one started (HEAVY_RUN_AT_ONCE, of tools/one-at-a-time.mjs; a go-live's check runs alone, so 1): 6 with two, 4 with three.
+ * S6 (PC plan; chat 1, 2026-12-06): the threads a run's test files share. Inside a heavy run's fence, the fence's (HEAVY_RUN_CORES of
+ * tools/one-at-a-time.mjs): Full's work cores, a lane's 8 (S11) or Low's 2 E-cores, where 12 files at once packed onto 2 cores. Outside
+ * one, half the PC's `cores` (B351, 2026-11-11). PURE.
  */
-export function filesAtOnce(cores, atOnce) {
+export function threadsOf(env, cores) {
+  const fence = Number(env?.HEAVY_RUN_CORES)
+  return Number.isInteger(fence) && fence >= 1 ? fence : halfTheCores(cores)
+}
+/**
+ * Test-slots (chat 1, 2026-11-30): how many test files go at once: the run's threads (threadsOf), at most MOST_AT_ONCE, shared out over the
+ * runs that may go at once when this one started (HEAVY_RUN_AT_ONCE, of tools/one-at-a-time.mjs; a go-live's check runs alone, so 1): with
+ * 12, 6 with two and 4 with three.
+ */
+export function filesAtOnce(threads, atOnce) {
   const runs = Number(atOnce)
-  return Math.max(1, Math.floor(halfTheCores(cores) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
+  return Math.max(1, Math.floor(Math.min(MOST_AT_ONCE, threads) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
 }
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
-/** S5: the fence's priority (HEAVY_RUN_PRIORITY) as node's number: the highest a run inside the fence may go. */
-export const FENCE_NICE = Object.freeze({ BelowNormal: os.constants.priority.PRIORITY_BELOW_NORMAL, Idle: os.constants.priority.PRIORITY_LOW })
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
 export const NORMAL = os.constants.priority.PRIORITY_NORMAL
 const { PRIORITY_LOW, PRIORITY_ABOVE_NORMAL, PRIORITY_HIGH, PRIORITY_HIGHEST } = os.constants.priority
@@ -338,7 +349,7 @@ export function wholeLines(failed, cwd) {
 }
 
 /**
- * Runs node --test on `files` at `priority` (below normal unless asked), on half of `cores`; resolves to its exit code. `start`,
+ * Runs node --test on `files` at `priority` (below normal unless asked), on the fence's threads or half of `cores` (threadsOf); resolves to its exit code. `start`,
  * `setPriority` and `getPriority` are child_process.spawn, os.setPriority and os.getPriority (the tests give stand-ins). F39:
  * `timeoutMs` is node --test's per-test timeout, `stallMs` how long the run may write nothing before it is ended, `watchMs` how
  * often that is looked at. F68: its first line says the priority node --test has.
@@ -357,11 +368,13 @@ export function runTests({
   eventsFile = null,
   // F129: the files start in the order given (a go-live's main run: the longest first), through ORDERED_RUN in place of node --test.
   ordered = false,
+  // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
+  remove = rmSync,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
-  // grow as the priority falls.
-  const fenceCap = FENCE_NICE[env.HEAVY_RUN_PRIORITY] ?? null
+  // grow as the priority falls (S6: the one table of the words is src/fencePriority.mjs).
+  const fenceCap = fencePriority(env.HEAVY_RUN_PRIORITY)?.nice ?? null
   if (fenceCap !== null && fenceCap > priority) priority = fenceCap
   const lower = (...args) => {
     try {
@@ -389,11 +402,15 @@ export function runTests({
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
-    '--test', `--test-concurrency=${filesAtOnce(cores, env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
+    '--test', `--test-concurrency=${filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...files,
   ]
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true })
+  // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
+  // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
+  const apps = mkdtempSync(join(os.tmpdir(), 'test-apps-'))
+  // S6: and no CPU limiter in the boards the test files start (src/testApps.mjs CPU_SWITCH; the same name, held equal by its test).
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off' } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -465,7 +482,12 @@ export function runTests({
         // no reporter's lines: no times
       }
       try {
-        if (folder !== null) rmSync(folder, { recursive: true, force: true })
+        remove(apps, { recursive: true, force: true })
+      } catch {
+        // a file still held: Temp keeps it
+      }
+      try {
+        if (folder !== null) remove(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
       }
