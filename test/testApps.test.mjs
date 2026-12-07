@@ -195,7 +195,7 @@ test('the runner gives node --test its own folder in Temp as the marker, and tak
     return child
   }
   const sink = new Writable({ write: (chunk, encoding, done) => done() })
-  assert.equal(await runTests({ files: ['test/a.test.mjs'], cores: 2, start, setPriority: () => {}, getPriority: () => 0, node: 'node.exe', env: {}, out: sink, err: sink }), 0)
+  assert.equal(await runTests({ files: ['test/a.test.mjs'], cores: 2, start, setPriority: () => {}, getPriority: () => 0, node: 'node.exe', env: {}, out: sink, err: sink, temp: os.tmpdir() }), 0)
   const folder = calls[0].options.env[TEST_APPS]
   assert.ok(calls[0].there, 'there while the run goes')
   assert.ok(isInside(folder, os.tmpdir()) && folder !== os.tmpdir(), folder)
@@ -237,7 +237,7 @@ test('the runner takes its app folder away also when its own events folder canno
     rmSync(path, options)
   }
   const sink = new Writable({ write: (chunk, encoding, done) => done() })
-  assert.equal(await runTests({ files: ['test/a.test.mjs'], cores: 2, start, setPriority: () => {}, getPriority: () => 0, node: 'node.exe', env: {}, out: sink, err: sink, remove }), 0)
+  assert.equal(await runTests({ files: ['test/a.test.mjs'], cores: 2, start, setPriority: () => {}, getPriority: () => 0, node: 'node.exe', env: {}, out: sink, err: sink, remove, temp: os.tmpdir() }), 0)
   assert.equal(held.length, 1, 'its events folder could not be taken away')
   assert.equal(existsSync(seen[0]), false, 'the app folder is gone all the same')
   rmSync(held[0], { recursive: true, force: true })

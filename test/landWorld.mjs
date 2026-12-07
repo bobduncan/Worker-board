@@ -156,7 +156,7 @@ export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).fil
 export async function makeWorld(t, { live = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'land-script-'))
   const world = {
-    root, main: join(root, 'main'), trial: join(root, 'trial'), remote: join(root, 'remote.git'), tmp: join(root, 'tmp'), configFile: join(root, 'config.json'),
+    root, main: join(root, 'main'), trial: join(root, 'trial'), remote: join(root, 'remote.git'), tmp: join(root, 'tmp'), systemTemp: join(root, 'system-temp'), configFile: join(root, 'config.json'),
     processesFile: join(root, 'processes.json'), connectionsFile: join(root, 'connections.json'), started: [], runs: new Set(), ports: [await freePort(), await freePort()],
   }
   world.data = join(world.main, 'data')
@@ -168,6 +168,7 @@ export async function makeWorld(t, { live = false } = {}) {
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   })
   mkdirSync(world.tmp)
+  mkdirSync(world.systemTemp)
   mkdirSync(world.main)
   await gitAway(world.main, 'init', '-q', '-b', 'main')
   for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.main, 'config', name, value)
@@ -237,7 +238,8 @@ export async function makeWorld(t, { live = false } = {}) {
   world.slowRemote = seconds => writeFileSync(join(world.remote, 'hooks', 'post-receive'), ['#!/bin/sh', `sleep ${seconds}`, ''].join('\n'))
   /** What the script is run with besides the PC's own environment. */
   // F39 (part 7): a heavy-run lock of this world's own, so nothing a landing here starts ever waits behind (or blocks) a real gate.
-  world.env = { HEAVY_RUN_LOCK: join(root, 'heavy.lock') }
+  // S12: and a system temp of its own, so the sweep of cut gates there (land.ps1 Remove-LeftoverGates) never reaches the PC's.
+  world.env = { HEAVY_RUN_LOCK: join(root, 'heavy.lock'), TEMP: world.systemTemp, TMP: world.systemTemp }
   /** A branch from main's head with `files` in one commit; the checkout goes back to main. Gives the branch's head. */
   world.branch = (name, files = { 'feature.txt': `${name}\n` }) => {
     git(world.main, 'switch', '-q', '-c', name)

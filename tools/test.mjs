@@ -42,6 +42,7 @@ import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { heavyRoot } from '../src/heavyRoot.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { fencePriority } from '../src/fencePriority.mjs'
@@ -379,6 +380,9 @@ export function runTests({
   sleep = [],
   sleepAt = 0,
   sleepLine = null,
+  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (src/heavyRoot.mjs, the one rule); the queue's lock stays this PC's
+  // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
+  temp = heavyRoot(cwd),
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -394,7 +398,7 @@ export function runTests({
   }
   lower(priority)
   const began = Date.now()
-  const folder = eventsFile === null ? mkdtempSync(join(os.tmpdir(), 'test-run-')) : null
+  const folder = eventsFile === null ? mkdtempSync(join(temp, 'test-run-')) : null
   const events = eventsFile ?? join(folder, 'open-files.jsonl')
   // F135: once in this run's output, also when it happens at every look. It never stops the run.
   let told = false
@@ -419,11 +423,11 @@ export function runTests({
     ...files,
     ...(pooled ? [] : sleep),
   ]
-  // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
+  // B1789: the boards of this run keep their app folders in a folder of its own in the run's temp (S12: .heavy, else Temp), never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
-  const apps = mkdtempSync(join(os.tmpdir(), 'test-apps-'))
+  const apps = mkdtempSync(join(temp, 'test-apps-'))
   // S6: and no CPU limiter in the boards the test files start (src/testApps.mjs CPU_SWITCH; the same name, held equal by its test).
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off' } })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir() } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
