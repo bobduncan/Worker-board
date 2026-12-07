@@ -40,7 +40,7 @@ test('review 1-3 (blocker): a step taken back or given back from the closest pee
   const digger = { name: 'Digger', model: SONNET, effort: 'low', isRunning: true, report: idle }
   const mower = { name: 'Mower', model: OPUS, effort: 'high', isRunning: true, report: idle, envelopes: [] }
   for (const back of [`- ${stamp(NOW - 5 * MIN)} server: queued → refined (taken back from Mower: did not take it in its turn)`,
-    `- ${stamp(NOW - 5 * MIN)} server: in progress → refined (given back by the board: Mower did not resume it)`]) {
+    `- ${stamp(NOW - 5 * MIN)} server: in progress → refined (given back by the board: Mower did not resume it (asked 09:50))`]) {
     const items = new Map([['B1163', opusStep('B1163', [back])]])
     assert.equal(decide({ worker: digger, peers: [mower], items, ready: READY, now: NOW, event: { kind: 'turn-ended', since: NOW - MIN } }).give, 'B1163', back)
   }
