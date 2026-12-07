@@ -496,10 +496,57 @@ export function checkOf(output) {
   const text = stripAnsi(output)
   const said = /^pc speed: (\d+) program starts, (?:none worked|median (\d+) ms, highest (\d+) ms), (\d+) failed; CPU level (\w+)\s*$/m.exec(text)
   const main = [...text.matchAll(/^main run: (\d+\.\d) min awake(, slow: .+?)?\s*$/gm)].at(-1)
+  // B1791: land.ps1's own line after the main run (Write-LimitLine), the last one: the limit the run had and the level it went by.
+  const limit = [...text.matchAll(/^main run limit: (\d+(?:\.\d+)?) min, CPU level (full|low|unknown)\s*$/gm)].at(-1)
   const number = word => (word === undefined ? null : Number(word))
   return {
     starts: said === null ? null : { of: Number(said[1]), failed: Number(said[4]), medianMs: number(said[2]), highestMs: number(said[3]) },
     level: said === null || said[5] === 'unknown' ? null : said[5],
     mainMin: main === undefined ? null : Number(main[1]), slow: main === undefined ? null : main[2] !== undefined,
+    limit: limit === undefined ? null : { minutes: Number(limit[1]), level: limit[2] === 'unknown' ? null : limit[2] },
   }
+}
+
+/**
+ * B1791 (Q992, 2026-12-06): how many times its Full limit a go-live's main run and its reruns get once the PC was on Low. Low runs
+ * the tests on 2 cores at Idle beside the person's game: the three Low go-lives of the logs needed about 3.6, 3.6 and 7.7 times the
+ * main run's 20 minutes (logs/b1791/factor.mjs), and each was stopped at 20 with nothing red. A test's -Config may set less, never more.
+ */
+export const LOW_FACTOR_MAX = 6
+
+/**
+ * B1791 (chat 1's review): land.ps1's limits in minutes (awake, from a run's slot), as its top lines set them (a test holds the two the
+ * same): the main run, the reruns together, the daily run, the mod check, the hand-off place's spare, and the wait for the slot.
+ */
+export const GATE_LIMITS = Object.freeze({ gateMinutes: 20, rerunMinutes: 20, dailyMinutes: 10, modMinutes: 20, handOffSpareMinutes: 30, gateQueueMinutes: 120 })
+/** B1791: the rest of a landing beside its runs (the worktree, the guards, the pushes, the boards' restart): what 4 hours left before. */
+export const LANDING_REST_MINUTES = 20
+
+/**
+ * B1791: the longest a landing runs (ms): the wait for its slot, the runs that can refuse it as Low makes them (`factor`), the daily
+ * run, the hand-off place's spare and the rest. With factor 1 it is the 4 hours the go-live line had before. PURE.
+ */
+export function landingCapMs(limits = GATE_LIMITS, factor = LOW_FACTOR_MAX) {
+  const { gateMinutes, rerunMinutes, dailyMinutes, modMinutes, handOffSpareMinutes, gateQueueMinutes } = limits
+  return (gateQueueMinutes + (gateMinutes + rerunMinutes + modMinutes) * factor + dailyMinutes + handOffSpareMinutes + LANDING_REST_MINUTES) * 60_000
+}
+
+/**
+ * B1791: the levels a go-live has seen (`seen`, in order, each once) with `level` added: they only grow, so a switch back to Full
+ * never takes Low's longer limit away, and a switch to Low gives it at once. `level` null (the file unread) adds nothing. PURE.
+ */
+export function levelsSeen(seen, level) {
+  const known = (Array.isArray(seen) ? seen : []).filter(one => one === 'full' || one === 'low')
+  const all = level === 'full' || level === 'low' ? [...known, level] : known
+  return [...new Set(all)]
+}
+
+/**
+ * B1791: the factor of a run's limit: once 'low' is among the levels seen, `factor` (LOW_FACTOR_MAX when none is given or it is no
+ * number of at least 1), cut to LOW_FACTOR_MAX; else 1. PURE.
+ */
+export function gateFactor(levels, factor = LOW_FACTOR_MAX) {
+  if (!Array.isArray(levels) || !levels.includes('low')) return 1
+  const asked = Number(factor)
+  return Number.isFinite(asked) && asked >= 1 ? Math.min(asked, LOW_FACTOR_MAX) : LOW_FACTOR_MAX
 }

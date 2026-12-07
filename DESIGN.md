@@ -10746,8 +10746,8 @@ gate's whole hour. At 12:05 the 45-minute age rule removed a live gate's lock, a
 
 - **A run at work keeps its slot** (tools/one-at-a-time.mjs). The holder beats: it writes a new `beat` into its slot file every
   minute (HEAVY_RUN_BEAT_MS) while its command runs. A lock is stale when its process is gone, it cannot be read, or its beat is
-  older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 75 minutes, above
-  land.ps1's 20-minute gate clock (60 until 2026-11-30; a test reads both).
+  older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 125 minutes, above
+  land.ps1's longest gate clock: its 20 minutes x LOW_FACTOR_MAX on Low, 120 (B1791; 60 until 2026-11-30; a test reads them).
 - **Fair order** (`queueOrder`, one pure function, so two runs never both think it is their turn). A first-class ticket counts as
   if it came 30 minutes earlier than it did. A landing jumps at most 30 minutes ahead, and a worker that has waited 30 minutes or
   more goes before a landing that came after that (an old copy's ordinary ticket goes after every other: see the review fixes
@@ -10923,6 +10923,23 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   (`rerunMinutes`; `Invoke-RerunAlone` gives each what the ones before it left, and one with nothing left does not start), 10 for
   the daily run (`dailyMinutes`) and 20 for the mod check (`modMinutes`). The wait for a slot keeps its 120. Each number stands once, at
   the top of land.ps1, and a test runs those lines. Nothing is tried again by itself.
+- **Longer on Low** (B1791, the person's "sure" of 2026-12-05 and Q992's 6x of 2026-12-06). On Low the tests run on 2 cores at
+  Idle beside the person's game; the three Low go-lives of the logs were each stopped at the main run's 20 minutes with nothing red,
+  and needed about 3.6, 3.6 and 7.7 times that. Once the PC was on Low in a go-live, the limits of the runs that can refuse it are
+  `LOW_FACTOR_MAX` (6, src/landing.mjs) times longer: 120 minutes for the main run, 120 for the reruns together, 120 for the mod
+  check. The daily run refuses nothing and keeps its 10. The level is data/cpu.json's (src/cpu.mjs readKept, config.json's
+  `cpuLimit` as its default, as the board reads it), asked through `landing.mjs gate-limit` at a run's launch and then once a minute
+  with the lock's beat (`Update-GateLevel`); the levels a go-live has seen only grow, so a switch back to Full never cuts a limit and a
+  switch to Low lengthens it within a minute. A read that fails keeps the factor, and its why goes into the gate log once. Low keeps
+  its cores and priority, and the stall watch (15 quiet minutes) still ends a hung run. A stop on Low says it ("the gate ran longer
+  than 120 minutes (CPU level low) ..."); after the main run the gate log has "main run limit: <n> min, CPU level <full|low|unknown>"
+  (unknown: no level was read), which the landing line keeps as `check.limit`. What hangs on these limits follows, as Low makes them
+  from the start (land.ps1's own `$lowFactorMax`, equal to `LOW_FACTOR_MAX`; `Initialize-GateFactor` confirms it): the hand-off place's cap; the queue's own cap of a level run, its
+  Low limit and 5 minutes (`HEAVY_RUN_MAX_MS`, under the waiters' 130; the queue does not hand it on to the command); a level run
+  counts a sleep only as the queue holder does (its beat's threshold, 180 s, and one beat of 60 s of each as awake); the age rule of a lock without a beat, 125 minutes; and
+  the go-live line's cap of a landing (`LANDING_CAP_MS`, 9 hours, made from `GATE_LIMITS`, which a test holds equal to land.ps1's
+  numbers). A test's -Config may set `lowFactor` lower, never above 6. Tests: test/lowGateLimit.test.mjs (the rule, the command,
+  the limits, the real script with a fake clock, the stall watch on Low).
 - **The mod check goes through the test queue** (`mod-check`). It held no slot before, so another run could go beside it. Now it runs
   as the reruns do: first-class, at the gate's place (`gateCameAt`), through the gate worktree's own queue tool. The hand-off place
   stands until it has ended, and starts again in the gate worktree after a sleep (`$HoldDir`). Its place in the queue, folder and exit code

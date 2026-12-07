@@ -13,6 +13,7 @@
 
 import { randomBytes } from 'node:crypto'
 
+import { landingCapMs } from '../landing.mjs'
 import { again, moveInPlace } from '../write.mjs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
@@ -213,8 +214,11 @@ const isItems = (item, landing) => lower(landing?.branch) === lower(item.branch)
 export const lineBy = item => `go-live line - ${item.step} - ${item.by || 'its builder'}`
 /** A landing counts as running this long after its start before its process must also hold data/landing.lock (land.ps1 takes it first). */
 export const START_GRACE_MS = 5 * 60_000
-/** No landing runs longer than this (the queue, the gate, the reruns alone and the clock are all below it): after it, the pid is another's. */
-export const LANDING_CAP_MS = 4 * 60 * 60_000
+/**
+ * No landing runs longer than this (the queue, the gate, the reruns alone and the clock are all below it): after it, the pid is another's.
+ * B1791: made from land.ps1's limits as Low makes them (src/landing.mjs landingCapMs): 9 hours.
+ */
+export const LANDING_CAP_MS = landingCapMs()
 
 /**
  * Chat 1 (part B, 2026-11-30): the ONE function for the times of an item that waits for chat 1's go: how long it has waited, counted
