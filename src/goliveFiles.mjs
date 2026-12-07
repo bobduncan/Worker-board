@@ -17,7 +17,7 @@ export const RUNNER_FILES = [
   'package.json', 'test/guard-files.json', 'tools/land.ps1', 'tools/landing.mjs', 'src/landing.mjs', 'tools/test.mjs',
   'tools/openFilesReporter.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs', 'src/compareWithMain.mjs',
   'src/awakeClock.mjs', 'src/pcSpeed.mjs', 'src/guardFiles.mjs', 'src/runStop.mjs', 'src/goliveDaily.mjs', 'src/gitEnv.mjs',
-  'tools/orderedRun.mjs', 'src/testOrder.mjs', 'src/fencePriority.mjs',
+  'tools/orderedRun.mjs', 'src/testOrder.mjs', 'src/heavyRoot.mjs', 'src/fencePriority.mjs',
   // B1791: landing.mjs gate-limit reads the PC's level with src/cpu.mjs, and what that loads.
   'src/cpu.mjs', 'src/spawnThread.mjs', 'src/psText.mjs', 'src/write.mjs', 'src/callTrace.mjs',
 ]

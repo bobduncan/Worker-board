@@ -103,7 +103,7 @@ test('real git: a name with another letter comes as it is, and a name git still 
 test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 180_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/testOrder.mjs', 'tools/orderedRun.mjs', 'src/fencePriority.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/testOrder.mjs', 'tools/orderedRun.mjs', 'src/heavyRoot.mjs', 'src/fencePriority.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }

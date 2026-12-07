@@ -170,9 +170,15 @@ export function logRun(env, record) {
   }
 }
 
+/**
+ * The folder of this PC's lock: HEAVY_RUN_LOCK_DIR, else the temp folder. S12: tools/test.mjs gives the files it runs their own
+ * TMP/TEMP (the project's .heavy folder) and this PC's temp as HEAVY_RUN_LOCK_DIR, so a test or a nested run still meets the real lock.
+ */
+export const lockDirOf = (env = process.env) => env.HEAVY_RUN_LOCK_DIR || os.tmpdir()
+
 /** The lock file of this PC. */
 export function lockPath(env = process.env) {
-  return env.HEAVY_RUN_LOCK || path.join(os.tmpdir(), LOCK_NAME)
+  return env.HEAVY_RUN_LOCK || path.join(lockDirOf(env), LOCK_NAME)
 }
 
 /** How many heavy runs may go at once when nothing says more. */
@@ -192,7 +198,7 @@ export function slotsOf(env = process.env, seams = {}) {
 /** Whether `env` names this PC's real lock (by default, or written out). */
 function isRealLock(env) {
   const plain = (file) => path.resolve(file).toLowerCase()
-  return plain(lockPath(env)) === plain(path.join(os.tmpdir(), LOCK_NAME))
+  return plain(lockPath(env)) === plain(path.join(lockDirOf(env), LOCK_NAME))
 }
 
 /** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's (1: away-slots, never live). */
