@@ -221,10 +221,11 @@ Server.prototype.listen = function (...args) {
     const port = await freePort()
     const PROBE_OUT = join(home, 'names.json')
     const named5 = { ...WAYS['GIT_DIR and GIT_WORK_TREE'](named), GIT_INDEX_FILE: slashed(named, '.git', 'index'), GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'f125.x', GIT_CONFIG_VALUE_0: 'x' }
-    // As the board tests start one (whoamiBoard): a copy, a home and a Claude folder of its own; --demo reads no real project.
+    // As the board tests start one (whoamiBoard): a copy, a home and a Claude folder of its own; --demo reads no real project. `own` has no
+    // NODE_TEST_CONTEXT, so the board gets a marker of its own, home/apps (B1789): also in a direct run its app folders lie in Temp.
     const child = spawn(process.execPath, ['--import', pathToFileURL(probe).href, join(board, 'server.mjs'), '--demo', '--port', String(port)], {
       cwd: board, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...own, ...named5, MINE: mine(), PROBE_OUT, PROBE_PORT: String(port), USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'), WORKER_BOARD_CHILD: '1' },
+      env: { ...own, ...named5, MINE: mine(), PROBE_OUT, PROBE_PORT: String(port), USERPROFILE: home, HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'), WORKER_BOARD_TEST_APPS: join(home, 'apps'), WORKER_BOARD_CHILD: '1' },
     })
     let said = ''
     for (const pipe of [child.stdout, child.stderr]) pipe.on('data', data => (said += data))

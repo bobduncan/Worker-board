@@ -3,9 +3,10 @@
 // answer, threw it away, and the assert asked once more; on a busy PC that second ask missed. No real landing runs here.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { createServer } from 'node:http'
 import test from 'node:test'
 
-import { firstAnswer, ROOT } from './landWorld.mjs'
+import { boardAnswer, firstAnswer, freePort, ROOT } from './landWorld.mjs'
 
 test('the wait keeps the first answer: a board that answers once and then misses one ask still counts as started', async () => {
   const answers = [null, null, { commit: 'abc1234', since: 1 }, null, null]
@@ -28,4 +29,17 @@ test('world.board asserts on the wait\'s answer, never on a second ask of the bo
   assert.match(board, /const state = await firstAnswer\(/)
   assert.match(board, /assert\.notEqual\(state, null,/)
   assert.doesNotMatch(board, /assert\.[a-zA-Z]+\(await boardState/, 'a second ask after the wait can miss on a busy PC')
+})
+
+test('a comparison asks a made-up board until it answers: one missed ask does not fail it, a board that never answers does, with the bound', async t => {
+  let asked = 0
+  const server = createServer((request, response) => {
+    asked += 1
+    if (asked === 1) return response.destroy()
+    response.end(request.url === '/' ? '<meta name="board-token" content="made-up">' : JSON.stringify({ version: { commit: 'abc1234' } }))
+  })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  t.after(() => server.close())
+  assert.deepEqual(await boardAnswer(server.address().port, 30_000), { commit: 'abc1234' })
+  await assert.rejects(boardAnswer(await freePort(), 0), /did not answer within 0 s/)
 })

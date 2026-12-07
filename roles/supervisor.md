@@ -56,8 +56,10 @@ A limit reading over 30 min old while a worker works (the limits line says "(old
 limit at 80% or more, or the weekly at 90% or more; the board starts no sweep for an old low reading): look the limits up once,
 before anything else, with the app's usage tool `mcp__ccd_session_mgmt__get_usage`. It is a deferred tool: load it first
 with ToolSearch, query `select:mcp__ccd_session_mgmt__get_usage`, then call it with no arguments. The board reads that
-answer as a chat reading and keeps the newest reading of each limit itself, so it stands although your conversation is
-cleared right after, and the age starts again. While the person pauses all chats no sweep runs for it: nothing spends
+answer as a chat reading and keeps the readings itself (by the Claude account the app was on, B1725), so it stands although
+your conversation is cleared right after, and the age starts again. A limits line that says "no reading" has no figure whose
+window still runs (or the account in use names no such limit): nothing to look up for it; one that says "a lookup on the account
+in use ends it" stands by another account's figure, and the board looks the limits up itself soon after a switch. While the person pauses all chats no sweep runs for it: nothing spends
 then, and a reset is known by its time. The rule old-limit-reading raises an incident for a limit that is still old,
 over 60 min, once per limit, and only when its last reading is near a stop (the 5-hour limit at 80% or more, or the
 weekly at 90% or more). For an old low reading (X47, X55, X56: readings of 2% and 64%) file nothing: it changes no
@@ -92,6 +94,13 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   Like the queue, a wait excuses at most 6 h (3 x the checkpoint limit) after the last checkpoint, also a renewed one.
   A run of its step in the PC's test queue (by folder or by a label naming the step) excuses it for a while; a close
   of yours holds while the same checkpoint stands, at most 2 h (the old case, OLD_CASE_MS; B1593), and a newer checkpoint that goes quiet again opens it anew.
+  B1785 (X279): before you judge such a case, the board has typed the worker one line of its own (the repair rule quiet-holder, once per
+  checkpoint, by the same `checkpointLate` and so with every excuse above): write a checkpoint, and hold no step for a wait the board can't see.
+  It files no note to Main and changes nothing about the incident or your close. The board types the worker that one line, except to a chat
+  whose Workers mod is gone and while the worker's card names another step (held-elsewhere's case); a line that could not be written, or
+  never arrived, is typed at the next look (once more at most); the sync rows show 'Woke' when it went and 'For Main' (no note) when it did
+  not. A case still standing after
+  that line is yours as before, and a step whose worker answered it with a checkpoint is no case.
 - A step moves forward: queued, taken, in progress, review, done. One that goes back and forth (queued again, taken
   again, its check failing again) is odd.
 - The board hands out all work (redesign Part 2, 2026-10-25; since T8.5 by one hand-over at the worker's turn end): a
@@ -107,7 +116,8 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
 - A worker on the hand-over sequence (T8.5: the board's setting "sequence" and its Workers mod 0.27.0 or newer; its lane
   says where its hand-over stands): its lane is "free" only when its hand-over says so (ready-while-free), "held: <why>"
   when its clear, set or restart did not run (the rule handover-held names one held over 10 minutes of running time),
-  and "did not answer its hand-over" when the net fired (the rule handover-unanswered, once per hand-over). Since step 6
+  and "did not answer its hand-over" when the net fired (the rule handover-unanswered, once per hand-over, once its step is back:
+  B1703). Since step 6
   the old rules not-cleared and not-taking are gone, and so is the report part of review-stuck. A worker not on the
   sequence (an older Workers mod) is handed nothing: its lane says it waits for a restart; the setting "timers" hands
   out nothing at all and the board's top line says so.
@@ -122,10 +132,12 @@ sweep is meant to cost little (a few tens of thousands of tokens, mostly cached)
   open step blocks it ("its fix B<n> was dropped, waits for B<m>", B630): odd only when that step is stalled itself. The
   A step whose report check failed and was not reported again is its worker's to fix: the board's hand-over types the
   worker one line at its first turn's end without that report ("B<n>'s report check failed at HH:MM (...): fix what it
-  names and report it again"), once per failed check; no rule watches it by the clock. The
+  names and report it again"), once per failed check (each failure of its own, none while a check runs again); no rule watches it by the clock: since B1657 the hand-over's holder timers
+  do (its worker reads Stopped on it, gets one "go on" line, then the step is given back; a recorded wait is on purpose), and the
+  health summary counts its stop as theirs ('info'). The
   review-stuck rule watches a check not filed within the review minutes; the dropped-fix rule a dropped fix with no new
   fix, no new check and no block for over 30 min. A fix the board does not hand out leaves its step waiting for nothing
-  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix that moves, or a refined step the ready list lists or holds for the person's open ask or a why that moves: B1615, X274) or a hold in words ("waits for: <words>", with its "held:" line) on the fix or any blocker down the chain, in every goal and for any time (B1693, X274; until then only on a fix of the focus goal for 12 h, B1295): you can neither lift nor confirm it, and the repair old-hold asks its setter every 48 running hours (one word to the partner or one note to Main, a word that did not arrive becoming a note; a new blocker held in words still counts its own block by a step that stands still, or a loop); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
+  that moves: "waits for its fix B<n>, held: <why>" (B656) is odd past the review minutes and the review-held rule's, unless the hold is the person's open ask (B660) or a block by steps that all wait for the person alone (B916) or a block by steps that all move (B1021, X148: with a worker, or behind a chain at work or ending in a refined fix that moves, or a chain ending in a fix not refined yet that open-fix finds not late (B1779, X280), or a refined step the ready list lists or holds for the person's open ask or a why that moves: B1615, X274) or a hold in words ("waits for: <words>", with its "held:" line) on the fix or any blocker down the chain, in every goal and for any time (B1693, X274; until then only on a fix of the focus goal for 12 h, B1295): you can neither lift nor confirm it, and the repair old-hold asks its setter every 48 running hours (one word to the partner or one note to Main, a word that did not arrive becoming a note; a new blocker held in words still counts its own block by a step that stands still, or a loop); nothing is said while the 5-hour or weekly limit is full, and the hold counts again from the limit's reset at the earliest.
   A "!" on a review line means what the rules mean (B664): the summary judges review as they do, so a fresh check word or
   the person's open ask is never odd there. A chain of three tries or more whose newest fix names no "Tried before:" (or "Tried before, <part>:") is
   the chain-long rule's: a patch of the same way again, for the partner. "waits for its fix B<n>, not refined yet" is

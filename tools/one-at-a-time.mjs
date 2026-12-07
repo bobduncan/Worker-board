@@ -41,9 +41,9 @@
 //   waits its turn here is not stuck. A change to the files' shape ({ pid, label, cwd, startedAt }) or names changes that reader too.
 // - F39 (2026-11-21, the person's yes): a run at work keeps its slot. The holder beats: it writes a new `beat` time into its slot
 //   file every minute (HEAVY_RUN_BEAT_MS) while its command runs. A lock is stale when its process is gone, it cannot be read, or
-//   its beat is older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 75
-//   minutes, longer than land.ps1's 60-minute gate clock (on 2026-11-21 the 45-minute rule removed a live gate's lock at 12:05
-//   and a second gate started beside it).
+//   its beat is older than 5 minutes (a reused process id). A lock without a beat (an older copy's) keeps the age rule, now 125
+//   minutes, longer than land.ps1's longest gate clock (on 2026-11-21 the 45-minute rule removed a live gate's lock at 12:05
+//   and a second gate started beside it; B1791: 20 minutes x src/landing.mjs LOW_FACTOR_MAX on Low, and spare).
 // - F39: fair order (queueOrder, one pure function, so two runs never both think it is their turn): a first-class ticket counts as
 //   if it came 30 minutes earlier than it did. A landing jumps at most 30 minutes ahead; a worker that has waited 30 minutes or
 //   more goes before a landing that came after that (on 2026-11-21 workers sat 50-100 minutes behind four landings). An old
@@ -70,7 +70,9 @@
 //   looks every quarter poll (1.25 s at the default poll) whether the next ticket in the queue's own order is first-class (a
 //   landing's gate or its rerun) and no slot is free for it. Then it stops its command's whole tree, gives the slot back once the
 //   command ended (its file removed, tried again while a reader holds it), says so, logs it, and waits again where it came from (the
-//   room, or the back of the queue, never behind its own ticket of before), taking no slot until no gate was seen for a minute (the
+//   room, or the queue, under the moment it first came, B1772, or its HEAVY_RUN_CAME_AT: right behind the latest waiting gate, before
+//   later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first, F39; never behind its own
+//   ticket of before), taking no slot until no gate was seen for a minute (the
 //   gaps of a landing); at its next turn its command starts over. A first-class run, and a run under another (HEAVY_RUN_HELD), never
 //   gives way. From the third time in a row its lines say how often and since when (its ticket and the log say it too), and its next
 //   turn with no gate in the line is its own: a gate that comes then waits. A caller's HEAVY_RUN_MARK ends its "runs now" and
@@ -109,8 +111,12 @@ export const GIT_PLACE = [
 ]
 /** Whether `name` is one of them, in any letter case, or a setting GIT_CONFIG_COUNT counts. */
 export const isGitPlace = (name) => GIT_PLACE.includes(name.toUpperCase()) || /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/i.test(name)
-/** F39: the age rule for a lock without a beat (an older copy's): above land.ps1's gate clock (gateMinutes, 60). */
-export const MAX_AGE_MS = 75 * 60 * 1000
+/**
+ * F39: the age rule for a lock without a beat (an older copy's): longer than land.ps1's longest gate clock. B1791: that is the main
+ * run's on Low, gateMinutes (20) x src/landing.mjs LOW_FACTOR_MAX (6), and 5 minutes to spare; under the hold cap's 130 (HOLD_MAX_MS
+ * and HOLD_MARGIN_MS, which whyStale asks first and which would end such a lock anyway).
+ */
+export const MAX_AGE_MS = 125 * 60 * 1000
 /** F39: how often the holder beats, and how old its beat may be before the lock is stale. */
 export const BEAT_MS = 60 * 1000
 export const BEAT_STALE_MS = 5 * 60 * 1000
@@ -160,9 +166,15 @@ export function logRun(env, record) {
   }
 }
 
+/**
+ * The folder of this PC's lock: HEAVY_RUN_LOCK_DIR, else the temp folder. S12: tools/test.mjs gives the files it runs their own
+ * TMP/TEMP (the project's .heavy folder) and this PC's temp as HEAVY_RUN_LOCK_DIR, so a test or a nested run still meets the real lock.
+ */
+export const lockDirOf = (env = process.env) => env.HEAVY_RUN_LOCK_DIR || os.tmpdir()
+
 /** The lock file of this PC. */
 export function lockPath(env = process.env) {
-  return env.HEAVY_RUN_LOCK || path.join(os.tmpdir(), LOCK_NAME)
+  return env.HEAVY_RUN_LOCK || path.join(lockDirOf(env), LOCK_NAME)
 }
 
 /** How many heavy runs may go at once when nothing says more. */
@@ -182,7 +194,7 @@ export function slotsOf(env = process.env, seams = {}) {
 /** Whether `env` names this PC's real lock (by default, or written out). */
 function isRealLock(env) {
   const plain = (file) => path.resolve(file).toLowerCase()
-  return plain(lockPath(env)) === plain(path.join(os.tmpdir(), LOCK_NAME))
+  return plain(lockPath(env)) === plain(path.join(lockDirOf(env), LOCK_NAME))
 }
 
 /** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's (1: away-slots, never live). */
@@ -194,6 +206,7 @@ const plainLabel = (label) => String(label ?? '').replace(/^(?:(?:yield|idle):)+
  * place). 0: refused go-lives are the person's first question, and load from other runs is suspected, not proven; so a gate is as
  * quiet as with one slot. Raise it only once the measurement shows that gates can take the load (then also look at gateWaits,
  * which counts the hand-off holder's ticket as a waiting gate).
+ * B1772: and first make a run that gave way settle only while a gate waits for a slot (gateWaits, not gateInLine, in takeTurn).
  */
 export const RUNS_BESIDE_GATE = 0
 /** Labels (plainLabel) of runs that measure: their numbers prove nothing beside another run. (The big suite, slow tier, draw and trial jobs are none.) */
@@ -340,7 +353,7 @@ export function whyStale(info, now = Date.now(), runs = pidRuns, holdMaxMs = HOL
   // F39: a holder that beats keeps its slot however long it runs; one whose beat stopped (a reused process id) does not.
   const beat = Date.parse(info.beat)
   if (Number.isFinite(beat)) return now - beat > BEAT_STALE_MS ? 'its beat is older than 5 minutes' : null
-  if (now - Date.parse(info.startedAt) > MAX_AGE_MS) return 'it is older than 75 minutes and does not beat'
+  if (now - Date.parse(info.startedAt) > MAX_AGE_MS) return `it is older than ${MAX_AGE_MS / 60000} minutes and does not beat`
   return null
 }
 
@@ -825,7 +838,12 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   mkdirSync(queue, { recursive: true })
   // HEAVY_RUN_CAME_AT (ms): the moment its ticket says it came. A test's seam (a run that came long before), and land.ps1's (P4 follow-up,
   // B1579, 2026-11-28): a landing's rerun and mod check keep the place of its gate. Never passed on to the command (see below).
+  // B1772: without it, runOneAtATime gives the moment the run first came, so a run that gave way queues again under that moment and
+  // not under its give-way's (2026-12-05: a replay waited 1.5 h behind runs queued after it). It then stands right behind the latest
+  // waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first (F39).
   const came = timing.cameAt ?? Date.now()
+  // B1772: when this turn began, for the words "waited": a run's earlier run time is never called waiting. A first turn's is its came.
+  const turnBegan = gaveWay?.times > 0 ? Date.now() : came
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
@@ -969,7 +987,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         }
         text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
-        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - came) / 1000)} s)${mark}`)
+        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s)${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
         // (a gap between beats well over the beat) `since` moves on by the time slept, so it says the time awake to every waiter, old
         // copies too (they judge the hold by `since` alone).
@@ -1278,7 +1296,7 @@ export async function runOneAtATime({
     // P4: one pass per hold; a hold that gave way to a gate waits again where it came from, and its command starts over.
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
-        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, undefined), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
+        const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, came), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
         giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
@@ -1310,8 +1328,9 @@ export async function runOneAtATime({
       const exited = new Promise((resolve) => {
         forceExit = () => resolve(signalExit(signalled))
         // P4 (nit of the core review): nor HEAVY_RUN_YIELD or the caller's mark: the runs the command starts are its own. P4 follow-up: nor
-        // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked).
-        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, ...kept } = env
+        // HEAVY_RUN_CAME_AT (a rerun's tests would queue their own runs at the gate's place, as the 11-27 fence leaked). B1791: nor
+        // HEAVY_RUN_MAX_MS, a go-live's cap on Low (125 minutes): a run its tests start keeps the cap it was given, else the queue's own.
+        const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MAX_MS: _maxMs, ...kept } = env
         const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name)))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null

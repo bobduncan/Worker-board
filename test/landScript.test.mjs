@@ -9,7 +9,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test, { describe } from 'node:test'
 
-import { assertCleanedUp, boardState, git, lines, LONG, makeWorld, SCRIPT, skip } from './landWorld.mjs'
+import { assertCleanedUp, boardAnswer, boardAnswers, git, lines, LONG, makeWorld, SCRIPT, skip } from './landWorld.mjs'
 
 // B1595: the three real runs go at once (each in its own world: its folders, ports and heavy-run lock), so the file takes about
 // the longest of them, not their sum.
@@ -18,7 +18,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const world = await makeWorld(t, { live: true })
     const head = world.branch('feat')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     const ran = await world.land('feat', '-By', 'chat 3')
     assert.equal(ran.status, 0, ran.out)
     const out = lines(ran.out)
@@ -31,7 +31,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), head)
     assert.equal(git(world.main, 'rev-parse', 'main^'), world.before)
     // Both boards restarted and run the new commit.
-    const now = await Promise.all(world.ports.map(boardState))
+    const now = await boardAnswers(world)
     now.forEach((state, at) => {
       assert.equal(state.commit, head.slice(0, 7))
       assert.ok(state.since > was[at].since, 'restarted')
@@ -49,7 +49,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const [line] = written
     // P3: `kind` (src/landing.mjs landingKind) stands after result: landed here.
     assert.deepEqual(Object.keys(line), ['at', 'by', 'branch', 'head', 'before', 'after', 'trial', 'result', 'kind', 'why', 'boards', 'cold', 'gateLog', 'branches', 'check', 'stop', 'daily', 'excused', 'lastTry', 'failing'])
-    assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true }, 'how fast the PC was (One check)')
+    assert.deepEqual(line.check, { starts: { of: 12, failed: 1, medianMs: 22, highestMs: 274 }, level: 'full', mainMin: 9.4, slow: true, limit: { minutes: 20, level: 'full' } }, 'how fast the PC was (One check)')
     assert.match(ran.out, /note: the PC was slow: the main run took 9\.4 min awake/, 'a warning, never a refusal')
     assert.deepEqual([line.by, line.branch, line.head, line.before, line.after, line.trial, line.result, line.kind, line.why, line.cold], ['chat 3', 'feat', head, world.before, head, head, 'landed', 'landed', null, false])
     assert.deepEqual(line.boards.map(one => [one.port, one.commit]), world.ports.map(port => [port, head.slice(0, 7)]))
@@ -101,7 +101,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     const later = git(world.main, 'rev-parse', 'HEAD')
     git(world.main, 'switch', '-q', 'main')
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     const short = await world.land('feat', '-Head', head.slice(0, 7))
     assert.equal(short.status, 1)
     assert.equal(lines(short.out).at(-1), `refused: -Head must be the full commit hash (40 hex characters) of a commit in the main checkout: got '${head.slice(0, 7)}'`)
@@ -117,7 +117,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
     assert.equal(git(world.main, 'rev-parse', 'refs/heads/feat'), later, 'the local branch is untouched')
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, 'nothing restarted')
+    assert.deepEqual(await boardAnswers(world), was, 'nothing restarted')
     assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
     assertCleanedUp(world)
     assert.deepEqual(world.landings().map(one => [one.result, one.kind, one.head]), Array(4).fill(['refused', 'pc-fault', null]))
@@ -128,13 +128,13 @@ describe('the real runs, at once', { concurrency: true }, () => {
     world.branch('feat')
     const moved = world.mainMoves()
     await world.boards()
-    const was = await Promise.all(world.ports.map(boardState))
+    const was = await boardAnswers(world)
     const ran = await world.land('feat')
     assert.equal(ran.status, 1)
     assert.equal(lines(ran.out).at(-1), 'refused: merge main into feat first')
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), moved)
     assert.equal(git(world.remote, 'rev-parse', 'main'), moved)
-    assert.deepEqual(await Promise.all(world.ports.map(boardState)), was, 'nothing restarted')
+    assert.deepEqual(await boardAnswers(world), was, 'nothing restarted')
     assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
     assertCleanedUp(world)
     const [line] = world.landings()
@@ -162,7 +162,7 @@ describe('the real runs, at once', { concurrency: true }, () => {
     assert.equal(existsSync(join(world.main, 'feature.txt')), false, 'the working tree is the old tree again')
     assert.equal(git(world.trial, 'rev-parse', 'HEAD'), revert)
     // Both boards were restarted on the revert and answer with it.
-    for (const port of world.ports) assert.equal((await boardState(port)).commit, revert.slice(0, 7))
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
     const [line] = world.landings()
     assert.deepEqual([line.result, line.head, line.before, line.after, line.cold], ['rolled-back', head, world.before, head, false])
     assert.match(line.why, new RegExp(`^${world.ports[0]} did not come back with ${head.slice(0, 7)} within 3 s$`))

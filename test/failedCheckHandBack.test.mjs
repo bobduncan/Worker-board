@@ -60,10 +60,13 @@ function build(items, { afterStep = 'clear', outbox = [] } = {}) {
   })
 }
 const digger = state => state.chats.find(chat => chat.name === 'Digger')
+/** B1657: handedBackOf's step and report (it also carries `checkAt` and `failed` since). */
+const idAt = back => (back === null ? null : { id: back.id, at: back.at })
 
 test('B727\'s lines (report, check failed, no report again): no clear is owed and no new step is given', () => {
   const state = build([reportedAndFailed(), NEXT()])
-  assert.equal(digger(state).state, 'free')
+  // B1657: the step is back with it, so its lane holds it: stopped on it (interrupted), never free, so still no new step.
+  assert.equal(digger(state).state, 'interrupted')
   assert.equal(digger(state).clearOwed, null)
   assert.deepEqual(state.reconciled.handedBack, ['Digger'])
 })
@@ -99,7 +102,7 @@ test('reported again: a check that passed counts from the re-report; one still p
   assert.equal(handedBackOf(new Map([['B1', again()]]), 'Digger'), null)
   assert.equal(lastReportOf(new Map([['B1', again()]]), 'Digger').at, ago(10))
   const failedAgain = again(line(9, 'server', FAILED))
-  assert.deepEqual(handedBackOf(new Map([['B1', failedAgain]]), 'Digger'), { id: 'B1', at: ago(10) })
+  assert.deepEqual(idAt(handedBackOf(new Map([['B1', failedAgain]]), 'Digger')), { id: 'B1', at: ago(10) })
   assert.equal(lastReportOf(new Map([['B1', failedAgain]]), 'Digger'), null)
 })
 
@@ -107,7 +110,7 @@ test('a report whose check passed is the last report even when a newer step fail
   const passed = stepItem('B0', 'done', [line(120, 'Digger', 'in progress → review'), line(119, 'server', 'check passed'), line(118, 'server', 'review → done')])
   const items = new Map([['B0', passed], ['B1', reportedAndFailed()]])
   assert.deepEqual(lastReportOf(items, 'Digger'), { id: 'B0', at: ago(120) })
-  assert.deepEqual(handedBackOf(items, 'Digger'), { id: 'B1', at: ago(28) })
+  assert.deepEqual(idAt(handedBackOf(items, 'Digger')), { id: 'B1', at: ago(28) })
   // The result check's own lines are not the board's check of the report.
   const resultFailed = stepItem('B5', 'review', [line(28, 'Digger', 'in progress → review'), line(27, 'server', 'check passed'), line(20, 'Advisor', 'result check failed: 1 point')])
   assert.equal(handedBackOf(new Map([['B5', resultFailed]]), 'Digger'), null)

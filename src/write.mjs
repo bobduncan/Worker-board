@@ -12,6 +12,8 @@ import { randomBytes } from 'node:crypto'
 import { appendFile, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 
+import { timed, waitPart } from './callTrace.mjs'
+
 const files = { open, writeFile, rename, rm, readFile, appendFile, readdir, stat }
 
 /** The codes with which Windows refuses a file it holds for a moment. */
@@ -57,13 +59,14 @@ export const besideOf = file => `${file}.${process.pid}.${randomBytes(4).toStrin
  * Without `fs.open` (a test's files in memory) it is written plainly.
  */
 export async function writeNew(beside, data, fs = files, { flush = true } = {}) {
-  if (typeof fs.open !== 'function') return fs.writeFile(beside, data, { flag: 'wx' })
-  const handle = await fs.open(beside, 'wx')
+  // B1718: each file call timed for the work call under way (callTrace.mjs): the write, the flush and the close apart.
+  if (typeof fs.open !== 'function') return timed(() => fs.writeFile(beside, data, { flag: 'wx' }), { wait: 'write', op: 'write', file: beside })
+  const handle = await timed(() => fs.open(beside, 'wx'), { wait: 'write', op: 'open', file: beside })
   try {
-    await handle.writeFile(data)
-    if (flush) await handle.sync()
+    await timed(() => handle.writeFile(data), { wait: 'write', op: 'write', file: beside })
+    if (flush) await timed(() => handle.sync(), { wait: 'flush', op: 'flush', file: beside })
   } finally {
-    await handle.close()
+    await timed(() => handle.close(), { wait: 'write', op: 'close', file: beside })
   }
 }
 
@@ -109,8 +112,11 @@ export async function renamePause(at, { random = Math.random, timer = ms => new 
   await timer(at <= RENAME_QUICK ? 1 : (at - RENAME_QUICK) * RENAME_WAIT_MS)
   for (const end = now() + random() * TICK_MOST_MS; now() < end;) await turn()
 }
-/** Puts `beside` in the place of `file`: a rename, tried again while Windows holds either (B1707: quick tries first, off the tick). */
-export const moveInPlace = (beside, file, fs = files, pause = renamePause) => again(() => fs.rename(beside, file), { tries: RENAME_QUICK + RENAME_TRIES, pause: at => pause(at) })
+/**
+ * Puts `beside` in the place of `file`: a rename, tried again while Windows holds either (B1707: quick tries first, off the tick).
+ * B1718: timed as the wait `rename` with every try and pause, each try a file call of its own.
+ */
+export const moveInPlace = (beside, file, fs = files, pause = renamePause) => waitPart('rename', () => again(() => timed(() => fs.rename(beside, file), { op: 'rename', file }), { tries: RENAME_QUICK + RENAME_TRIES, pause: at => pause(at) }))
 
 /** A file beside `file` as `besideOf` names them (`<file>.<pid>.<8 hex>.tmp`). */
 const BESIDE = /\.\d{1,10}\.[0-9a-f]{8}\.tmp$/
@@ -143,7 +149,7 @@ export async function sweepBeside(file, fs = files, { olderThanMs = 60_000, now 
 }
 
 /** Takes a file away, tried again while Windows holds it. */
-export const removeFile = (file, fs = files, options = undefined) => again(() => fs.rm(file, options))
+export const removeFile = (file, fs = files, options = undefined) => timed(() => again(() => fs.rm(file, options)), { wait: 'write' })
 
 /**
  * `data` as the whole of `file`, or the file as it was: written beside, flushed, put in place. Throws when it could
@@ -199,8 +205,11 @@ async function endsLine(file, fs) {
 export async function appendLines(file, text, fs = files) {
   if (text === '') return
   const lines = text.endsWith('\n') ? text : `${text}\n`
-  const start = await endsLine(file, fs) ? '' : '\n'
-  await again(() => fs.appendFile(file, `${start}${lines}`))
+  // B1718: timed as the wait `write`; the look at its last byte one read, the append one write.
+  await waitPart('write', async () => {
+    const start = await timed(() => endsLine(file, fs), { op: 'read', file }) ? '' : '\n'
+    await again(() => timed(() => fs.appendFile(file, `${start}${lines}`), { op: 'write', file }))
+  })
 }
 
 const pad = value => String(value).padStart(2, '0')
@@ -215,14 +224,14 @@ export const stampOf = ms => {
  * else. One that does not parse (torn by a restart or a power cut) is kept aside as `<file>.broken-<time>` and the
  * board starts without it: `setAside` names that file. One that is there but could not be read, or not kept aside, is
  * `unread` (why, in a few words): the board starts without it too, and its next write replaces it. `parse(text)` parses the text
- * (B1638: timed, for a file the Supervisor's sync reads).
+ * (B1638: timed, for a file the Supervisor's sync reads). B1708: `missing` is true only for a file that is not there (ENOENT).
  */
 export async function readKept(file, now, fs = files, { parse = JSON.parse } = {}) {
   let text
   try {
     text = await again(() => fs.readFile(file, 'utf8'))
   } catch (error) {
-    if (error?.code === 'ENOENT') return { value: null, setAside: null, unread: null }
+    if (error?.code === 'ENOENT') return { value: null, setAside: null, unread: null, missing: true }
     return { value: null, setAside: null, unread: `not readable: ${error?.code ?? error?.message}` }
   }
   try {

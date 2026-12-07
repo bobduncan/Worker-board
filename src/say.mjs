@@ -900,7 +900,7 @@ export const weekStopWords = (to, stopAt, resetsAt) => ({
  */
 export function weekStopDue(state, outbox) {
   const week = state.limits?.week ?? null
-  if (isHolding(state.pause) || week === null || week.level !== 'full' || !Number.isFinite(week.used) || !Number.isFinite(week.stopAt) || week.used < week.stopAt) return []
+  if (isHolding(state.pause) || isAccountUnread(state) || week === null || week.level !== 'full' || !Number.isFinite(week.used) || !Number.isFinite(week.stopAt) || week.used < week.stopAt) return []
   const resets = Number.isFinite(week.resetsAt) ? week.resetsAt : null
   const words = []
   for (const lane of state.chats ?? []) {
@@ -925,6 +925,12 @@ export const fiveHourStopWords = (to, stopAt, resetsAt) => ({
 const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60_000
 
 /**
+ * B1725 (chat 1's review, finding 3): a build in which the app's account could not be read (appAccount.mjs `seenNext` `unread`): its
+ * limits may stand by the last account's readings, so the hand-out holds, but no stop word goes out on it (the next read decides).
+ */
+const isAccountUnread = state => state?.account?.seen?.unread === true
+
+/**
  * B758: the lines still to type, one for each worker whose card says it works while the 5-hour limit stands at its stop line
  * (state.limits.fiveHour: `level` full, `used` from `stopAt`; a stop held by a reset ahead is no reading of the line). Once for
  * each window: not again while a word to the same chat for the same reset, or sent inside the window that reset ends, was
@@ -933,7 +939,7 @@ const FIVE_HOUR_WINDOW_MS = 5 * 60 * 60_000
  */
 export function fiveHourStopDue(state, outbox) {
   const five = state.limits?.fiveHour ?? null
-  if (isHolding(state.pause) || five === null || five.level !== 'full' || !Number.isFinite(five.used) || !Number.isFinite(five.stopAt) || five.used < five.stopAt) return []
+  if (isHolding(state.pause) || isAccountUnread(state) || five === null || five.level !== 'full' || !Number.isFinite(five.used) || !Number.isFinite(five.stopAt) || five.used < five.stopAt) return []
   const resets = Number.isFinite(five.resetsAt) ? five.resetsAt : null
   const words = []
   for (const lane of state.chats ?? []) {
@@ -995,19 +1001,45 @@ export function wakesStopped(state, stopped, outbox, clock) {
 }
 
 /**
- * B298: a line the person typed on the board to a chat is filed as an instruction before it is kept for delivery, and
- * carries its id at its end ("Make it blue [I17]"), so the chat closes the one it was given. `file(body)` is the work
- * API as the person. An answer to a request and the board's own words are no instruction; when nothing is filed (no
- * store, or the board only shows: the page says so on top), the line goes as it is, without an id.
+ * B298: a line the person typed on the board to a chat carries an instruction id at its end ("Make it blue [I17]"), so
+ * the chat closes the one it was given. B1704: the id is only reserved here (`file(body)` is the work API as the
+ * person); the instruction itself is filed once the word is on file (`fileInstructions`), so a chat never sees an
+ * instruction for a line that was not sent. An answer to a request and the board's own words are no instruction; when no
+ * id is reserved (no store, or the board only shows: the page says so on top), the line goes as it is, without an id.
  */
 export async function withInstruction(message, file) {
   if ((message.ask ?? null) !== null || (message.command ?? null) !== null) return message
   const words = String(message.text ?? '').trim()
-  const text = words !== '' ? words : typeof message.picture === 'string' ? `(a picture: ${message.picture})` : ''
+  const text = typedText(words, message)
   if (text === '') return message
-  const filed = await Promise.resolve().then(() => file({ action: 'instruction', chat: message.to, text })).catch(() => null)
+  const filed = await Promise.resolve().then(() => file({ action: 'instruction', chat: message.to, text, reserve: true })).catch(() => null)
   if (filed?.ok !== true || typeof filed.result?.id !== 'string') return message
   return { ...message, text: `${words}${words === '' ? '' : ' '}[${filed.result.id}]`, instruction: filed.result.id }
+}
+
+/** What an instruction says: the typed words, or the picture sent without any. */
+const typedText = (words, message) => (words !== '' ? words : typeof message.picture === 'string' ? `(a picture: ${message.picture})` : '')
+
+/** B1704: how old a word may be whose instruction is still filed (older ones are never brought back as open). */
+export const FILE_WITHIN_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * B1704: the instructions of the words that are on file and have none yet (`items` the work store's, by id; `file(body)`
+ * the work API as the person): each filed under the id its word carries, with the word's own time. Right after a word is
+ * written, and at each look (a failed write, or a board that ended in between). Answers what failed, never throws.
+ */
+export async function fileInstructions({ words, items, isWritten, file, now }) {
+  const failed = []
+  for (const word of words) {
+    if (typeof word.instruction !== 'string' || items?.has(word.instruction) || !isWritten(word) || !(now - word.at < FILE_WITHIN_MS)) continue
+    const mark = `[${word.instruction}]`
+    const said = String(word.text ?? '')
+    const text = typedText((said.endsWith(mark) ? said.slice(0, -mark.length) : said).trim(), word)
+    const done = await Promise.resolve().then(() => file({ action: 'instruction', chat: word.to, text, id: word.instruction, at: word.at }))
+      .catch(error => ({ ok: false, why: error instanceof Error ? error.message : String(error) }))
+    if (done?.ok !== true) failed.push(`${word.instruction} could not be filed: ${done?.why ?? 'no answer'}`)
+  }
+  return failed
 }
 
 /**

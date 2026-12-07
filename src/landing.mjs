@@ -41,6 +41,11 @@ export function goLiveNow(dir, now = Date.now()) {
 
 /** A landing lock older than this is a crashed landing's: it is broken. */
 export const STALE_LOCK_MS = 15 * 60_000
+/**
+ * Review 9 (part B, 2026-12-01): the pid a landing lock stands for, by the same rule as `landingRuns`: a lock not refreshed for
+ * `staleMs` is nobody's (a dead landing's pid may be another program's after a restart), so null; else its pid, null for none.
+ */
+export const lockPidOf = (holder, { staleMs = STALE_LOCK_MS } = {}) => (holder === null || holder === undefined || !(holder.ageMs < staleMs) ? null : Number.isInteger(holder.pid) ? holder.pid : null)
 /** What a landings line's `result` says. */
 export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
 /**
@@ -90,11 +95,18 @@ export function failingFiles(output) {
   return found
 }
 
+/** node's own types of a failure that says nothing of the code: its timeout of that very case, or the case cancelled (with what it is in, or never settled). */
+const LATE_TYPES = ['testTimeoutFailure', 'cancelledByParent']
+/** Words of a failure that may be a time limit of the test's own (or a hook that timed out), or only words: an assertion that prints "cancelled 0". */
+const LIMIT_WORDS = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
 /**
- * The words of a failure that is the PC's load, not the change: an abort by time (TimeoutError, "timed out", the runner's "test timed
- * out after N ms", failureType testTimeoutFailure) or a cancellation (cancelledByParent, "cancelled").
+ * F132 (2026-12-01): what node's type and words alone say of a failed case, the one rule for both (the go-live, the reporter and tools/pieces.mjs):
+ * - `late`: it says nothing of the code. Only by node's own type of that case's failure, never by words (a test may throw the same words).
+ * - `unsure`: nobody can tell. Not late, but its error (`text`) has words of a time limit.
+ * - `real`: neither. These words never are all that a slow PC may say ("Not within 90 s: ..."), so this alone excuses nothing: main excuses only
+ *   what surely is the very same failure (src/failureMark.mjs, src/compareWithMain.mjs). PURE.
  */
-export const LOAD_FAILURE = /\bTimeoutError\b|\btimed out\b|\bcancelledByParent\b|\btestTimeoutFailure\b|\bcancelled\b/i
+export const failureKind = ({ failureType, text }) => (LATE_TYPES.includes(failureType) ? 'late' : LIMIT_WORDS.test(String(text ?? '')) ? 'unsure' : 'real')
 
 /**
  * The failures a node test run lists, each as its text: the spec reporter's "✖ failing tests:" list (one "test at <file>:<line>:<col>"
@@ -120,10 +132,10 @@ export function failuresOf(output) {
   return tap.filter(block => block !== null).map(block => block.join('\n'))
 }
 
-/** Whether every failure a run lists is a timeout or a cancellation (`LOAD_FAILURE`); false when it lists none. */
-export const loadOnly = output => {
+/** Whether every failure a run lists is `unsure` by its text alone (which cannot tell node's own timeout from a test that says so); false when it lists none. */
+const unsureOnly = output => {
   const failures = failuresOf(output)
-  return failures.length > 0 && failures.every(one => LOAD_FAILURE.test(one))
+  return failures.length > 0 && failures.every(text => failureKind({ text }) === 'unsure')
 }
 
 /** A run's own summary line, with its number of failed tests ("ℹ fail N", "# fail N" in tap, " N fail" for the mod's). */
@@ -169,11 +181,14 @@ export function gatePassed(output, kind = 'board', exitCode = undefined) {
   if (fails.length === 0) return { ok: false, why: `no summary line in the output (a line "${kind === 'mod' ? 'N fail' : 'fail N'}" is missing)`, cause: 'pc' }
   const bad = fails.find(count => count !== 0)
   // P3 (chat 1's third look): `cause` 'tests' only when the run's own summary counts failing tests; every other failure (stopped,
-  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's. Chat 1's third check (2):
-  // a run whose every failure is a timeout or a cancellation (loadOnly) is the PC's too: about one in four of those landed unchanged later.
+  // stalled, capped, no summary, an exit code over a summary of fail 0) is the PC's ('pc'), never the change's.
+  // F132: the log's text never makes a failed test the PC's, whatever its words (until then it did, also when an assertion printed "cancelled 0").
+  // node counts its own timeouts and cancelled cases apart, and a failed hook in neither count. So with only those the code is all the text
+  // has (`code`), and a go-live takes the cause of such a run from its reporter's lines (src/compareWithMain.mjs runResult). `unsure`: every
+  // failure it lists has words of a time limit. That is for tools/pieces.mjs alone, which has only text; never for a go-live.
   if (whole > 0) return { ok: false, why: `${bad === undefined ? '' : `the summary says fail ${bad}; `}${whole} test file(s) failed as a whole`, cause: 'tests' }
-  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: kind === 'board' && loadOnly(output) ? 'pc' : 'tests' }
-  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc' }
+  if (bad !== undefined) return { ok: false, why: `the summary says fail ${bad}`, cause: 'tests', ...(kind === 'board' && unsureOnly(output) ? { unsure: true } : {}) }
+  if (exitCode !== undefined && exitCode !== null && Number(exitCode) !== 0) return { ok: false, why: `the command ended with code ${exitCode}`, cause: 'pc', code: Number(exitCode) }
   // F117 (2026-12-01, found by chat 4 by reading): no slow PC is known to do this, so it is the tests' failure. A skipped test counts as one.
   // Not for the mod: its test run itself fails a test file without tests ("it declares no test(): nothing ran", " 1 fail", code 1).
   if (kind === 'board' && lines.some(line => /^(?:ℹ|#) tests 0\s*$/.test(line))) return { ok: false, why: 'the summary says tests 0', cause: 'tests' }
@@ -481,10 +496,57 @@ export function checkOf(output) {
   const text = stripAnsi(output)
   const said = /^pc speed: (\d+) program starts, (?:none worked|median (\d+) ms, highest (\d+) ms), (\d+) failed; CPU level (\w+)\s*$/m.exec(text)
   const main = [...text.matchAll(/^main run: (\d+\.\d) min awake(, slow: .+?)?\s*$/gm)].at(-1)
+  // B1791: land.ps1's own line after the main run (Write-LimitLine), the last one: the limit the run had and the level it went by.
+  const limit = [...text.matchAll(/^main run limit: (\d+(?:\.\d+)?) min, CPU level (full|low|unknown)\s*$/gm)].at(-1)
   const number = word => (word === undefined ? null : Number(word))
   return {
     starts: said === null ? null : { of: Number(said[1]), failed: Number(said[4]), medianMs: number(said[2]), highestMs: number(said[3]) },
     level: said === null || said[5] === 'unknown' ? null : said[5],
     mainMin: main === undefined ? null : Number(main[1]), slow: main === undefined ? null : main[2] !== undefined,
+    limit: limit === undefined ? null : { minutes: Number(limit[1]), level: limit[2] === 'unknown' ? null : limit[2] },
   }
+}
+
+/**
+ * B1791 (Q992, 2026-12-06): how many times its Full limit a go-live's main run and its reruns get once the PC was on Low. Low runs
+ * the tests on 2 cores at Idle beside the person's game: the three Low go-lives of the logs needed about 3.6, 3.6 and 7.7 times the
+ * main run's 20 minutes (logs/b1791/factor.mjs), and each was stopped at 20 with nothing red. A test's -Config may set less, never more.
+ */
+export const LOW_FACTOR_MAX = 6
+
+/**
+ * B1791 (chat 1's review): land.ps1's limits in minutes (awake, from a run's slot), as its top lines set them (a test holds the two the
+ * same): the main run, the reruns together, the daily run, the mod check, the hand-off place's spare, and the wait for the slot.
+ */
+export const GATE_LIMITS = Object.freeze({ gateMinutes: 20, rerunMinutes: 20, dailyMinutes: 10, modMinutes: 20, handOffSpareMinutes: 30, gateQueueMinutes: 120 })
+/** B1791: the rest of a landing beside its runs (the worktree, the guards, the pushes, the boards' restart): what 4 hours left before. */
+export const LANDING_REST_MINUTES = 20
+
+/**
+ * B1791: the longest a landing runs (ms): the wait for its slot, the runs that can refuse it as Low makes them (`factor`), the daily
+ * run, the hand-off place's spare and the rest. With factor 1 it is the 4 hours the go-live line had before. PURE.
+ */
+export function landingCapMs(limits = GATE_LIMITS, factor = LOW_FACTOR_MAX) {
+  const { gateMinutes, rerunMinutes, dailyMinutes, modMinutes, handOffSpareMinutes, gateQueueMinutes } = limits
+  return (gateQueueMinutes + (gateMinutes + rerunMinutes + modMinutes) * factor + dailyMinutes + handOffSpareMinutes + LANDING_REST_MINUTES) * 60_000
+}
+
+/**
+ * B1791: the levels a go-live has seen (`seen`, in order, each once) with `level` added: they only grow, so a switch back to Full
+ * never takes Low's longer limit away, and a switch to Low gives it at once. `level` null (the file unread) adds nothing. PURE.
+ */
+export function levelsSeen(seen, level) {
+  const known = (Array.isArray(seen) ? seen : []).filter(one => one === 'full' || one === 'low')
+  const all = level === 'full' || level === 'low' ? [...known, level] : known
+  return [...new Set(all)]
+}
+
+/**
+ * B1791: the factor of a run's limit: once 'low' is among the levels seen, `factor` (LOW_FACTOR_MAX when none is given or it is no
+ * number of at least 1), cut to LOW_FACTOR_MAX; else 1. PURE.
+ */
+export function gateFactor(levels, factor = LOW_FACTOR_MAX) {
+  if (!Array.isArray(levels) || !levels.includes('low')) return 1
+  const asked = Number(factor)
+  return Number.isFinite(asked) && asked >= 1 ? Math.min(asked, LOW_FACTOR_MAX) : LOW_FACTOR_MAX
 }

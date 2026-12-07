@@ -173,6 +173,7 @@ test('T5.2 A2: with `assetsDir` the requests are read there (the data home\'s pi
   // The server: the wait's reader and the delivery both take the folder the requests are written to.
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.match(server, /const assetsRead = workDir === null \? null : assetReader\(resolve\(HERE, assetsOf\(config\)\)\)/)
-  assert.match(server, /await deliverWork\(\{\n\s*state, dir: workDir, assetsDir, outbox: store/)
+  // B1703: the look's delivery runs inside deliverAndPass (handoverBoard.mjs), still with the data home's assetsDir.
+  assert.match(server, /deliver: \(\) => deliverWork\(\{\n\s*state, dir: workDir, assetsDir, outbox: store/)
   assert.doesNotMatch(server, /assetsFolderOf\(/, 'no reader beside the store by itself')
 })

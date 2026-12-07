@@ -3,7 +3,7 @@
 // (the evidence picture, every agreed point pass, fail or ask, the score). It reads only the step's own points and its
 // standard; nothing of the project's work is named here.
 
-import { makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
+import { changesOf, followedOf, makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
 import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
@@ -79,6 +79,30 @@ function sinceReport(item) {
 
 /** The step's last result check line since its last report, or undefined. */
 const lastResult = item => sinceReport(item).filter(one => RESULT.test(one)).at(-1)
+
+/**
+ * B1727 (entry 31 of logs/b1642-other-patterns.md): the fix a failed result check made, read from its whole line as api.mjs `checked`
+ * writes it: "result check failed: <n> of <m> points pass[, score <the checker's score, 1 to 60 characters>]; fix B<n> for <owner>...". The
+ * score is the checker's free words and may hold "; fix B<n> for" itself, and the owner's and the followed notes' writers' names after the
+ * fix are chats' words too (the early core review, finding 3: a writer named "Spare; fix B9 for x" fell inside the longest score that
+ * fits). So the score is the one the same check stored (its "## Checked" Score line, `checkedOf`), and what follows it must be the board's
+ * "; fix B<n> for ". A line with no score when none was stored reads the same. Only a line whose check record is not its own (written
+ * before the Score line was kept, or replaced since) is read by the longest score that fits, as at first. The one reader of it
+ * (`fixesThrough`, `roundFixOf`, `reviewWaitOf`); undefined for none.
+ */
+const FAILED_HEAD = /^result check failed: \d+ of \d+ points pass/
+const FIX_AFTER = /^ *; fix (B\d+) for /
+const FIX_NAMED = /^result check failed: \d+ of \d+ points pass(?:, score .{1,60})?; fix (B\d+) for /
+function fixNamedOf(item) {
+  const line = lastResult(item)
+  const head = line === undefined ? null : FAILED_HEAD.exec(line)?.[0] ?? null
+  if (head === null) return undefined
+  const rest = line.slice(head.length)
+  const score = checkedOf(item)?.score ?? null
+  if (score !== null && rest.startsWith(`, score ${score}`)) return FIX_AFTER.exec(rest.slice(`, score ${score}`.length))?.[1]
+  if (score === null && !rest.startsWith(', score ')) return FIX_AFTER.exec(rest)?.[1]
+  return FIX_NAMED.exec(line)?.[1]
+}
 
 /**
  * Where the step's last result check since its last report stands: 'passed', 'failed', 'waits' (for the person), or
@@ -234,7 +258,7 @@ export function fewPointsWhy(id, item, ticked, { fixOnly = false } = {}) {
   if (ticked >= owed.length) return null
   const head = fixOf === null
     ? `${id} has ${owed.length} agreed points: tick each of them in "points" (pass:, fail: or ask:), not ${ticked}.`
-    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text and every "Makes pass" line of its What we build, not ${ticked}.`
+    : `${id} is a fix of ${fixOf}: tick each of its ${owed.length} agreed points, every fail text, every "Makes pass" line of its What we build and its "Target N:" line where it has one, not ${ticked}.`
   return [head, ...selfCheckPointLines(owed)].join('\n')
 }
 
@@ -293,7 +317,14 @@ const missWords = miss => [miss.fails.length > 0 ? `fails ${miss.fails.length} p
 const missIt = miss => (miss.fails.length > 0 && miss.under === null ? (miss.fails.length === 1 ? 'it' : 'them') : 'that')
 
 /** The refusal (409) of a first report whose self-check misses: fix it in this step now; a second report with the same miss goes through. */
-export const selfCheckRefused = (id, miss) => `Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point). When it cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`
+// First-check-pass (chat 1's review, 2): under the target, the look rule of roles/worker.md, not "report again"; a failed point keeps it.
+export const selfCheckRefused = (id, miss) => [`Your self-check ${missWords(miss)}: fix ${missIt(miss)} in ${id} now, then report (a point only the person can judge is an "ask:" point).`,
+  ...(miss.fails.length > 0 ? [`When ${miss.under === null ? 'it' : 'a failed point'} cannot pass in this step, report again with the same points and say why in the result: the result check then decides.`] : []),
+  ...(miss.under === null ? [] : [`A look under its target: ask the person "keep it at ${miss.under.scored}, or try again?" before you report (roles/worker.md, the self-check).`]),
+  POINT_MOVED].join(' ')
+
+/** First-check-pass (B1653, B1786, B1718: points changed with no note in time): the refusal names the rule of roles/worker.md, the self-check. */
+export const POINT_MOVED = 'A point chat 1, the partner or a review moved or changed needs Main\'s work note with "Changes point:" / "Now:" lines before you report again: the check follows the note, not your words (roles/worker.md, the self-check).'
 
 /** What the answer says when a report with the same miss goes through: the check will fail it. */
 export const selfCheckStands = miss => `Your self-check still ${missWords(miss)}: the result check will fail ${missIt(miss)} and make a fix step.`
@@ -421,14 +452,69 @@ export function fixRootsOf(id, items) {
 /**
  * The review of B356: a step whose result check failed counts as checked once the fix that check made is done, and no
  * point of the check waits for the person. The second review: only that fix, named in the check's own line ("fix B<n>
- * for ..."), so a fix of an earlier round counts for nothing; a dropped one counts for nothing either.
+ * for ..."), so a fix of an earlier round counts for nothing; a dropped one counts for nothing either. B1784: nor does a fix
+ * done without its worker's hand-in (`builtFix`: the person's tick) while the check is stale (`staleChangesOf`): nothing built
+ * judged the points as they stand now, so the step waits for its check again (`reviewWaitOf`) and nothing closes it unchecked.
+ * B1727 (entry 31): the fix as the check's own line names it (`fixNamedOf`), and never while any fix of the step is open (`openFixesOf`,
+ * B1081's one rule), whatever the line says: the step closes once its own fix is done.
  */
 export function fixesThrough(item, items) {
   if (resultCheckOf(item) !== 'failed' || (checkedOf(item)?.points ?? []).some(one => one.verdict === 'ask')) return false
-  const fix = lastResult(item).match(/; fix (B\d+) for\b/)?.[1]
+  if (openFixesOf(valueOf(item, 'Id'), items).length > 0) return false
+  const fix = fixNamedOf(item)
   const made = fix === undefined ? undefined : items?.get(fix)
-  return made !== undefined && valueOf(made, 'Fix of') === valueOf(item, 'Id') && valueOf(made, 'State') === 'done'
+  if (made === undefined || valueOf(made, 'Fix of') !== valueOf(item, 'Id') || valueOf(made, 'State') !== 'done') return false
+  return builtFix(made) || staleChangesOf(item, items).length === 0
 }
+
+/** B1784: whether a fix was handed in by its worker (a report, or its move into the go-live line: reportLines.mjs `isHandedIn`). */
+const builtFix = fix => historyOf(fix).some(one => isHandedIn(one))
+
+/**
+ * B1784 (B1653: its check failed at 19:05 with fix B1783; at 19:07 Main changed the three failed points, N3051-N3053, chat 1's word;
+ * at 19:08 it dropped B1783, nothing left to build; B1653 got no check task, and the person's Accept card was due at 19:18): THE one
+ * rule for a stale check. A step's failed result check is stale when a change of its points that counts now (checkNotes.mjs
+ * `changesOf`, by the main chat or the partner, B1682) was not followed by that check (its "Followed:" lines, `followedOf`, which
+ * `checked` writes once `followNotes` let it through). No minute is compared: a check filed after a note had to follow it. The changes
+ * not followed, oldest first; [] when the step's last check did not fail or followed every change that counts.
+ * Read by `reviewWaitOf` (a stale check whose fix was dropped, or made none, waits for its check again; never the person's Accept
+ * card), `fixesThrough` (a fix done without a hand-in does not make it through) and `checkWhy` (the check task's Why).
+ */
+export function staleChangesOf(item, items) {
+  if (resultCheckOf(item) !== 'failed') return []
+  const followed = new Set(followedOf(item).map(one => one.match(/^Followed: (N\d+) /)?.[1]).filter(Boolean))
+  return changesOf(item, items).filter(one => !followed.has(one.note))
+}
+
+/** B1784: the notes of the stale changes (`staleChangesOf`), each once, and when the newest was filed (ms, NaN for none). */
+function staleNotesOf(item, items) {
+  const notes = [...new Set(staleChangesOf(item, items).map(one => one.note))]
+  const times = notes.map(one => madeAtMs(items?.get(one))).filter(Number.isFinite)
+  return { notes, at: times.length === 0 ? Number.NaN : Math.max(...times) }
+}
+
+/** B1784 (R2): a fix the person's (or the partner's) Send back on an Accept card made (api.mjs `acceptAnswer`, its first History line). */
+const SEND_BACK = /: made by your (?:partner's )?Send back in Q\d+/
+/**
+ * B1784 (chat 1's review, 2 and R2): the fix of the newest round of the step, among its fixes `fixes` (sorted by id): the one its last
+ * check named, unless a Send back made a later one (then the newest fix); the newest fix when the check named none. undefined for none.
+ */
+function roundFixOf(item, fixes) {
+  const id = fixNamedOf(item)
+  const named = id === undefined ? undefined : fixes.find(one => valueOf(one, 'Id') === id)
+  if (named === undefined) return fixes.at(-1)
+  const later = fixes.filter(one => numberOf(one) > numberOf(named))
+  return later.some(one => historyOf(one).some(line => SEND_BACK.test(line))) ? fixes.at(-1) : named
+}
+
+/** B1784: the words of a stale check's wait. */
+const staleWords = notes => `its points changed since its check (${notes.join(', ')}): waits for its check again`
+
+/**
+ * B1784 (chat 1's review, 1): whether a review wait is a stale check whose fix was dropped or which made none (kind 'check' with
+ * `stale` and no done fix). Such a step is no work under way (recapRound.mjs `isUnderWay`): the person's recap verdict comes first.
+ */
+export const isStaleDrop = wait => wait?.kind === 'check' && Array.isArray(wait.stale) && wait.fix === null
 
 const numberOf = item => Number(String(valueOf(item, 'Id')).slice(1))
 const isOpenStep = item => !['done', 'dropped'].includes(valueOf(item, 'State'))
@@ -677,6 +763,57 @@ export function backWordsOf(detail) {
   if (clauses[from].startsWith(BACK)) return { notMerged: false, words: [clauses[from].slice(BACK.length), ...clauses.slice(from + 1)].join('; ').trim() }
   return null
 }
+/** P2: the History words that start the board's own re-run of a failed check (the rule faults-gone), and the start of the failure that ends it (B1657: here, beside the one rule that reads them; api.mjs writes them). */
+export const AGAIN_START = 'check run again by the board (faults gone)'
+export const AGAIN_FAILED = 'check run again by the board: failed'
+
+const isAgainStart = line => String(line).includes(` server: ${AGAIN_START}`)
+const isAgainFailed = line => String(line).includes(` server: ${AGAIN_FAILED}`)
+
+/**
+ * B1657 (chat 1's must 1 and its review findings 1, 3 and 6, 2026-12-05): THE one rule for a step its worker's report check sent back,
+ * per step, by the order of its History lines (never by their minutes): `{ kind, failed }` or null.
+ * - `back`: in review, its newest board check line failed with no report since (reportCheckFailedOf), and no re-run of the board's own
+ *   stands after that line (an AGAIN_START with no AGAIN_FAILED after it): the step is back with its worker.
+ * - `checking`: the same failed check is being checked again: an AGAIN_START stands after it, or a "check pending" line (Check again, a
+ *   stuck re-run) is the newest check line with that failed check after the last report. Its worker is held by it (the hand-over says
+ *   Checking and gives nothing), and once the re-check fails it is back again, with the same failed check (AGAIN_FAILED) or a new one.
+ * `failed` the failed check (reportCheckFailedOf's answer). Its Owner is the caller's (clearOwed.mjs `backStepsOf`, `checkingStepsOf`).
+ */
+export function backStandOf(item) {
+  if (valueOf(item, 'State') !== 'review') return null
+  const lines = historyOf(item)
+  const words = lines.map(wordsOf)
+  const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
+  if (at < 0) return null
+  if (words[at].startsWith('check failed')) {
+    const failed = failedCheckOf(item)
+    if (failed === null) return null
+    const start = lines.findLastIndex(isAgainStart)
+    return { kind: start > at && !lines.slice(start + 1).some(isAgainFailed) ? 'checking' : 'back', failed }
+  }
+  if (!words[at].startsWith('check pending')) return null
+  const report = lines.findLastIndex(one => isReport(one))
+  const failedAt = words.slice(0, at).findLastIndex(one => one.startsWith('check failed'))
+  if (failedAt < 0 || failedAt < report || lines.slice(at + 1).some(one => isReport(one))) return null
+  return { kind: 'checking', failed: failedLineOf(lines[failedAt], words[failedAt]) }
+}
+
+/** B1657: the failed check of a step back with its worker (backStandOf `back`), or null. */
+export const backCheckOf = item => { const stand = backStandOf(item); return stand?.kind === 'back' ? stand.failed : null }
+/** B1657 (finding 1): the failed check a re-check of a step back with its worker runs for now (backStandOf `checking`), or null. */
+export const checkingCheckOf = item => { const stand = backStandOf(item); return stand?.kind === 'checking' ? stand.failed : null }
+/**
+ * B1657 (finding 3): whether a failed check now ends the board's own re-run: an AGAIN_START stands after the step's newest board check
+ * line (by position; any line may stand between, a checkpoint of its worker's too). api.mjs `check` then writes AGAIN_FAILED.
+ */
+export function endsRerun(item) {
+  const lines = historyOf(item)
+  const at = lines.map(wordsOf).findLastIndex(one => BOARD_CHECK_LINE.test(one))
+  const start = lines.findLastIndex(isAgainStart)
+  return start > at && !lines.slice(start + 1).some(isAgainFailed)
+}
+
 /** B740: how long a failed check's reason may be on the wait line. */
 const WHY_CHARS = 80
 
@@ -690,13 +827,25 @@ const WHY_CHARS = 80
  * reason it can fix (NOT_MERGED or BACK, `backWordsOf`), else null.
  */
 export function reportCheckFailedOf(item) {
-  if (valueOf(item, 'State') !== 'review') return null
+  return valueOf(item, 'State') !== 'review' ? null : failedCheckOf(item)
+}
+
+/**
+ * B1657 (advice F): reportCheckFailedOf's reading in any state: the step's newest board check of a report failed, no report since
+ * (a step the board gave back after it, refined or queued, still carries it for its next worker's line). null for none.
+ */
+export function failedCheckOf(item) {
   const lines = historyOf(item)
   const words = lines.map(wordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
   if (at < 0 || !words[at].startsWith('check failed') || lines.slice(at + 1).some(one => isReport(one))) return null
-  const when = lines[at].match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
-  const detail = words[at].replace(/^check failed:?\s*/, '')
+  return failedLineOf(lines[at], words[at])
+}
+
+/** The failed check line `line` (its words `words`) read: `{ at, stamp, clock, notMerged, back, why }` (failedCheckOf's answer). */
+function failedLineOf(line, words) {
+  const when = String(line).match(/^-\s+(\d{4}-\d{2}-\d{2} (\d{2}:\d{2}))/)
+  const detail = words.replace(/^check failed:?\s*/, '')
   const reason = detail.split(';').map(one => one.trim()).find(one => one !== '' && !PASS_CLAUSE.test(one)) ?? ''
   const handed = backWordsOf(detail)
   const short = (reason.startsWith(BACK) ? reason.slice(BACK.length) : reason).split(/ \(|: /)[0].trim()
@@ -737,6 +886,11 @@ export function reportCheckFailedOf(item) {
  * B1081: the order. A failed report check first (kind 'report'), then an open fix (`openFixesOf`) before any check: a step with an
  * open fix is kind 'fix' also when it was reported again since its check (no check line since its report) or its check waits
  * for the person, as `checked` refuses its check while that fix is open; the board makes no check task for it (api.mjs `qaStep`).
+ * B1784 (B1653): a stale check (`staleChangesOf`: the main chat or the partner changed its points since it) whose fix was dropped, or
+ * which made none, is kind 'check' with `stale` (the notes) and `dropped` (the fix, or null), "its points changed since its check
+ * (N3051, N3052, N3053): waits for its check again", after B630's block and B878's recap and before B883's card; so is one whose fix
+ * was done without its worker's hand-in (`fix` that fix, `stale`). Every other dropped fix stays kind 'dropped' (the card): a check
+ * again of an accept below the bar (B875 for B851) would fail the same way.
  */
 export function reviewWaitOf(item, items, held = null, now = null, recaps = null) {
   return waitOf(item, items, held, now, 0, recaps)
@@ -745,6 +899,10 @@ export function reviewWaitOf(item, items, held = null, now = null, recaps = null
 /** `reviewWaitOf`, with how deep it was asked: the last link's own wait (depth 1) says nothing of its last link again. */
 function waitOf(item, items, held, now, depth, recaps = null) {
   // B740: the board's check of the report failed and the worker has not reported again: the step waits for the worker.
+  // B1657 (finding 6): by the one rule: while the board's own re-run checks the failed check again (the History still ends on that failed
+  // check: no "check pending" line), it waits for that check, never "back with". A "check pending" line was never read as back here.
+  const stand = backStandOf(item)
+  if (stand?.kind === 'checking' && reportCheckFailedOf(item) !== null) return { kind: 'report', fix: null, since: stand.failed.at, clock: stand.failed.clock, why: stand.failed.why, text: `its check runs again (it failed at ${stand.failed.clock}: ${stand.failed.why})` }
   const refused = reportCheckFailedOf(item)
   if (refused !== null) {
     if (refused.notMerged !== null) return { kind: 'report', fix: null, since: refused.at, clock: refused.clock, why: refused.why, text: `not merged yet: back with ${valueOf(item, 'Owner') ?? 'its worker'}` }
@@ -823,9 +981,21 @@ function waitOf(item, items, held, now, depth, recaps = null) {
         : last.kind === 'checking' ? `: being checked by ${last.who}` : `, which ${last.text}`
     return { kind: 'fix', fix, chain, end, held: why, unrefined, last, since: resultCheckAtMs(item), text: `waits for its fix ${fix}${hold}${tail}` }
   }
-  const done = fixes.filter(one => valueOf(one, 'State') === 'done').at(-1)
-  if (done !== undefined) return { kind: 'check', fix: valueOf(done, 'Id'), since: sinceMs(valueOf(done, 'Since')), text: 'waits for its check again' }
-  const named = lastResult(item).match(/; fix (B\d+) for\b/)?.[1] ?? fixes.at(-1)?.head.get('Id') ?? null
+  // B1784 (chat 1's review, 2 and R2): the newest round's fix decides (none is open here): the fix the last check named, unless a Send
+  // back (B883) made a later one; else, and for a check that named none, the step's newest fix. An earlier round's done fix never hides
+  // a later round's dropped one (that goes on below: a stale check, or the card), and a later fix made outside a check (a next try
+  // with `work new`) never hides the done fix of the check it came after.
+  const done = [roundFixOf(item, fixes)].find(one => one !== undefined && valueOf(one, 'State') === 'done')
+  if (done !== undefined) {
+    // B1784: a fix done without its worker's hand-in on a stale check (`fixesThrough` does not count it): the wait says why.
+    const stale = builtFix(done) ? null : staleNotesOf(item, items)
+    const since = sinceMs(valueOf(done, 'Since'))
+    if (stale !== null && stale.notes.length > 0) return { kind: 'check', fix: valueOf(done, 'Id'), stale: stale.notes, since: !(stale.at <= since) ? stale.at : since, text: staleWords(stale.notes) }
+    return { kind: 'check', fix: valueOf(done, 'Id'), since, text: 'waits for its check again' }
+  }
+  // B1727 (the early core review, finding 3): the fix the line names only when it is a fix of this step (`fixes`: Fix of this step).
+  const own = fixNamedOf(item)
+  const named = (fixes.some(one => valueOf(one, 'Id') === own) ? own : undefined) ?? fixes.at(-1)?.head.get('Id') ?? null
   const gone = named === null ? undefined : items?.get(named)
   const since = gone === undefined ? resultCheckAtMs(item) : sinceMs(valueOf(gone, 'Since'))
   // B630 (X54): a dropped fix with the step blocked by an open step is a plan (the fix is made again after that step).
@@ -839,6 +1009,13 @@ function waitOf(item, items, held, now, depth, recaps = null) {
   // B878: the step's part waits for the person's verdict in a goal's recap: a plan, which their Approve or Send back ends.
   const part = recapPartOf(recaps, id)
   if (part?.verdict === null) return { kind: 'recap', fix: named, goal: part.goal, path: part.path, part: part.key, since, text: `waits for your verdict in the recap of ${part.goal}` }
+  // B1784 (B1653): a stale check (`staleChangesOf`: its points changed since it, by the main chat or the partner) whose fix was dropped
+  // or which made none waits for its check again, by the points as they stand now: no Accept card (B883), and an open one is withdrawn
+  // (api.mjs `acceptCards`: its step went on). After the plans above (B630's block, B878's recap), before the card. `dropped` the fix
+  // that was dropped (null: the check made none); `since` the drop or the newest of those notes, the later. A check that followed
+  // them and failed again by the new words is no longer stale: its dropped fix gets the card as below, never a third task.
+  const stale = staleNotesOf(item, items)
+  if (stale.notes.length > 0) return { kind: 'check', fix: null, dropped: named, stale: stale.notes, since: !(stale.at <= since) ? stale.at : since, text: staleWords(stale.notes) }
   // B665 (X70, X71: B608 and B609 raised one minute after the steps that blocked them were dropped, counted from their
   // fix's drop hours before): the wait counts from when the last blocker left (dropped or done), when that is later.
   // B878 (X116): also from the step's own "no longer blocked by B<n>" line, as the blocker leaves its Blocked by when done
@@ -861,6 +1038,8 @@ function waitOf(item, items, held, now, depth, recaps = null) {
  * named for UNCHECKED_MS (`reviewWaitOf`, `unasked`); a check that waits that way again after such a task makes none (kind 'unasked').
  */
 export const UNASKED_WHY = 'its checker filed no ask point: file its check again'
+/** B1784: the end of the `Why:` of a check task the board made for a stale check (`checkWhy`, `staleChangesOf`). */
+export const STALE_WHY = 'file its check again by the points as they stand now'
 /** B1118: the `Why:` of a check task the board made because an ask point's ask was answered (`checkWhy`). */
 export const ANSWERED_WHY = 'its ask point is answered: file its check again'
 /** B1118: how a checker reads an ask point whose ask the person answered: in the QA brief (`NAME_THE_ASK`) and such a task's `Why:`. */
@@ -950,7 +1129,8 @@ export function acceptStandOf(id, items) {
 
 /**
  * B883: whether the board files the person's card for a step now: it waits in review with its fix dropped (or its check made
- * none) and nothing planned (`reviewWaitOf` kind 'dropped': no open fix, check, block or recap verdict), for ACCEPT_GRACE_MS
+ * none) and nothing planned (`reviewWaitOf` kind 'dropped': no open fix, check, block or recap verdict; B1784: nor a stale check,
+ * `staleChangesOf`, which waits for its check again instead), for ACCEPT_GRACE_MS
  * since then, not sent back by the person or in a recap since, and no card of it was filed since the drop (one answered Accept
  * that did not close it, or withdrawn, is not filed again: the rule dropped-fix raises that).
  */
@@ -968,14 +1148,19 @@ export function acceptCardDue(item, items, now, recaps = null) {
  * B565 (X19: B510's fix B558 passed, the partner read B510 as waiting only for the person's answer Q339 and answered the
  * board's "check step B510" with no new check): why a step in review is to be checked again, for the board's check word
  * and its repair `unchecked`, from `reviewWaitOf`: "its fix B<n> is done: file its check again" or "its ask point is
- * answered: file its check again", with "; keep Q<n> as an ask point" for each ask of it still open. null when the step
+ * answered: file its check again", with "; keep Q<n> as an ask point" for each ask of it still open. B1784: for a stale check,
+ * "its points changed since its check (N...) and its fix B<n> was dropped: " STALE_WHY (or "its check made no fix", "its fix B<n>
+ * was done without a report"); the task's checker then judges each changed point by its new words (B1682). null when the step
  * waits for no check again (its first check, an open fix, the person's answer).
  */
 export function checkWhy(item, items) {
   const wait = reviewWaitOf(item, items)
   if (wait?.kind !== 'check') return null
   // B1103: a check again because its checker filed no ask point says so (`UNASKED_WHY`), and how to carry the points this time.
-  const why = wait.fix !== null ? `its fix ${wait.fix} is done: file its check again`
+  // B1784: a stale check (`staleChangesOf`) says which notes changed its points and what became of its fix.
+  const ended = wait.fix !== null ? `its fix ${wait.fix} was done without a report` : wait.dropped === null ? 'its check made no fix' : `its fix ${wait.dropped} was dropped`
+  const why = Array.isArray(wait.stale) ? `its points changed since its check (${wait.stale.join(', ')}) and ${ended}: ${STALE_WHY}`
+    : wait.fix !== null ? `its fix ${wait.fix} is done: file its check again`
     : wait.unasked === true ? `${UNASKED_WHY}; ${NAME_THE_ASK}`
       : resultCheckOf(item) === 'waits' ? `${ANSWERED_WHY}; ${JUDGE_ANSWERED}` : null
   if (why === null) return null

@@ -18,7 +18,7 @@ import { askFacts, brainstormNeeds, brainstormsState } from './brainstorm.mjs'
 import { DEMO_WORDS, demoGaveUp } from './focus.mjs'
 import { DRAFTED_FOR_GO, NO_ROUND, focusStage, goWaitsForLines, goalAskList, goalAskNeeds, goalCounts, parseGoals, unlinkedSteps } from './goals.mjs'
 import { stepMadeFrom } from './goalSteps.mjs'
-import { asWeekPause, limitStop, limitsOf, newestPerWindow, parseUsageHistory, pauseLifted, toldPause, usageReadings } from './limits.mjs'
+import { asWeekPause, keptReadings as keptLimitReadings, limitStop, limitsOf, pauseLifted, toldPause, usageReadings, usageSamples } from './limits.mjs'
 import { mentionedPaths } from './pictures.mjs'
 import { milestoneFromGoals } from './milestone.mjs'
 import { keptFor, ownChatOf, unjoinedOf } from './ownChat.mjs'
@@ -30,7 +30,8 @@ import { isClockLine } from './rounds.mjs'
 import { taskTimesOf } from './taskTimes.mjs'
 import { isFix, openBlockersOf, sinceMs, valueOf } from './work/item.mjs'
 import { planOf } from './work/stepPlan.mjs'
-import { heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
+import { heldCandidatesOf, heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
+import { backStepsOf, checkingStepsOf, handedBackOf } from './clearOwed.mjs'
 import { planStarting, planState, withPlanWork } from './plan.mjs'
 import { askIdsIn, askKey, askPartsOf, sameAsk } from './work/askWords.mjs'
 import { forYouRepeat } from './work/askRepeat.mjs'
@@ -69,6 +70,7 @@ import { recapVerdictsOf, recapWaitsOf } from './recaps.mjs'
 import { askedStepsOf, openChecksOf, recapCardOf, recapMakingOf, recapWaitingOf, standingAsksOf } from './recapCard.mjs'
 import { recapRoundOf, reworkOf } from './recapRound.mjs'
 import { blockChipWords, keptRecapWaitOf, noneReadyOf, refineGroupOf, stepStatusOf, stepStatusesOf } from './stepStatus.mjs'
+import { awakeMsOf } from './work/goliveLine.mjs'
 import { guardOf, rebuildHoldsOf } from './goalGuard.mjs'
 import { standardOf } from './work/standard.mjs'
 import { rolloutPlan } from './work/modRollout.mjs'
@@ -77,7 +79,7 @@ import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owed
 import { givenBackFrom } from './work/holderTimers.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
 import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
@@ -909,6 +911,8 @@ function card(chat, raw, { now, aliveAt = null, config, last, lines, main, prefi
       // Start-up check, MUST 1: the session's start (the mod's run id), to tell that the chat ran after a failed wake (wake.mjs `ranSince`).
       ...(Number.isFinite(reported.entry.run) ? { run: reported.entry.run } : {}),
       ...(reported.entry.word === undefined ? {} : { word: reported.entry.word }), ...(Number.isFinite(reported.entry.turn) ? { turn: reported.entry.turn } : {}), ...(Number.isFinite(reported.entry.busyAt) ? { busyAt: reported.entry.busyAt } : {}),
+      // B1653: the time its compaction began, while its mod says one runs (chatStatus.mjs reads it for Compacting; display only).
+      ...(Number.isFinite(reported.entry.compacting) ? { compacting: reported.entry.compacting } : {}),
       // F26: the work spell (bridge.mjs `spellOf`) and the chat's rest, for the timers' reading of a holder's busy spell.
       ...(Number.isFinite(reported.entry.workFrom) ? { workFrom: reported.entry.workFrom } : {}), ...(Number.isFinite(reported.entry.longEndAt) ? { longEndAt: reported.entry.longEndAt } : {}), ...(Number.isFinite(reported.entry.restAt) ? { restAt: reported.entry.restAt } : {}),
       ...(Number.isFinite(reported.entry.heardAt) ? { heardAt: reported.entry.heardAt } : {}) },
@@ -2010,14 +2014,15 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // no longer the one its card's words name nor the newest head Since (every move rewrites it: X23, Worker 3 held B547 and
   // B534; a parked step going on flipped "newest"). The lane's `held` adds the hand-over's step on top (buildState).
   const stepOfChat = name => {
-    const mine = itemsOf(raw.work).filter(one => one.head.get('Kind') === 'step' && ['in progress', 'waiting on you', 'taken'].includes(one.head.get('State'))
-      && String(one.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === name.toLowerCase())
-    const item = pickHeld(mine, name, prefix)
+    // B1657 (chat 1's advice E): the one list of what a chat holds (held.mjs `heldCandidatesOf`), with heldOf: a step back with it too.
+    const item = pickHeld(heldCandidatesOf(raw.work?.items, name, prefix).items, name, prefix)
     if (item === undefined) return null
     const id = item.head.get('Id')
     const branch = item.head.get('Branch')
     // The person, 2026-10-25: a step parked on purpose waits for the open steps it is blocked by.
-    const blockedBy = openBlockersOf(item, raw.work.items)
+    // B1657 (chat 1's must 5): only a Waits on parks a step back with its worker; a Blocked by (one carried through its report too) never
+    // does, or it would never be told its report failed.
+    const blockedBy = item.head.get('State') === 'review' ? [] : openBlockersOf(item, raw.work.items)
     // B363: a step taken with branch none has its work outside git: no branch to show or play.
     // P1: the holder's recorded wait on a chat (`Waits on`), or null.
     // B1307: a wait on a side chat the board asked (its word went): "asked chat 1 at 12:19" on the lane, plain.
@@ -2038,6 +2043,11 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     .map(one => ({ id: one.head.get('Id'), title: withoutNotes(one.head.get('Title') ?? ''), state: one.head.get('State'), since: one.head.get('Since') ?? '' }))
     .sort((a, b) => a.since.localeCompare(b.since))
     .map(({ since, ...one }) => one)
+  // B1657: a worker that holds no step but one back with it after a failed check (clearOwed.mjs `handedBackOf`, the one rule).
+  const isBackOnly = name => workOk && !storeStepsOf(name).some(one => one.state !== 'review') && (handedBackOf(raw.work.items, name, prefix) !== null || checkingStepsOf(raw.work.items, name, prefix).length > 0)
+  // B1657: a step whose holder's recorded wait on a chat counts (its Late, its side word): taken, in progress, or back with its Owner.
+  const isWaitHeld = item => item.head.get('Kind') === 'step' && (['taken', 'in progress'].includes(item.head.get('State'))
+    || (item.head.get('State') === 'review' && [...backStepsOf(raw.work.items, String(item.head.get('Owner') ?? ''), prefix), ...checkingStepsOf(raw.work.items, String(item.head.get('Owner') ?? ''), prefix)].some(one => one.id === item.head.get('Id'))))
   // Redesign Part 1: each chat's last report of its turn state (server.mjs `reports`, kept by bridge.mjs `noteReport`),
   // as its lane: for a chat on a Workers mod that reports, from the session the board shows under its name. It holds a
   // task when the store holds a step taken, in progress or waiting on the person for it (not one in review); a blocking
@@ -2087,6 +2097,11 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     }
     if (!modReports(entry.mod ?? null)) return [chat.name, null]
     const holds = storeStepsOf(chat.name).filter(one => one.state !== 'review')
+    // B1657 (chat 1's advice A): a step back with it after a failed check (clearOwed.mjs `handedBackOf`, the one rule) is held for the lane: an
+    // idle worker on it is stopped (interrupted, never free, so never Unknown), its background work is the task's. The asks, recap and asset
+    // readings below stay on the steps it works on.
+    // B1657 (chat 1's review, findings 1 and 7): and one whose failed check is being checked again (Checking holds it too); none without a store.
+    const isBack = workOk && (handedBackOf(raw.work.items, chat.name, prefix) !== null || checkingStepsOf(raw.work.items, chat.name, prefix).length > 0)
     const key = chat.name.toLowerCase()
     // The review of chat-reports: a blocking ask routed to the partner waits for the partner, never for the person (B392).
     const forPartner = waits.partner?.get(key) ?? []
@@ -2115,13 +2130,13 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       && String(ask.head.get('Owner') ?? '').replace(prefix, '').trim().toLowerCase() === chatKey && !['recap', 'partner', 'asker'].includes(ask.head.get('Route')) && ask.head.get('Via') !== 'refine')
     const lane = laneFromReport(entry, {
       now: laneAt, unknownAfterMs, offAfterMs,
-      holdsTask: holds.length > 0,
+      holdsTask: holds.length > 0 || isBack,
       // Rule 15: a step that waits on you only for asks held for the person's words waits for nobody (the hold asks nobody).
       hasBlockingAsk: recapWait !== null ? hasOtherBlocking(key) : waits.blocking.has(key) || (forPartner.length === 0 && holds.some(one => one.state === 'waiting on you' && !waitsOnHeldOnly(one.id))),
       waitsForPartner: forPartner.length > 0,
       worksForAsset: assetWork !== null,
       // B148 kept: background work holds no chat whose step is reported (in review or done) while it holds no other.
-      isTaskReported: holds.length === 0 && hasReportedStep(chat.name, entry.busyAt),
+      isTaskReported: holds.length === 0 && !isBack && hasReportedStep(chat.name, entry.busyAt),
       appRuns: Number.isFinite(raw.appStartedAt) && raw.appStartedAt > entry.at ? false : null,
       // T13 part 3: asleep since the app's start, or since its report when silent past offAfterMs; Not running once a wake did not take.
       appStartedAt: Number.isFinite(raw.appStartedAt) ? raw.appStartedAt : null, wokenAt: wokenAtOf(chat.name),
@@ -2146,10 +2161,16 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const everyone = [...firstRead, firstAdvisor, firstHelper, firstSupervisor, firstOwner].filter(one => one !== null)
   // B640: and what the board kept of them: a chat that looked the limits up and was cleared since took its transcript with it.
   const readings = [...everyone.flatMap(one => one.usage), ...keptReadings]
+  // The app's stops of a chat (full), kept per account too (B1725, chat 1's review finding 2).
+  const appStops = everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named }))
+  // B1725: the app's samples, each with what it names, and which account the app is on (appAccount.mjs `seenNext`): whose reading is whose.
+  const samples = usageSamples(raw.usageText ?? null)
+  const seenAccount = raw.account?.seen ?? null
   const limits = limitsOf({
-    sample: parseUsageHistory(raw.usageText ?? null),
+    samples,
     readings,
-    stops: everyone.filter(one => one.suspended?.by === 'app').map(one => ({ at: one.suspended.since, limit: one.suspended.limit, resetsAt: one.suspended.named })),
+    seen: seenAccount,
+    stops: appStops,
     now,
     warnAt: config.limitWarnPercent,
     weekStopAt: config.weekStopAt,
@@ -2160,8 +2181,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // (limits.mjs `pauseLifted`): its card is read again as if it had not paused, so it is free (or between two turns)
   // as any chat, for the hand-out and the "may wait for you" hint too.
   const pauseOver = pause => pauseLifted(pause, limits)
-  // An app's stop is lifted by a reading after it that shows the limit back under full.
-  const isLifted = lane => (lane?.suspended?.by === 'note' || lane?.suspended?.by === 'app') && pauseOver({ limit: lane.suspended.limit, since: lane.suspended.since, percent: lane.suspended.by === 'app' ? 100 : lane.suspended.percent })
+  // An app's stop is lifted by a clear reading after it that shows the limit back under its stop line (B1725 point 7: one at or over
+  // the line keeps it).
+  const isLifted = lane => (lane?.suspended?.by === 'note' || lane?.suspended?.by === 'app') && pauseOver({ limit: lane.suspended.limit, since: lane.suspended.since, percent: lane.suspended.by === 'app' ? limits[lane.suspended.limit]?.stopAt ?? 100 : lane.suspended.percent })
   const read = firstRead.map((lane, at) => (isLifted(lane) ? card(workerChats[at], raw, { ...context, stepOf: stepOfChat, stepById, briefOf, pauseOver }) : lane))
   const advisorCard = isLifted(firstAdvisor) ? card(advisorChat, raw, { ...context, pauseOver }) : firstAdvisor
   const helperCard = isLifted(firstHelper) ? card(helperChat, raw, { ...context, pauseOver }) : firstHelper
@@ -2503,7 +2525,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const restart = {
     main: main === undefined ? null : main.name,
     // T13 part 3: an asleep chat is neither: it resumes by itself (its resume word), or its task's line wakes it.
-    interrupted: live.filter(lane => lane.state === 'interrupted' && !lane.asleep).map(lane => lane.name),
+    // B1657 (chat 1's advice B): not a worker stopped only on a step back with it: Resume all cannot help it, the hand-over's timers do.
+    interrupted: live.filter(lane => lane.state === 'interrupted' && !lane.asleep && !isBackOnly(lane.name)).map(lane => lane.name),
     // B315: with the lanes whose card was left "working" by a quit app (`off`).
     notRunning: live.filter(lane => (lane.state === 'off' || runningOf(lane.name) === false) && !lane.asleep).map(lane => lane.name),
     // The chats the main chat was lately asked to start, each with how that word fared.
@@ -2589,7 +2612,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // Read from each held step's record (not the lane, which may read unknown or off for a while); none while the person pauses, and the
   // pause's time is no waiting (`afterPause`, as the holder timers count).
   const lateWaits = !workOk || isHolding(pauseRecord) ? [] : [...raw.work.items.values()]
-    .filter(item => item.head.get('Kind') === 'step' && ['taken', 'in progress'].includes(item.head.get('State')) && waitsOnOf(item) !== null)
+    .filter(item => isWaitHeld(item) && waitsOnOf(item) !== null)
     .map(item => {
       const bare = name => String(name ?? '').replace(prefix, '').trim().toLowerCase()
       const lane = sequenced.find(one => !one.isLeftover && bare(one.name) === bare(item.head.get('Owner')))
@@ -2628,7 +2651,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const sideCardsKept = lateSides.filter(one => one.late.id !== null && sideKeepOf(one) !== null).map(({ late }) => ({ id: late.id, who: late.who, chat: late.chat, wait: late.wait }))
   const sideWordsClose = !workOk || isHolding(pauseRecord) ? [] : sideClosesOf({
     words: sideWords, isFull: limitFull, runningMs: sideRunningMs,
-    liveKeys: new Set([...raw.work.items.values()].filter(item => item.head.get('Kind') === 'step' && ['taken', 'in progress'].includes(item.head.get('State')) && waitsOnOf(item) !== null).map(item => sideKeyOf(item.head.get('Id'), waitsOnOf(item)))),
+    liveKeys: new Set([...raw.work.items.values()].filter(item => isWaitHeld(item) && waitsOnOf(item) !== null).map(item => sideKeyOf(item.head.get('Id'), waitsOnOf(item)))),
   })
   const lateCards = lateSides.filter(one => !one.side.hold).map(({ late, side }) => (side.note === null ? late : { ...late, note: side.note }))
   // The asset wait (2026-11-11): a request of a holder for its step past the provider's time limit for a job (work/assetWait.mjs
@@ -2762,7 +2785,11 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     // Rule 15: a worker whose step (the one the holder timers go by, handover.mjs `holdingOf`) has an ask of its own held for the person's
     // words waits for its own re-check: quiet, never "Stopped".
     const heldAsk = heldAskOfLane(lane)
-    return statusOf({ lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs })
+    const input = { lane: heldAsk === null ? lane : { ...lane, heldAsk }, handover, modRun, clearedAt: Number.isFinite(cleared) ? cleared : null, isPersonPause, isUnsaved, pausedBackground, clearing, now, unknownAfterMs }
+    const shown = statusOf(input)
+    // B1653 (chat 1's review c): a compacting lane also carries the status beneath it (statusOf without the Compacting rule): the page's
+    // remove warning, lane window and "Goes on" time go by it (board.js `statusBeneath`).
+    return shown.status === STATUSES.COMPACTING ? { ...shown, statusBeneath: statusOf({ ...input, isCompactingShown: false }).status } : shown
   }
   const oldAsks = new Set((reconciled?.flags ?? []).filter(flag => flag.kind === 'old ask').map(flag => `work:${flag.id}`))
   const flagsOf = name => (reconciled?.flags ?? []).filter(flag => flag.chat === name && LANE_FLAGS.includes(flag.kind)).map(({ kind, id, text, button }) => ({ kind, id, text, button }))
@@ -2777,8 +2804,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // T20.1: a part a step of which (or a fix in its chains) is under way is being reworked: it waits for no verdict (`rework`).
   // P7 (one status per step): every step's one status, from the hand-out's ready list (its `ready` and its `held` with their whys),
   // the review's and the Advisor's own functions and the outbox (src/stepStatus.mjs). Every view reads it; the page works out none.
-  const statusCtx = { items: itemsById, held: reconciled?.ready?.held ?? null, ready: reconciled?.ready?.ready ?? null, outbox: stepWords, now, workerOf: workerOfStep, openChecks: checksOpen, prefix, assets: assetRecords, golive: raw.goliveLine ?? null }
-  const recapWaits = recapWaitsOf(raw.recaps, (recap, part) => reworkOf(part.steps, itemsById, { openChecks: checksOpen, workerOf: workerOfStep, now, statusOf: item => stepStatusOf(item, statusCtx) }))
+  const statusCtx = { items: itemsById, held: reconciled?.ready?.held ?? null, ready: reconciled?.ready?.ready ?? null, outbox: stepWords, now, workerOf: workerOfStep, openChecks: checksOpen, prefix, assets: assetRecords, golive: raw.goliveLine ?? null, awakeMs: raw.lineAwake ? awakeMsOf(raw.lineAwake) : null }
+  const recapWaits = recapWaitsOf(raw.recaps, (recap, part, waiting) => reworkOf(part.steps, itemsById, { openChecks: checksOpen, workerOf: workerOfStep, now, statusOf: item => stepStatusOf(item, statusCtx), waiting }))
   const stepStatus = workOk ? stepStatusesOf(itemsById, { ...statusCtx, recaps: recapWaits }) : {}
   const statusOfItem = item => stepStatus[item.head.get('Id')] ?? stepStatusOf(item, { ...statusCtx, recaps: recapWaits })
   const focus = focusState(goalMap, itemsOf(raw.work), brainstorms.threads, prefix, advisorChat?.name ?? null, now, chats, recapWaits, raw.recaps ?? null, { autopilot: config.autopilot === true, partnerLane: advisorCard ?? null, statusOf: statusOfItem })
@@ -2914,6 +2941,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     recapWaits,
     // P3: the go-live line as the board read it (data/golive-line.json; null on a board that runs none), for the rule line-lost.
     goliveLine: raw.goliveLine ?? null,
+    // Part B: the line's record of sleeps (data), for the go waits the supervisor's view shows in awake time (goliveLine.mjs awakeMsOf); null is wall time.
+    lineAwake: raw.lineAwake ?? null,
     // The asset wait (2026-11-11): the requests as read, trimmed to what the waits need (work/assetWait.mjs), for the hand-over's facts.
     assets: assetRecords.filter(one => ['waiting', 'running'].includes(one.state) || (Number.isFinite(one.times?.ended) && now - one.times.ended < HOUR))
       .map(one => ({ id: one.id, who: one.who ?? null, of: one.of ?? null, provider: one.provider ?? null, mode: one.mode ?? 'auto', state: one.state ?? null, why: one.why ?? '', limit: one.limit ?? null, text: typeof one.text === 'string' ? one.text.slice(0, 200) : '', times: { asked: one.times?.asked ?? null, started: one.times?.started ?? null, ended: one.times?.ended ?? null } })),
@@ -2937,8 +2966,9 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     ...(stability === null ? {} : { stability }),
     // B113: the 5-hour limit and the week, each with how old its figure is; a window nothing is known of is null.
     limits,
-    // B640: the newest reading of each window any chat gave, kept by the server for the next read.
-    limitReadings: newestPerWindow(readings),
+    // B640: the readings any chat gave, kept by the server for the next read; B1725: by account, with the app's samples
+    // (limits.mjs `keptReadings`).
+    limitReadings: keptLimitReadings({ readings, samples, stops: appStops, seen: seenAccount, now, weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt }),
     chats: shownChats,
     // B300: the reconciler's lines on top (a broken file, an id twice, a state the flow does not know), and what the
     // server carries out; empty and null while the store cannot be read.

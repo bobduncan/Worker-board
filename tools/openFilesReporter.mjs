@@ -2,8 +2,9 @@
 // test as it is taken up (`dequeue`) and as it ends (`complete`), so the stall watchdog can name the files still open when a run
 // hangs (on 2026-11-21 taskWindowPage.test.mjs hung inside a test for an hour and nothing said which file it was).
 // 2026-11-30: and a `fail` line per failed case, with its full name (the groups around it too, which the log's list of failures leaves
-// out; `late` when it only timed out, also on a limit of its own, or was cancelled), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
-// them). A group or parent that failed only for a case in it is none, and neither is a todo. node --test gives these in the order of
+// out; F132: `late` when node itself timed it out or cancelled it, else `place` and `same` when it is sure what failed, or `unsure` with why not,
+// src/failureMark.mjs; and `hook`, which hook failed), or per file that failed outside any case (`case` null), and one `summary` line when the run ends (src/testEvents.mjs reads
+// them). F132: each of these two kinds of line has the name of its run (`run`), so lines of two runs are never taken for one. A group or parent that failed only for a case in it is none, and neither is a todo. node --test gives these in the order of
 // the files, so a file's may come after its `end` line (they wait for the files before it), and a stopped run may lack some.
 // 2026-12-01 (the core review of the comparison with main): once a case has failed, node sends no failure of the file itself, so this
 // tells three more as one. An error after its test or after all tests is only a diagnostic. A process that ended by a signal or with a
@@ -13,19 +14,15 @@
 // A file that sent no test of its own has one too (`none`): node calls it green, also when its process ended before it sent anything.
 // Not in a run that can leave cases out (leavesCasesOut): there such a file says nothing. And only for a file that node would call green:
 // when a group's hook or body fails, node never puts its cases in the queue, but it does tell that failure.
+import { randomBytes } from 'node:crypto'
 import { realpathSync } from 'node:fs'
-import { basename } from 'node:path'
-import { inspect } from 'node:util'
+import { basename, resolve } from 'node:path'
 
-import { LOAD_FAILURE } from '../src/landing.mjs'
+import { failureMark } from '../src/failureMark.mjs'
+import { failureKind } from '../src/landing.mjs'
 
-/** Whether a test ended only because its timeout or its parent cancelled it: it did not get done, and that says nothing of the code. */
-const isLate = data => ['testTimeoutFailure', 'cancelledByParent'].includes(data.details?.error?.failureType)
-/**
- * Whether a failure says nothing of the code: isLate, or a time limit of the test's own (it did get done). gateVerdict's rule for the PC's
- * fault, read from the same words: the text of its error.
- */
-const failedLate = data => isLate(data) || LOAD_FAILURE.test(inspect(data.details?.error?.cause ?? data.details?.error))
+/** Which hook failed ("before", "afterEach" ...), or undefined: node's own words, only of its own type of failure. */
+const hookOf = ({ failureType, message } = {}) => (failureType === 'hookFailed' ? /^failed running (\w+) hook$/.exec(String(message))?.[1] : undefined)
 
 /** node's words (its internal/test_runner/harness) for an error after its test, or after all of them. */
 const LATE_ERROR = /\bgenerated asynchronous activity after the test ended\. This activity created the error /
@@ -40,7 +37,21 @@ const LEAVES_CASES_OUT = ['--test-name-pattern', '--test-skip-pattern', '--test-
  */
 export const leavesCasesOut = words => words.some(word => LEAVES_CASES_OUT.includes(word.split('=')[0].replaceAll('_', '-')))
 
+/** The reporter as node --test loads it: without a list of the run's files. */
 export default async function * openFilesReporter(source) {
+  yield * reporting(source, null)
+}
+
+/**
+ * F129: the reporter for a run that knows its files (tools/orderedRun.mjs gives it the list): when the run ends, a listed file that node never
+ * mentioned is `none`, so a file that never started is named and red like one that sent no test, never green by being left out.
+ */
+export const listedReporter = (listed) => async function * listedFilesReporter(source) {
+  yield * reporting(source, listed)
+}
+
+async function * reporting(source, listed) {
+  const run = randomBytes(6).toString('hex')
   const all = !leavesCasesOut(process.execArgv)
   // Per file, the names of the tests and groups around the next one, by how deep they are.
   const around = new Map()
@@ -66,7 +77,7 @@ export default async function * openFilesReporter(source) {
   function * ownFailure(key, file, why = undefined) {
     if (told.has(key)) return
     told.add(key)
-    yield `${JSON.stringify({ at: 'fail', file: files.get(key) ?? file, case: null, why })}\n`
+    yield `${JSON.stringify({ at: 'fail', run, file: files.get(key) ?? file, case: null, why })}\n`
   }
   for await (const { type, data } of source) {
     const file = typeof data?.file === 'string' ? data.file : null
@@ -76,8 +87,15 @@ export default async function * openFilesReporter(source) {
         if (began.has(one) && !summed.has(one)) yield * ownFailure(one, path, 'early')
         else if (all && !tested.has(one) && !failed.has(one)) yield * ownFailure(one, path, 'none')
       }
+      for (const one of listed ?? []) {
+        const path = resolve(one)
+        if (!files.has(keyOf(path))) yield * ownFailure(keyOf(path), path, 'none')
+      }
     }
-    if (type === 'test:summary' && file === null) yield `${JSON.stringify({ at: 'summary', tests: data?.counts?.tests ?? null })}\n`
+    if (type === 'test:summary' && file === null) yield `${JSON.stringify({ at: 'summary', run, tests: data?.counts?.tests ?? null })}\n`
+    // node gives a test no file when it finds no caller of test() (one that node itself calls, or made by eval). Nobody can tell whose its failure
+    // is, so it is one outside any case: the run is not compared.
+    if (file === null && type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') yield `${JSON.stringify({ at: 'fail', run, file, case: null })}\n`
     if (file === null) continue
     // The file itself is the item at nesting 0 that carries the file's own name (the bare name, or the whole path it was given by).
     const isFile = data.nesting === 0 && basename(String(data.name)) === basename(file)
@@ -95,12 +113,15 @@ export default async function * openFilesReporter(source) {
     if (type === 'test:start') around.set(file, [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)])
     if (type === 'test:fail' && data.todo === undefined && data.details?.error?.failureType !== 'subtestsFailed') {
       if (isFile) yield * ownFailure(key, file)
-      else yield `${JSON.stringify({ at: 'fail', file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...(failedLate(data) ? { late: true } : {}) })}\n`
+      else {
+        const hook = hookOf(data.details?.error)
+        yield `${JSON.stringify({ at: 'fail', run, file, case: [...(around.get(file) ?? []).slice(0, data.nesting), String(data.name)], ...failureMark(data), hook })}\n`
+      }
     }
     if (type !== 'test:dequeue' && type !== 'test:complete') continue
-    // The end of a test that its timeout or its parent cancelled is `late`: it did not get done, so it is no progress of the run
+    // The end of a test that node timed out or cancelled is `late`: it did not get done, so it is no progress of the run
     // (src/testEvents.mjs endings; a hang ends there too, and with a timer left its file stays open).
-    const late = type === 'test:complete' && isLate(data)
+    const late = type === 'test:complete' && failureKind({ failureType: data.details?.error?.failureType }) === 'late'
     // P4 (keep the tests fast): a file's end carries how long the file took (its run as a whole), for the log's list of file times.
     const ms = isFile && type === 'test:complete' ? Number(data.details?.duration_ms) : NaN
     yield `${JSON.stringify({ at: type === 'test:dequeue' ? 'start' : 'end', file, test: isFile ? null : String(data.name).slice(0, 120), ...(Number.isFinite(ms) ? { ms } : {}), ...(late ? { late } : {}) })}\n`

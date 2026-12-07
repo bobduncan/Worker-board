@@ -18,7 +18,7 @@ import { findLeftovers } from '../work/worktrees.mjs'
  * `marks` the board's marks (`rebuildMarks()`); `keeper` its store keeper (`storeKeeper`; it throws without one: each run would read
  * the whole store anew) and `readFresh({ mark })` a whole read for when that cannot read, `before()` awaited before each; `repos()` the repositories the board knows, `leftoverRules()` what
  * worktrees.mjs `findLeftovers` takes beside them; `listsProcesses` whether the PC's processes are listed (else no `processes`).
- * `noted` is sync.json and `memory` supervisor.json: `files` `{ sync, syncBefore, supervisor }` (`syncBefore` the sync.json of before
+ * `noted` is sync.json (B1708: `load` answers null for a file that is not there or can't be read, apart from an empty one; `kept(file, parse, report)` may call `report({ missing })`, true only for a file that is not there, and the old file is read only then, at the first read) and `memory` supervisor.json: `files` `{ sync, syncBefore, supervisor }` (`syncBefore` the sync.json of before
  * B482's review, read while the first is not there), `kept(file, parse)` reads one (its JSON, or null) and `write(file, text)` writes it.
  * `thread` makes the children's thread (the tests'). `items` and `memory.load` are read by the health summary and the incidents too:
  * a read is timed as sync's only when its caller hands in the marks (`{ mark }`, as the run does).
@@ -28,7 +28,8 @@ export function syncPorts({ marks, keeper, readFresh, before = async () => {}, r
   const mark = marks.job('sync')
   const children = thread({ block: mark.block })
   const run = gitRunner(children.run)
-  const load = (part, file, timed) => kept(file, text => timed.sync(part, () => JSON.parse(text)))
+  const load = (part, file, timed, report) => kept(file, text => timed.sync(part, () => JSON.parse(text)), report)
+  let readOnce = false // B1708: the old data/sync.json is read only at this process's first read, and only when sync.json is not there
   const save = (part, file, value) => write(file, mark.sync(part, () => JSON.stringify(value)))
   return {
     marks: mark,
@@ -46,7 +47,14 @@ export function syncPorts({ marks, keeper, readFresh, before = async () => {}, r
     // B482: what the main chat was told and since when a wait was seen, kept over a restart.
     noted: {
       load: async () => {
-        const value = (await load('syncRead', files.sync, mark)) ?? (await load('syncRead', files.syncBefore, mark))
+        const first = !readOnce
+        readOnce = true
+        let missing = false // a `kept` that does not say a file is not there (readKept's `missing`, ENOENT) never reads the old file
+        const now = await load('syncRead', files.sync, mark, state => { missing = state.missing })
+        // The old file only at the first read, and only when sync.json is not there (ENOENT): never when it is there and can't be read.
+        const value = now ?? (first && missing ? await load('syncRead', files.syncBefore, mark) : null)
+        // B1708: null (not there, or it can't be read) is told apart from an empty file: the runner counts its own memory once it has run.
+        if (value === null) return null // not there, or it can't be read
         return {
           noted: Array.isArray(value?.noted) ? value.noted.filter(key => typeof key === 'string') : [],
           seen: value?.seen !== null && typeof value?.seen === 'object' ? value.seen : {},

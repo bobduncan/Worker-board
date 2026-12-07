@@ -25,6 +25,7 @@ import { assetSuspension, assetWaitOf, assetWaitWords, assetWorkOf } from './wor
 import { afterPause, isHolding } from './work/pause.mjs'
 import { heldFrom, isHeld } from './work/askHold.mjs'
 import { waitWords } from './work/guards.mjs'
+import { goWaitedMs, landHeadOf } from './work/goliveLine.mjs'
 
 const MIN = 60_000
 
@@ -146,7 +147,7 @@ function refineStopLineOf(id, rounds, { step, held }) {
 
 export function stepStatusOf(step, ctx = {}) {
   if (step === null || step === undefined || (valueOf(step, 'Kind') ?? 'step') !== 'step') return null
-  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null } = ctx
+  const { items = new Map(), held = null, ready = null, outbox = [], now = null, workerOf = () => null, openChecks = new Set(), recaps = null, prefix = '', byAbout = null, asksOf = null, assets = [], golive = null, awakeMs = null } = ctx
   const id = valueOf(step, 'Id')
   const state = valueOf(step, 'State')
   const link = typeof id === 'string' ? `#details=${id}` : null
@@ -201,7 +202,14 @@ export function stepStatusOf(step, ctx = {}) {
       const kept = Array.isArray(golive?.items) ? golive.items : []
       const place = kept.findIndex(one => one.step === id) + 1
       const one = kept[place - 1]
-      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${one.held ? ' (held)' : ''}`
+      // Chat 1's go kept on the board (goliveGo.mjs): an item without one waits (not held: a go is no hold) until chat 1 records it.
+      // Chat 1 (part B): how long it has waited for the go, so a wait past the review's two hours shows (review-held says so then too).
+      const waitedMs = goWaitedMs(one, now, awakeMs ?? undefined)
+      const waited = waitedMs === null ? '' : `, ${Math.round(waitedMs / 60_000)} min`
+      // The one rule (part B's review): the wait for chat 1's go and Main's hold are two things; both show when both stand.
+      const waits = one?.waitsGo === true ? `waits for chat 1's go on ${String(landHeadOf(one)).slice(0, 8)}${waited}` : ''
+      const held = waits !== '' || one?.held ? ` (${[waits, one?.held ? 'held' : ''].filter(Boolean).join('; ')})` : ''
+      const words = place === 0 ? 'in the go-live line' : one.state === 'landing' ? `in the go-live line, place ${place}: landing now` : `in the go-live line, place ${place}${held}`
       return status('line', 'In line', words, 'review', { ...base, who: owner })
     }
     case 'queued': return status('given', 'Queued', owner === null ? 'given to a worker' : `given to ${owner}`, 'queued', { ...base, who: owner })

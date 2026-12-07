@@ -100,10 +100,10 @@ test('real git: a name with another letter comes as it is, and a name git still 
 })
 
 // The old land.ps1 runs the very same call (`npm test -- --gate`) for this branch's own go-live.
-test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 120_000 }, () => {
+test('the real case: node tools/test.mjs --gate in a branch runs every file but landScriptFull, and that one too for a change of the go-live code; an old probation file changes nothing', { timeout: 180_000 }, () => {
   const root = mkdtempSync(join(os.tmpdir(), 'golive-real-'))
   try {
-    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs']) {
+    for (const file of ['tools/test.mjs', 'tools/one-at-a-time.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs', 'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/testOrder.mjs', 'tools/orderedRun.mjs', 'src/heavyRoot.mjs', 'src/fencePriority.mjs']) {
       mkdirSync(join(root, dirname(file)), { recursive: true })
       copyFileSync(join(ROOT, file), join(root, file))
     }
@@ -117,7 +117,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
       const run = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', '-c', `core.hooksPath=${join(root, '.no-hooks')}`, ...args], { cwd: root, encoding: 'utf8', windowsHide: true })
       assert.equal(run.status, 0, `git ${args.join(' ')}: ${run.stderr}`)
     }
-    writeFileSync(join(root, '.gitignore'), 'seen.txt\nheavy.lock*\n')
+    writeFileSync(join(root, '.gitignore'), 'seen.txt\nheavy.lock*\nconfig.json\ndata/\n')
     git('init', '-q', '-b', 'main')
     git('add', '-A')
     git('commit', '-q', '-m', 'main')
@@ -131,7 +131,8 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
       const ran = spawnSync(process.execPath, ['tools/test.mjs', '--gate'], { cwd: root, encoding: 'utf8', windowsHide: true, env: { ...plain, HEAVY_RUN_LOCK: lock, ...over } })
       assert.equal(ran.status, 0, ran.stdout + ran.stderr)
       assert.equal(existsSync(join(root, 'seen.txt')), true, ran.stdout)
-      return { text: ran.stdout.replace(/\r\n/g, '\n'), seen: readFileSync(join(root, 'seen.txt'), 'utf8').trim().split('\n').sort() }
+      const order = readFileSync(join(root, 'seen.txt'), 'utf8').trim().split('\n')
+      return { text: ran.stdout.replace(/\r\n/g, '\n'), seen: [...order].sort(), order }
     }
     const commit = (file, text, message) => {
       writeFileSync(join(root, file), text)
@@ -154,6 +155,51 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.deepEqual([rest.level, rest.slow, rest.mainMin < 2], [null, false, true], 'no fence here')
     assert.equal(checkOf(gate({ HEAVY_RUN_PRIORITY: 'Idle' }).text).level, 'low')
     assert.match(elsewhere.text, /^test files by time \(seconds\), 2 files:\n(?: +\d+\.\d {2}test\/\w+\.test\.mjs\n){2}slow new or changed test files \(over 5 s\): none$/m)
+    // F129: without the main checkout's config.json, today's order, and the line says why. With it (no key: on) and a landed go-live's log, the
+    // longest first, through tools/orderedRun.mjs: the same files, green, and the gone file named; switched off or with a broken value, today's order again. One file at a time (as many runs
+    // at once as there are cores), so the order they ran in shows. Mutants: the order's line not written; the order's files or `ordered` not run.
+    const oneByOne = { HEAVY_RUN_AT_ONCE: '1000' }
+    assert.match(elsewhere.text, /^go-live check: today's order \(config\.json could not be read\)$/m)
+    assert.deepEqual(gate(oneByOne).order, ['first', 'startBoard'])
+    mkdirSync(join(root, 'data', 'landings'), { recursive: true })
+    const log = join(root, 'data', 'landings', 'one.log')
+    // landScriptFull ran in that go-live; this one leaves it out, so it is not gone.
+    writeFileSync(log, 'test files by time (seconds), 4 files:\n    0.1  test/first.test.mjs\n    9.0  test/startBoard.test.mjs\n    3.0  test/gone.test.mjs\n    7.0  test/landScriptFull.test.mjs\n')
+    writeFileSync(join(root, 'data', 'landings.jsonl'), `${JSON.stringify({ result: 'landed', gateLog: log })}\n`)
+    // Without the key: on (chat 1's second answer).
+    writeFileSync(join(root, 'config.json'), '{}\n')
+    const ordered = gate(oneByOne)
+    assert.ok(ordered.text.split('\n').includes(`go-live check: the longest files first, by the times of ${log}`), ordered.text)
+    assert.match(ordered.text, /^go-live check: 1 file of those times is gone, skipped: test\/gone\.test\.mjs$/m)
+    assert.deepEqual(ordered.order, ['startBoard', 'first'])
+    assert.match(ordered.text, /^ℹ fail 0$/m)
+    assert.match(ordered.text, /\nmain run: \d+\.\d min awake\n$/)
+    writeFileSync(join(root, 'config.json'), '{ "longestFirst": false }\n')
+    const off = gate(oneByOne)
+    assert.match(off.text, /^go-live check: today's order \(switched off in config\.json \("longestFirst": false\)\)$/m)
+    assert.deepEqual(off.order, ['first', 'startBoard'])
+    writeFileSync(join(root, 'config.json'), '{ "longestFirst": "yes" }\n')
+    assert.match(gate().text, /^go-live check: today's order \("longestFirst" in config\.json is neither true nor false\)$/m)
+    // From a worktree, as a go-live's gate runs: the switch and the times are the main checkout's, never the worktree's own (it has none).
+    // Mutants: the switch, or the landings, read in the folder the gate runs in (the mutants found the switch's untested here).
+    const tree = join(mkdtempSync(join(os.tmpdir(), 'golive-tree-')), 'gate')
+    git('worktree', 'add', '-q', '--detach', tree)
+    try {
+      const fromTree = () => {
+        const ran = spawnSync(process.execPath, ['tools/test.mjs', '--gate'], { cwd: tree, encoding: 'utf8', windowsHide: true, env: { ...plain, HEAVY_RUN_LOCK: lock } })
+        assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+        return ran.stdout.replace(/\r\n/g, '\n')
+      }
+      writeFileSync(join(root, 'config.json'), '{ "longestFirst": false }\n')
+      assert.match(fromTree(), /^go-live check: today's order \(switched off in config\.json \("longestFirst": false\)\)$/m)
+      writeFileSync(join(root, 'config.json'), '{}\n')
+      const there = fromTree()
+      assert.ok(there.split('\n').includes(`go-live check: the longest files first, by the times of ${log}`), there)
+    } finally {
+      rmSync(dirname(tree), { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+      git('worktree', 'prune')
+    }
+    writeFileSync(join(root, 'config.json'), '{}\n')
     // P4: a new test file over the threshold (set low here: no five-second file in every go-live) is named; the run still passes.
     one('slowNew', '; return new Promise(done => setTimeout(done, 600))')
     git('add', '-A')

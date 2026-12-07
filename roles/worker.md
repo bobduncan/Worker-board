@@ -115,6 +115,9 @@ step therefore says what it touches ("Touches: ...").
   folder forward, fast-forward only. The one exception: `npm ci` in the user's folder when its node_modules is missing or
   broken (it restores what the lock file says and changes nothing else; the person's word, 2026-11-02): run it, never ask
   the person. Never `git worktree remove --force`: it follows links and can delete what they point to.
+- Work in your worktree with full paths (and `git -C <folder>`); never ask the app to change your chat's folder. That call
+  is denied in the project's settings (Away part 4: its popup once kept a worker waiting for hours); a denied call only
+  gives an error, so go on with full paths.
 - A log or a scratch file of a step (test, check or server output, a helper script, a trial picture) goes into the
   project folder's `logs/` (`logs/b<id>-check.log`), never loose in the project folder itself; a picture for the user
   goes to the project's picture folder (the user, 2026-10-28: "there is a lot of mess here like the .logs ... can they not be in a
@@ -136,8 +139,11 @@ step therefore says what it touches ("Touches: ...").
   in your turn to fix it, no clear is owed for it and the board gives you no new step until you report that step again
   and the check passes; `work next` says so. The step stands in review meanwhile, waiting for you ("waits for <you> to
   report again: its report check failed at HH:MM", B740); at the end of your next turn without that report the board
-  types you one line, once per failed check ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
-  again"): do what it says. An EMPTY folder no repository lists the board removes itself
+  types you one line, once per failed check (also for a second failure within the same minute; none while the check runs again) ("B<n>'s report check failed at HH:MM (...): fix what it names and report it
+  again"): do what it says. B1657: such a step is yours as a held one is: your row reads "Stopped · B<n> is back with it since
+  HH:MM" while you are idle on it, the board asks you once to go on (with what the check found) after a few minutes and gives the
+  step to another worker if you still do not; when you must wait for a chat (chat 1's go), record it with `work block` as for a
+  step in progress (it never puts the step down: you get no new step until you report it again or unblock). An EMPTY folder no repository lists the board removes itself
   (rmdir, a few tries over some seconds; B717), so it never fails the check; one a program still holds is a warning
   (T8): the check passes, and its line names each program that stands in it (name, process id, what started it, its
   command; B844): stop it (TaskStop for your own background command or monitor); the board keeps trying and its leftover
@@ -160,16 +166,24 @@ step therefore says what it touches ("Touches: ...").
   up, restarts both boards and rolls back with a revert commit when one does not come back. Merge main into your branch
   first, then run the repo-wide guard tests in your worktree: `node tools/test.mjs --guards` (about 10 s; the files are
   `test/guard-files.json`'s, the one list). land.ps1 runs the same set first, before it queues for the test slot, and refuses at
-  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them). Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
+  once when one fails (F89, 2026-11-28: four go-lives each lost an hour of the line on them); a file that failed only as a whole, every case green (its process ended badly), runs once more alone first (B1752) and passes with that. Its answer is one line (`landed`, `refused: <why>` or `rolled back: <why>`) and a line in `data/landings.jsonl`.
   Pass `-Head <full sha>` with the exact head chat 1 gave its go for (2026-12-01): land.ps1 then lands exactly that commit in place of the main
   checkout's branch head, so a commit made or merged on the local branch meanwhile never lands. It must be the full hash of a commit the main checkout has.
+  To push a fix to a branch that is in the line: first take origin's head of the branch over (`git fetch origin <branch>` and `git merge --ff-only
+  origin/<branch>`, or start the fix from that head), because the line may have merged main there; then push. A plain push that git refuses is
+  never forced (never `--force`): take origin's head over and push again.
   Never ask to land (2026-11-09): a `work ask` that asks the person or Autopilot to land, merge to main, go live or put a step's work
   live is refused. Tell chat 1 (board dev) through a note to main (`For chat 1: <step> ready to land, <branch> <hash>, gate <line>`),
   record the wait (below), and land only on its go.
 - The go-live line (P3, chat 1's go, 2026-11-28): ONLY once chat 1 has said the line is on (until then the board answers "This board
   keeps no go-live line": land with land.ps1 and report as before, and keep your worktree until the branch is live, so a refused
-  gate can be looked at). With the line on, after chat 1's go on a board branch you no longer run land.ps1 and report
-  yourself. Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
+  gate can be looked at). With the line on, you no longer run land.ps1 and report yourself. Chat 1's go is KEPT ON THE BOARD
+  (chat 1 records it itself, `node tools/go.mjs <branch> <head> --by "chat 1"`, once its review and the tests are done; you never
+  record one, and your quoted words of it decide nothing): put the step in the line as soon as the branch is pushed; it waits, not
+  held ("waits for chat 1's go on <head>"), and goes on by itself the moment the go is recorded. The head the line lands is the head
+  ORIGIN has for your branch: push a fix after the entry and the item takes the new head by itself (its History says so) and waits for
+  a go on it, so you never put it in again; a go covers that head and clean merges of main only, so a new commit after it needs a new
+  go (chat 1 records it on origin's head). Merge main into the branch, push it, remove its worktree first (`node tools/remove-task-folder.mjs <its folder>`),
   then call `work line id=B<n> branch=<branch> head=<the pushed hash> go="<chat 1's go words> · HH:MM" result="<what the person
   gets now>"` with the self-check (`points`, `score`, `evidence`) exactly as for a report. The board runs the report's checks at
   once (owner, result, self-check, branch on origin at that head, no worktree left); the step shows "in the go-live line, place N"
@@ -193,13 +207,23 @@ step therefore says what it touches ("Touches: ...").
 - Record every wait on a chat (P1 of the one wait system, 2026-11-09): while you wait for another chat's answer (chat 1's go
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
-  time; past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
+  time (B1657: also on a step the board's check sent back to you); past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
   when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>`, then
   go on (a checkpoint while the wait stands reminds you; your report, a take and a give-back clear it). `on` is a chat of the
   board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix is `on=B<n>`. A wait for the landing
   (its words name it: "its go to land", "its landing of <branch>") ends by itself when the step's own branch lands (F33, B1256):
   the board clears it ("landed <hash> by <chat> at HH:MM") and types you once "B<n> landed (<hash>, both boards): report it
   (merged <hash>); ..."; report it then, with that commit. A refused or rolled-back landing ends nothing.
+- A wait the board can't see is no wait (B1785, X279: a worker waited over 4 h for the game's slow tests on main, which wait for an idle PC with no cap,
+  with no checkpoint and no recorded wait): a run you did not start, or a time you wait for, is not recorded anywhere. When you work on a step
+  for 2 h with no checkpoint, and no excuse stands (your own run in the test queue, a recorded wait on a chat or a step), the board types you
+  one line per checkpoint: "B<n>: no checkpoint for <time> while you work on this step. Write one now (work step) with what you do. Don't hold
+  the step for a wait the board can't see ...". Write the checkpoint at once, and either start that run yourself with the step's id in its label
+  (the queue then knows it), or report what you have and say what is pending; a wait on a chat or a step is `work block`. A newer checkpoint
+  that goes quiet again gets one new line. The board excuses a wait it can see only up to a cap (3 x the checkpoint limit of 120 min, 6 h, after
+  your last checkpoint, for a recorded wait, an open blocker and your own run in the test queue alike): when such a wait ran out, the line
+  names it and your last checkpoint's age and asks for a checkpoint or a report, not a `work block` (you did that). No line while your card
+  names another step. A line that never arrived (its chat's mod unloaded, a held link) is typed once more, no third.
 - A wait for a picture needs no record (2026-11-11): while a request you made with `work asset` for your step is open (waiting or
   running), the board shows your task as Working with what the provider does ("Codex draws 4 pictures for it · 1 of 4 done", a tick per
   picture), sends no "go on" line, gives the step to nobody and leaves you out of Resume all; past the provider's time limit for a job
@@ -293,12 +317,18 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   the kind's definition of done where that has a rubric (the judges' middle score); a look point against its reference picture,
   never on substance. A near miss is fixed in this step first, then you report. `work report` carries it: `points` (every agreed
   point but the Not in it lines, each `pass: <point>`, `fail: <point>` or `ask: <point>` for a point only the person can judge; a
-  fix: every fail text and every `Makes pass` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
+  fix: every fail text, every `Makes pass` line and its `Target N:` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
   board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
   keeps your self-check on the step (`## Self-check`, one History line). A self-check that fails a point or scores under the
-  target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step, report again
+  target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step (a look under its
+  target: the look rule below), report again
   with the same points and say why in the result: that report goes through, and the result check decides. The independent
   result check still decides every point; your self-check is no evidence for the checker, who ticks every point itself.
+  A point chat 1, the partner or a review moved or changed during your build: ask Main at once for a work note of your step
+  with `Changes point:` / `Now:` lines (B1682) and report only after it is filed; the check follows the note, not your words.
+  A look step: a veto (a judge's answer that the step's own points call a fail) is a fail, whatever the middle score; a middle
+  score under the target goes to the person as a look ask ("keep it at N, or try again?") before any merge or report, and nothing
+  merges under the target without that answer. At the target it merges.
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
@@ -311,6 +341,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   from the board's main checkout. It does not queue the job, stop a piece that hangs (its run must end its
   whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
   change of node or the packages: after such an update use a new results folder.
+  A piece for a mutant uses `caught(tests())` (also exported; with an async tests(): `caught(await tests())`, a promise is refused), never `ok: !got.ok`: it counts a mutant only when a case failed by an assertion
+  (or by its own named limit) and names that case; a typing error or a run in which no case ran is no proof (B1741).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
@@ -463,7 +495,8 @@ What follows your check: every point passes, and the board closes the step (once
 the board makes the fix step itself ("Fix: <the failed points>", refined from them, on its list, the step's `Attempts` counted up);
 the step waits in review until its fix is done and checked (the fix gets a task of its own for a worker that did not build it).
 Under each fail text a fix carries `Makes pass: <point>`, the agreed point of the step it fixes that the fail was ticked against
-(B526; for a step checked on its Standard alone, its Standard line): its check ticks every fail text and every Makes pass line,
+(B526; for a step checked on its Standard alone, its Standard line): its check ticks every fail text, every Makes pass line and
+its `Target N:` line (a fix of a step with a scored Standard),
 and the board refuses a `checked` on a fix with fewer points. A point that is the user's to judge: once your check is filed, ask
 them under the step (`work ask`, kind look, the evidence picture, your advice; you may, as the worker that checked it; it goes to them, never to the partner first); once they
 answered, the board files the check again by itself (B449): every answer a yes (Approved, Done, yes, keep it) makes the ask points

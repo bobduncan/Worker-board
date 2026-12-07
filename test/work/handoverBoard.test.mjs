@@ -350,7 +350,7 @@ test('the lazy clear, the real case of 2026-11-02 21:25 on the board: a free wor
     const ended = await one.decide(lane, NOW, { kind: 'turn-ended', since: NOW - 20 * MIN })
     assert.deepEqual([ended.decision.state, ended.envelope], [STATES.FREE, null])
     const passed = await handoverPass({ state: await one.state([lane]), dir: one.dir, outbox: one.outbox, apply: one.apply(NOW + MIN), config: CONFIG, now: NOW + MIN, newId: one.newId })
-    assert.deepEqual(passed, { decided: [{ chat: 'Digger', state: STATES.FREE }], wrote: 0 })
+    assert.deepEqual(passed, { decided: [{ chat: 'Digger', state: STATES.FREE }], wrote: 0, failed: [] })
     assert.deepEqual(one.outbox.outbox(), [])
     // B13 becomes ready: the next pass gives it with the owed clear in one envelope.
     const now = (await readStore(one.dir)).items
@@ -499,5 +499,18 @@ test('B1207 (X26 back): the envelope keeps the step\'s whole setting at its hand
     assert.deepEqual([handed.envelope.set, handed.envelope.wants], [{ model: OPUS, effort: 'high' }, { model: OPUS, effort: 'high' }])
   } finally {
     await cleanUp(two.dir)
+  }
+})
+
+// B1716: the word kept in the outbox says it is a new one (`named`), so its key alone says which failed check it told.
+test('a back word is kept in the outbox with its key and as a named one', async () => {
+  const failed = step('B12', 'review', { Owner: 'Digger' }, [`- ${stamp(NOW - 30 * MIN)} Digger: in progress → review`, `- ${stamp(NOW - 30 * MIN)} server: check failed: work in garden; back: the branch b12 is still there`])
+  const one = await garden(failed)
+  try {
+    await one.decide(await one.lane(), NOW, { kind: 'turn-ended', since: NOW - 5 * MIN })
+    const word = one.outbox.outbox().find(message => message.kind === 'back')
+    assert.deepEqual([word?.back, word?.named], [`B12 ${stamp(NOW - 30 * MIN).slice(0, 16)}`, true], 'the kept back word')
+  } finally {
+    await cleanUp(one.dir)
   }
 })

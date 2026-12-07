@@ -246,8 +246,9 @@ and the briefings for the main chat and the workers.
   ...").
 - The head shows the plan's limits; a worker that paused for the limit shows as "Paused" until it goes on.
 - Every chat in the Workers list has ONE status, the same in every view (Working, Waiting for you, Checking, Handing, Offered,
-  Held, Did not answer, Paused, Restarting, Stopped, Free, Asleep, Not running, Unknown, Link gone), with how old its information is
+  Held, Did not answer, Paused, Restarting, Compacting, Stopped, Free, Asleep, Not running, Unknown, Link gone), with how old its information is
   when over 10 seconds ("Working · 25 s ago"); Free means the board would give it work now (DESIGN.md, "One status per chat").
+  Compacting (since HH:MM) is a chat that compacts its conversation between turns: nothing is typed into it meanwhile.
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat
@@ -389,8 +390,9 @@ config.json that still has them is read without complaint and they are ignored.
 sequence that holds a task and has stopped (its lane Stopped, Not running or Unknown, not working) gets one "go on with
 B12 from your checkpoint" line after `resumeAfterMinutes` of the board's running time (the person's pause and the time
 the board was off left out); its task goes back on the list with its checkpoint `giveBackAfterMinutes` after that line
-when the worker made no progress (no checkpoint, no take, no turn). Never for a task with an open ask, one the person
-stopped, a worker being removed, a step in review, a paused board or a chat paused for a limit. At most two "go on" lines
+when the worker made no progress (no checkpoint, no take, no turn). B1657: a step the board's check sent back to its worker
+counts as held by it too (its row "Stopped · B<n> is back with it since HH:MM"; the line says what the check found). Never for a
+task with an open ask, one the person stopped, a worker being removed, another step in review, a paused board or a chat paused for a limit. At most two "go on" lines
 per worker and task. The give-back is the flow's server move "the board gives it back" (examples/work/flow.json): a
 project's older flow.json without it gives nothing back, and the board says so once in board.log.
 `supervisorModel` (`"sonnet"` or `"opus"`, `"sonnet"` unless set) and `supervisorEffort` (a level of the app's, `"low"` unless
@@ -467,7 +469,8 @@ check and a card that names another step, and a file of the store the board cann
 
 `<project>\.claude\chats\list.json`: `prefix` and `main` (the main chat's title is the two together), `boards` (the
 launch entries the mod keeps running) and `compactAbove` (a chat larger than this many tokens is compacted: a worker
-after it reports, the main chat and the partners while they rest; 250000 unless set, 0 for never). An empty `boards`
+after it reports, the main chat, the partners and the Product owner while they rest; 250000 unless set, 0 for never; a
+summary of a chat at rest is told to stay within 2,500 words and keep only what the chat can't look up, B1652). An empty `boards`
 list switches the automatic start off. `helper` names the partner's helper (B424): a chat shown under the Advisor and
 never given a queue, whose refines and result checks the work tool takes as the partner's. `afterStep` says what
 becomes of a worker after its reported step: `"compact"` (unless set: above `compactAbove`, and not while more of the

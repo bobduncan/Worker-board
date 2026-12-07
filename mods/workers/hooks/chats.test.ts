@@ -2,7 +2,7 @@ import { describe, expect, test } from 'claude-code/testing'
 
 import type { BoardReading, BoardStatus, ChatFile, ChatTask } from '../types'
 import {
-  LEFT_MAX_SIZE, LEFT_TEXT, STALE_MS, afterTurn, asksPerson, atTurnStart, chatLine, chatNote, compactKeep, compactWhy, chatText, chatsSummary, fileName, foldersAbove, hasLeft,
+  LEFT_MAX_SIZE, LEFT_TEXT, STALE_MS, afterTurn, asksPerson, atTurnStart, chatLine, chatNote, COMPACT_LIMIT, COMPACT_WORDS, compactKeep, compactWhy, chatText, chatsSummary, fileName, foldersAbove, hasLeft,
   isAgentId, nameFromTitle, orderChats, parseChat, parseList, sessionOf, status, timeText, uniqueByName, withDone, withPlan,
   withSend, withState, withStep, workCard, instructionsLine, isFiled, openFrom, personsWords, recordedLine,
   clearWhy, clearedStart, movedText, roleFrom, unfiledAsk, isOlderMod, modNote,
@@ -210,6 +210,10 @@ describe('which chats are in the list', () => {
     expect(nameFromTitle('game - main', list)).toEqual({ name: 'main', role: 'main' })
     expect(nameFromTitle('Web folder organization', list)).toBeNull()
     expect(nameFromTitle('Game - ', list)).toBeNull()
+    // B1645 (fix 10): a name with a colon is none, with a space after it or not; one without joins as before.
+    expect(nameFromTitle('Game - Maps: 2', list)).toBeNull()
+    expect(nameFromTitle('Game - Maps:2', list)).toBeNull()
+    expect(nameFromTitle('Game - Maps 2', list)).toEqual({ name: 'Maps 2', role: 'worker' })
     expect(parseList('{ "prefix": "Game - " }')).toEqual({ prefix: 'Game - ', main: 'Main', compactAbove: 250000, afterStep: 'compact', compactAtRest: true })
     for (const text of ['', '{}', '{ "prefix": "" }', 'nope']) expect(parseList(text)).toBeNull()
   })
@@ -403,6 +407,55 @@ describe('a large chat is compacted after it reported its task', () => {
     for (const part of ['"PO"', 'Product owner', 'roles/product-owner.md', 'every talk still running', 'word for word', '"Main" is the main chat', 'the focus goal']) expect(owner).toContain(part)
     for (const part of ['Its step is reported', 'every step the store holds', 'one line for each task it finished', 'every worker by name', 'roles/partner.md']) expect(owner).not.toContain(part)
     expect(owner).not.toBe(compactKeep('PO', 'Main', 'advisor'))
+  })
+})
+
+describe('B1652: the summary of a chat at rest is kept short', () => {
+  const ROLES = ['main', 'advisor', 'helper', 'owner'] as const
+  const keepOf = (role: typeof ROLES[number]): string => compactKeep('Game - Chat', 'Game - Main', role)
+
+  test('the main chat, the Advisor, its helper and the Product owner get one limit: at most 2,500 words, and only what they can\'t look up', () => {
+    expect(COMPACT_WORDS).toBe('2,500')
+    for (const role of ROLES) {
+      const keep = keepOf(role)
+      expect([role, keep.includes(COMPACT_LIMIT)]).toEqual([role, true])
+      for (const part of ['at most 2,500 words', 'only what you can\'t look up', 'open decisions with their reason', 'what you still owe to whom', 'what waits for what']) expect([role, part, keep.includes(part)]).toEqual([role, part, true])
+    }
+  })
+
+  test('it names what stays out: closed steps, commit details and the contents of steps (the step\'s id is enough)', () => {
+    for (const role of ROLES) for (const part of ['Leave out closed steps, commit details and the contents of steps', 'name the step\'s id instead, since its file has them']) expect([role, part, keepOf(role).includes(part)]).toEqual([role, part, true])
+  })
+
+  test('the limit never cuts the person\'s words that are not built yet or the questions still open with them; everything else is shortened first', () => {
+    // A sentence of its own, in the limit and so in every role.
+    const sentence = COMPACT_LIMIT.split('. ').find(part => part.startsWith('The person\'s words'))
+    expect(sentence).toBe('The person\'s words that are not built yet, and the questions still open with them, stay word for word and are never cut by this limit: when the summary gets too long, shorten everything else first.')
+    for (const role of ROLES) expect([role, keepOf(role).includes(sentence ?? 'none')]).toEqual([role, true])
+  })
+
+  test('a rule or lesson that stands in a file is named by it, never written out; every point of the three texts stays', () => {
+    for (const role of ROLES) {
+      const keep = keepOf(role)
+      expect([role, keep.includes('is named by its file, never written out; write out only what stands nowhere')]).toEqual([role, true])
+      expect([role, keep.includes('write out only a rule that stands in none')]).toEqual([role, true])
+      expect([role, keep.includes('(a lesson that does is named by its file)')]).toEqual([role, true])
+      // The numbered points are all there, as before (seven), and none asks for what a step's file holds.
+      const points = keep.split('Keep, in this order:')[1] ?? ''
+      for (const n of [1, 2, 3, 4, 5, 6, 7]) expect([role, n, points.includes(`(${String(n)})`)]).toEqual([role, n, true])
+      expect([role, points.includes('(8)')]).toEqual([role, false])
+      for (const part of ['one line for each task it finished', 'every step the store holds']) expect(keep).not.toContain(part)
+    }
+  })
+
+  test('a worker gets no limit: its words stay exactly as they were', () => {
+    for (const role of ['worker', 'supervisor'] as const) {
+      const keep = compactKeep('Game - Units', 'Game - Main', role)
+      expect(keep).not.toContain('2,500')
+      expect(keep).not.toContain(COMPACT_LIMIT)
+      expect(keep).toContain('one line for each task it finished')
+      expect(keep).toContain('(8) what it learned the hard way')
+    }
   })
 })
 

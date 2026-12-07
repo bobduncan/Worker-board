@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { LOW_FACTOR_MAX } from '../src/landing.mjs'
 import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
@@ -35,7 +36,8 @@ function newLock() {
  */
 function envFor(lock, extra = {}) {
   // Hotfix (2026-11-27): no fence of the run around this test (a gate inside the live fence gives HEAVY_RUN_PRIORITY, _MASK, _CORES).
-  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, ...plain } = process.env
+  // B1791 (chat 1's review): nor a go-live's cap of a level run (125 minutes): a case about the hold cap goes by the queue's own.
+  const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_MAX_MS: _maxMs, ...plain } = process.env
   // One slot unless a test asks for more: the older cases are about one run at a time.
   return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
 }
@@ -185,7 +187,7 @@ test('a lock whose process is gone, that is too old or that cannot be read is ta
   const gone = spawnSync(process.execPath, ['-e', '0']).pid
   const cases = {
     'its process is gone': lockText({ pid: gone }),
-    'it is older than 75 minutes and does not beat': lockText({ startedAt: new Date(Date.now() - 76 * 60 * 1000).toISOString() }),
+    'it is older than 125 minutes and does not beat': lockText({ startedAt: new Date(Date.now() - 126 * 60 * 1000).toISOString() }),
     'its beat is older than 5 minutes': lockText({ startedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(), beat: new Date(Date.now() - 6 * 60 * 1000).toISOString() }),
     'an empty file': '',
     'a file of zeros': '\0'.repeat(120),
@@ -282,12 +284,12 @@ test('a signal while waiting ends the wait and leaves the other run its lock', a
   assert.equal(readFileSync(lock, 'utf8'), text)
 })
 
-test('whyStale: a lock is stale when it cannot be read, its process is gone, its beat is older than 5 minutes, or (no beat) older than 75 minutes', () => {
+test('whyStale: a lock is stale when it cannot be read, its process is gone, its beat is older than 5 minutes, or (no beat) older than 125 minutes', () => {
   const now = Date.parse('2026-10-25T12:00:00Z')
   const info = (minutesAgo, beatAgo = null) => ({ pid: 4242, label: 'x', cwd: 'y', startedAt: new Date(now - minutesAgo * 60000).toISOString(), ...(beatAgo === null ? {} : { beat: new Date(now - beatAgo * 60000).toISOString() }) })
   assert.equal(whyStale(info(10), now, () => true), null)
-  assert.equal(whyStale(info(74), now, () => true), null)
-  assert.match(whyStale(info(76), now, () => true), /older than 75 minutes and does not beat/)
+  assert.equal(whyStale(info(124), now, () => true), null)
+  assert.match(whyStale(info(126), now, () => true), /older than 125 minutes and does not beat/)
   assert.match(whyStale(info(1), now, () => false), /process is gone/)
   assert.match(whyStale(null, now, () => true), /cannot be read/)
   // F39, the real case (2026-11-21 12:05): a gate past 45 and past 60 minutes, alive and beating, keeps its slot.
@@ -299,9 +301,11 @@ test('whyStale: a lock is stale when it cannot be read, its process is gone, its
   assert.equal(BEAT_STALE_MS, 5 * 60 * 1000)
 })
 
-test('F39: the age rule for a lock without a beat is longer than land.ps1\'s gate clock', () => {
+// B1791: on Low the main run's clock is gateMinutes x LOW_FACTOR_MAX. Mutants: the rule back at 75, the factor raised past it.
+test('F39: the age rule for a lock without a beat is longer than land.ps1\'s longest gate clock, its main run on Low', () => {
   const land = readFileSync(new URL('../tools/land.ps1', import.meta.url), 'utf8')
-  const gate = Number(land.match(/\$gateMinutes = \[double\](\d+)/)[1])
+  const gate = Number(land.match(/\$gateMinutes = \[double\](\d+)/)[1]) * LOW_FACTOR_MAX
+  assert.equal(gate, 120)
   assert.ok(MAX_AGE_MS > gate * 60 * 1000, `${MAX_AGE_MS / 60000} min > ${gate} min`)
 })
 
@@ -961,6 +965,8 @@ test('S3 review: a live holder past the cap by the wall clock (the PC slept) get
   const result = await waiter.done
   assert.equal(result.code, 0)
   assert.ok(Date.now() - began >= 800, `freed only after two beats (${Date.now() - began} ms)`)
+  // B1791 (chat 1's review): and no later: with a go-live's 125-minute cap in its environment it waited minutes and passed all the same.
+  assert.ok(Date.now() - began < 10_000, `not held up by a longer cap (${Date.now() - began} ms)`)
 })
 
 test('S3 review: after a sleep a younger idle run waits for an older idle run whose beat is old, until it stayed the same for two beats', async () => {
@@ -1059,6 +1065,14 @@ test('P4 follow-up, the real case against a run that really waits since 45 min (
   } finally {
     rmSync(waiting, { force: true })
   }
+})
+
+// B1791 (chat 1's review): a go-live's level run gets HEAVY_RUN_MAX_MS (125 minutes); its tests' own runs of this helper must not
+// inherit it, or their hold cap is the gate's (a case of this file waited minutes for it). Mutant: the variable passed on.
+test('B1791: the command does not see HEAVY_RUN_MAX_MS: the runs it starts keep the queue\'s own cap, or the one they are given', async () => {
+  const result = await start(newLock(), 'gate', node('console.log(String(process.env.HEAVY_RUN_MAX_MS))'), { HEAVY_RUN_MAX_MS: String(125 * 60000) }).done
+  assert.equal(result.code, 0, result.err)
+  assert.equal(result.out.trim(), 'undefined')
 })
 
 test('P4 follow-up: the command does not see HEAVY_RUN_CAME_AT (a rerun\'s tests queue their own runs as they come)', async () => {
@@ -1287,4 +1301,49 @@ test('chat 1\'s review of the settle room: a room ticket whose process is gone (
   assert.equal(result.code, 0, result.err)
   assert.equal(result.out.trim(), 'ran', 'the dead ticket held nobody up')
   assert.equal(existsSync(left), false, 'and is gone')
+})
+
+test('B1772, the real case of 2026-12-05: an ordinary run that came after a yield run but before its give-way never takes the slot before it (S, G, S, X, not S, G, X, S)', async () => {
+  const w = settleWorld()
+  const run = start(w.lock, 'yield:p3b-replay', w.yieldRun, { HEAVY_RUN_SETTLE_MS: '1000' })
+  await until(() => startsOf(w.marks).length === 1, 'the yield run’s command running')
+  const check = start(w.lock, 'check', w.note('X'), {})
+  await until(() => /waiting for yield:p3b-replay/.test(check.err), 'the later run waiting, before any gate')
+  const gate = start(w.lock, 'test', w.gateRun, { HEAVY_RUN_FIRST: '1' })
+  await until(() => /test runs now/.test(gate.err) && /gives way to a gate/.test(run.err), 'the give-way, the gate holding the slot')
+  await until(() => existsSync(settleRoomOf(w.lock)) && readdirSync(settleRoomOf(w.lock)).some((name) => name.endsWith('.json')), 'S in the settle room')
+  writeFileSync(w.free, '')
+  const ends = await Promise.all([gate.done, run.done, check.done])
+  assert.deepEqual(ends.map((one) => one.code), [0, 0, 0], ends.map((one) => one.err).join('\n'))
+  assert.deepEqual(w.said(), ['S', 'G', 'S', 'X'], 'the run that gave way keeps its place before the later run')
+})
+
+/** B1772: the yield run's ticket at its first turn and after each of two give-ways, by name. */
+async function namesOverGiveWays(extra = {}) {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:twice', startsOver(marks, 2), { HEAVY_RUN_SETTLE_MS: '2000', ...extra })
+  const names = []
+  for (let turn = 1; turn <= 2; turn += 1) {
+    await until(() => startsOf(marks).length === turn && holding(lock, 'yield:twice'), `turn ${turn}`)
+    if (turn === 1) names.push(JSON.parse(readFileSync(lock, 'utf8')).ticket)
+    const gate = start(lock, 'gate', node('setTimeout(() => {}, 100)'), { HEAVY_RUN_FIRST: '1' })
+    const mine = () => (existsSync(settleRoomOf(lock)) ? readdirSync(settleRoomOf(lock)).find((name) => name.endsWith(`-${String(run.child.pid).padStart(8, '0')}.json`)) : undefined)
+    names.push(await until(mine, `the ticket after give-way ${turn}`))
+    assert.equal((await gate.done).code, 0)
+  }
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  return names
+}
+
+test('B1772: a run that gave way twice queues again with a ticket that names its first moment, not its give-way', async () => {
+  const [first, ...again] = await namesOverGiveWays()
+  assert.deepEqual(again, [first, first], 'the same name: the moment it first came')
+})
+
+test('B1772: HEAVY_RUN_CAME_AT still wins over the first moment, also after a give-way', async () => {
+  const kept = Date.now() - 10 * 60_000
+  const names = await namesOverGiveWays({ HEAVY_RUN_CAME_AT: String(kept) })
+  assert.deepEqual(names.map((name) => Number(name.slice(0, 15))), [kept, kept, kept], 'the ticket names the given moment at every turn')
 })

@@ -17,6 +17,9 @@
 
 import { UNMARKED } from '../rebuildMarks.mjs'
 import { BUSY } from '../write.mjs'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { heavyRoot } from '../heavyRoot.mjs'
 import { browserMemory, watchBrowsers } from './browsers.mjs'
 import { CHECKS, REPAIR_RULES } from './rules/repair.mjs'
 import { buildView } from './view.mjs'
@@ -66,7 +69,8 @@ export async function readLoopLock(read) {
  * The findings carried out, in their order. `ports`: `unblock(id, on, why)` and `unpin(id)` (the work API as
  * the board: `{ ok, why }`), `recheck(id, why)` (B598: the board's check run again: `{ ok, why }`), `apply(body)` (T9.1.1: the work API as the
  * board, for `qa-task` and the drop of a QA task whose step left review: `{ ok, result, why }`), `wake({ chat, id, text, key })` (the line sent once per key: the message, or null when it
- * went before), `person({ of, text })` (T9.4: a note to the person about `of`, a board note of the supervisor's: `{ ok, why }`), `clean(leftover)` (worktree clean-up: `{ ok, why }`). `noted` the keys the main chat was told of before.
+ * went before; it throws when the word could not be written, B1705), `person({ of, text })` (T9.4: a note to the person about `of`, a board note of the supervisor's: `{ ok, why }`), `clean(leftover)` (worktree clean-up: `{ ok, why }`). `noted` the keys the main chat was told of before (a failed wake's or hand's
+ * note has a key of its own, B1705).
  * Answers `{ rows, note, keys, fine }`: a row per finding (`{ check, status, text }`, status Fixed, Woke, Sent, For
  * Main, Cleaned or Left), the lines of the one note to the main chat (what it was not told before), their keys, and
  * how many checks found nothing (a check that only lists, Left, counts as one that found nothing).
@@ -83,7 +87,7 @@ export async function closeWordsIn(outbox, ids, why, now) {
   return true
 }
 
-/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw. */
+/** A wake through its port: `{ message, why }`, the message or null (sent before), and why it failed when it threw (B1705: also a word that could not be written). */
 const wakeBy =(ports, one) => Promise.resolve().then(() => ports.wake(one))
   .then(message => ({ message: message ?? null, why: null }), error => ({ message: null, why: error instanceof Error ? error.message : String(error) }))
 
@@ -101,9 +105,11 @@ async function carryOut(findings, ports, noted, own) {
   const rows = []
   const note = []
   const keys = []
-  const tell = (one, line) => {
-    if (noted.has(one.key) || keys.includes(one.key)) return
-    keys.push(one.key)
+  // B1705: a finding's key is used up only once its word or its note is on file. A note about a word that could not be sent goes under a
+  // key of its own (`<key> unsent`, `<key> hand unsent`), so the finding's later note still reaches the main chat, once.
+  const tell = (one, line, key = one.key) => {
+    if (noted.has(key) || keys.includes(key)) return
+    keys.push(key)
     note.push(line)
   }
   const row = (one, status, text) => rows.push({ check: one.check, status, text })
@@ -156,11 +162,11 @@ async function carryOut(findings, ports, noted, own) {
       const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: one.key })))
       if (sent.message !== null) row(one, 'Woke', one.text)
       else {
-        const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why})`}`
+        const text = `${one.text}: ${sent.why === null ? 'woken before, still stuck' : `not woken (${sent.why}); the board tries again at its next look`}`
         row(one, 'For Main', text)
-        // B1693 (chat 1's review): a `quiet` wake (old-hold's) is given only while no word with its key exists, so a null is a write that
-        // failed: no note of its own, the rule sends the word at the next look.
-        if (fix.quiet !== true) tell(one, text)
+        // B1693 (chat 1's review): a `quiet` wake (old-hold's) is given only while no word with its key exists, so one that did not go
+        // is a write that failed: no note of its own, the rule sends the word at the next look.
+        if (fix.quiet !== true) tell(one, text, sent.why === null ? one.key : `${one.key} unsent`)
       }
     } else if (fix.do === 'person') {
       // T9.4: what the board asked again in vain goes to the person as one note (the rule looks in the store for it, so it is not filed twice).
@@ -206,7 +212,9 @@ async function carryOut(findings, ports, noted, own) {
       const sent = own.on(await own.off(wakeBy(ports, { chat: fix.chat, id: fix.id, text: fix.text, key: `${one.key} hand` })))
       const text = `${one.text}: ${sent.why === null ? `its work went to ${fix.chat}` : `${fix.chat} could not be told (${sent.why})`}`
       row(one, 'For Main', text)
-      tell(one, `${text}; start it`)
+      // B1705: a hand goes again at each look after its word did: a later failure is no news once it was told as done (the finding's own key).
+      const isTold = noted.has(one.key) || keys.includes(one.key)
+      tell(one, `${text}; start it`, sent.why === null || isTold ? one.key : `${one.key} hand unsent`)
     } else {
       row(one, 'For Main', one.text)
       tell(one, fix.text ?? one.text)
@@ -325,7 +333,10 @@ export function withRun(spans, now, status) {
  * The board's runner of the list: one run at a time, in turn (a click while a run goes waits for it, then runs). `ports`:
  * `state()` the board's state (state.mjs), `items()` the store's items, `outbox()` the board's messages, `refused()` the
  * names a chat was refused under lately, `apply(body)` the work API as the board, `wake({ chat, id, text, key })` a
- * line sent once per key (the message, or null), `noted` `{ load(), save(keys) }` the keys the main chat was told of,
+ * line sent once per key (the message, or null; it throws when the word could not be written, B1705), `noted` `{ load(), save(keys) }` the keys the main chat was told of (B1708: `load` answers null for a file that is not there or can't be read;
+ * once this runner has run, null makes the file owed and memory counts; `saved(name, error or null)` is told how each save of `sync` or `supervisor`
+ * went, for the page's rows; the runner's own `lost()` is called when another board process holds the loop (never after a failed or busy
+ * check): it forgets what it owes, noted, seen and the memory, and the next run reads the files),
  * `now()`; B598: `bases()` (check.mjs `basesNow`) and `recheck(id, why)` (the board's check run again); worktree clean-up: `leftovers({ items, now })` what worktrees.mjs `findLeftovers` finds, and `clean(one)`
  * its `cleanLeftover` (both left out: no such check); leaked browsers: `processes()` the PC's processes with their threads (cpu.mjs) and `closeBrowser(one)` browsers.mjs `closeLeaked` (both left out: no such check). `run({ asked, subject })` answers `{ at, asked, subject, rows, fine,
  * newAt, findings }` (`subject` the chat "Check now" in its menu named, or null; `newAt` when a repair finding last came
@@ -352,6 +363,17 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
   // The review: since when each thing that counts only once it lasts has been seen (the rules' `ctx.seen`).
   let seen = new Map()
   let memory = memoryOf(null)
+  // The files whose last save failed (`sync`, `supervisor`): until one works, what is in memory counts, and each run saves again.
+  // The same for a file that can't be read (null) once this process has run (`hasRun`).
+  const owed = new Set()
+  let hasRun = false
+  /** A save of one of the two files: it never ends the run. `ports.saved(name, error or null)` shows how it went. */
+  const keep = async (name, save) => {
+    const error = await Promise.resolve().then(save).then(() => null, why => (why instanceof Error ? why : new Error(String(why))))
+    if (error === null) owed.delete(name)
+    else owed.add(name)
+    ports.saved?.(name, error)
+  }
   // The keys of the repair findings of the last run, and when one came that the run before did not have.
   let repairKeys = new Set()
   let newAt = null
@@ -366,16 +388,24 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     const state = await ports.state()
     // B482: what was noted and seen is kept with the project (sync.json) and read at every run, so a restart, or a
     // board that takes the loop over from another, neither tells the main chat again nor starts a wait anew
+    // (B1708: except while a save is owed or the read fails, then memory counts: DESIGN.md, "The main chat is told once")
     const kept = await ports.noted.load()
-    noted = new Set(Array.isArray(kept) ? kept : kept?.noted ?? [])
-    if (!Array.isArray(kept) && kept?.seen !== null && typeof kept?.seen === 'object') {
+    // B1708 (chat 1's review, 4): once this process has run, a file that answers null (set aside, deleted, busy) is owed: it is written
+    // again at this run, also with nothing new, so a restart soon after never starts from a missing file.
+    if (hasRun && kept === null) owed.add('sync')
+    const known = Array.isArray(kept) ? kept : kept?.noted ?? []
+    const isOwn = hasRun && (owed.has('sync') || kept === null)
+    noted = new Set(isOwn ? [...known, ...noted] : known)
+    if (!isOwn && !Array.isArray(kept) && kept?.seen !== null && typeof kept?.seen === 'object') {
       seen = new Map(Object.entries(kept.seen).filter(([, at]) => Number.isFinite(at)))
     }
     // The supervisor's own memory, read at every run as sync.json is.
     if (typeof ports.memory?.load === 'function') {
       const read = await ports.memory.load({ mark })
-      memory = mark.sync('memoryRead', () => memoryOf(read))
+      if (hasRun && read === null) owed.add('supervisor')
+      if (!hasRun || !(owed.has('supervisor') || read === null)) memory = mark.sync('memoryRead', () => memoryOf(read))
     }
+    hasRun = true
     // Chat 1's verifier of F8 (7): the closes tried before this process (the memory's) stand in the runner's map, so none is tried again.
     for (const [key, tried] of memory.browsers) if (!browsers.closed.has(key)) browsers.closed.set(key, tried)
     const memoryBefore = mark.sync('memoryBefore', () => memoryText(memory))
@@ -433,7 +463,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
         changed = true
       }
     }
-    if (changed) await ports.noted.save({ noted: [...noted], seen: Object.fromEntries(seen) })
+    if (changed || owed.has('sync')) await keep('sync', () => ports.noted.save({ noted: [...noted], seen: Object.fromEntries(seen) }))
     // The supervisor: what the repairs did (one row per finding, in their order), for the watch rule repair-repeats. A
     // note to the main chat ("Sent") counts only in the run it went: a finding that stands is told once (`noted`), and
     // its row says Sent at every run all the same. B546: a repair the app's restart caused carries `cause: 'restart'`.
@@ -474,9 +504,9 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     // Chat 1's verifier of F8 (7): the closes tried, as the look pruned them to the browsers still listed.
     memory.browsers = new Map(browsers.closed)
     const memoryNow = mark.sync('memory', () => memoryText(memory))
-    if (typeof ports.memory?.save === 'function' && memoryNow !== memoryBefore) {
+    if (typeof ports.memory?.save === 'function' && (memoryNow !== memoryBefore || owed.has('supervisor'))) {
       const copy = mark.sync('memoryCopy', () => JSON.parse(memoryNow))
-      await ports.memory.save(copy)
+      await keep('supervisor', () => ports.memory.save(copy))
     }
     // Signals change 6: the rules' runs and the board's off time go with the answer, for the incidents' gone clock (index.mjs).
     const answer = {
@@ -496,6 +526,10 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
       })
       turn = run.catch(error => ports.failed?.(error))
       return run
+    },
+    /** B1708 (chat 1's review, 5): this process lost the project's loop: what it owes and keeps is no longer its own, the next owned run reads the files. */
+    lost: () => {
+      turn = turn.then(() => { owed.clear(); hasRun = false; noted = null; seen = new Map(); memory = memoryOf(null) })
     },
     shown: now => (shownRun !== null && now - shownRun.at < SYNC_SHOWN_MS ? shownRun : null),
     status: () => status,
@@ -521,12 +555,16 @@ async function lookLeftovers(ports, items, now) {
  * samples and closes): `{ found }`, or `{ error }` when the
  * listing failed (one row, Left, not the end of the run); undefined without the port (not Windows: no such check).
  */
+// S12: the temp folders a leaked browser's profile may stand in (browsers.mjs watchBrowsers): read once, at the first look.
+let browserTemps = null
+const tempsOfBoard = () => (browserTemps ??= [...new Set([tmpdir(), heavyRoot(fileURLToPath(new URL('.', import.meta.url)))])])
+
 async function lookBrowsers(ports, memory, now) {
   if (typeof ports.processes !== 'function') return undefined
   try {
     const list = await ports.processes()
     // The samples are stamped with the listing's moment, not the run's start (chat 1's review, 13).
-    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now }) }
+    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now, temps: ports.temps ?? tempsOfBoard() }) }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
@@ -615,7 +653,10 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
       return true
     }
     const mine = await takeClaim()
-    if (mine === null) return false
+    // B1708 (chat 1's review, R1): true = this process may run, false = another process holds the loop (its live lock or claim), null =
+    // no answer (the claim was busy for the moment, or abandoned and taken away): no loss for anyone, the gate only skips this round.
+    if (mine === null) return null
+    if (mine === OTHERS) return false
     try {
       const again = seen(await readLoopLock(read))
       if (!mayRunLoop(again, pid, now())) return false
@@ -632,7 +673,7 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
       }
     }
   }
-  /** The text of the claim made, or null: another's live claim stands, or an abandoned one was taken away (this round is a no). */
+  /** The text of the claim made; OTHERS: another process's live claim stands; null: a claim busy for the moment, or an abandoned one (its own pid's too) taken away. */
   async function takeClaim() {
     const mine = stamp()
     try {
@@ -654,17 +695,22 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
     }
     const abandoned = other === null || !Number.isInteger(other.pid) || !Number.isFinite(other.at) || other.pid === pid
       || !alive(other.pid) || now() - other.at > CLAIM_STALE_MS
-    if (abandoned) await claim.remove()
-    return null
+    if (abandoned) {
+      await claim.remove()
+      return null
+    }
+    return OTHERS
   }
 }
+const OTHERS = Symbol('another process holds the claim')
 
 /**
  * B488: the lock for every loop of the board, not the list alone. `owner` is `loopOwner`'s check; the gate answers from
  * it at most once in `holdMs` (the loops ask at every run, the answer of a second ago stands), and a check that fails is
  * a no, told to `onFailed`. When this process gains the lock after it was refused it (another board process held it,
  * then ended), `onGained` runs first: its memory of the files the other board wrote is read again, and the chats are
- * told where it delivers. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
+ * told where it delivers; when `onGained` fails (B1717: a file that could not be read), the gate answers no and tries it again at the
+ * next check. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
  * again after a failure (2026-11-13: a rename that failed once at 20:59 showed as failing for over an hour, nothing cleared it).
  * Gives a function answering true while this process may run the loops.
  */
@@ -672,12 +718,17 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   let last = null
   let asking = null
   let was = null
-  return () => {
+  // B1708 (chat 1's review, R1): whether the last no was another process's (the check answered, and said no), not a failed or busy check.
+  let other = false
+  const gate = () => {
     if (last !== null && now() - last.at < holdMs) return Promise.resolve(last.owns)
     asking ??= (async () => {
       let owns = false
+      other = false
       try {
-        owns = await owner()
+        const answer = await owner()
+        owns = answer === true
+        other = answer === false
         onSucceeded?.()
       } catch (error) {
         onFailed?.(error)
@@ -687,6 +738,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
           await onGained?.()
         } catch (error) {
           onFailed?.(error)
+          // B1717: the gain's reload is owed: until it works this process runs no loop and takes nothing (it answers no, and `was`
+          // stays false), and each check tries it again. The lock's heartbeat (`owner`) goes on meanwhile, so the lock stays its.
+          owns = false
         }
       }
       was = owns
@@ -695,6 +749,9 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
     })().finally(() => { asking = null })
     return asking
   }
+  /** True while the last no was another board process's holding the loop; false after a failed or busy check, or a yes. */
+  gate.heldByOther = () => other
+  return gate
 }
 
 /**

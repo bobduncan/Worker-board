@@ -15,6 +15,7 @@
       { "from": "taken", "to": "refined", "by": "server", "when": "the board gives it back" },
       { "from": "in progress", "to": "refined", "by": "server", "when": "the board gives it back" },
       { "from": "waiting on you", "to": "refined", "by": "server", "when": "the board gives it back" },
+      { "from": "review", "to": "refined", "by": "server", "when": "the board gives it back" },
       { "from": "in progress", "to": "review", "by": ["worker", "advisor", "main"], "then": "check: base equals remote, branch gone, result named" },
       { "from": "review", "to": "review", "by": ["worker", "advisor", "main"], "then": "check: base equals remote, branch gone, result named" },
       { "from": "in progress", "to": "in line", "by": "worker" },

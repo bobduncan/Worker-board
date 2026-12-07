@@ -16,6 +16,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
+import { keeperFence } from '../src/keeperStart.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -59,6 +60,8 @@ const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name
  * within seconds, and an orphan of the old process would then count as the keeper's child; seen with a lingering probe, 2026-11-14).
  */
 const childOf = (keeper, script) => Number(ps(`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${keeper}" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | Select-Object -First 1).ProcessId`))
+/** The program name of `pid`'s parent (WmiPrvSE.exe for a process made through WMI), or '' when unknown. */
+const parentNameOf = pid => ps(`$up = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ParentProcessId; if ($up) { (Get-CimInstance Win32_Process -Filter "ProcessId=$up").Name }`)
 
 /** Until `pids` all read as `want` ("Normal <mask>"), at most 60 s; what was last seen. */
 async function untilState(pids, want) {
@@ -98,7 +101,11 @@ test('the probe, read while it runs: Idle, the two-core mask', windows, async t 
   assert.deepEqual(stateOf([pid]), [`${pid} Idle ${LAST_TWO.toString()}`], 'the start line applies Idle and the two-core mask')
 })
 
-test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inherits nothing from the chat at Idle on two cores: keeper and board at Normal on ALL cores', windows, async t => {
+// S6 (PC plan; chat 1, 2026-12-06): inside a heavy run (a gate) the WMI keeper is made on the run's fence (src/keeperStart.mjs keeperFence), so
+// a test board no longer runs on all cores beside it; its own raise to Normal stays (F24b). Outside one: all cores, as before.
+const WMI_CORES = (() => { const fence = keeperFence(process.env); return fence === null ? ALL : fence.mask & ALL })()
+
+test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inherits nothing from the chat at Idle on two cores: keeper and board at Normal on ALL cores (S6: on the fence inside a heavy run)', windows, async t => {
   const port = await freePort()
   t.after(async () => {
     // The keeper's line is "server.mjs" --log --demo --port N: the wildcard takes keeper and board; swept until none is left.
@@ -110,13 +117,17 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
     } while (Date.now() < until && stillRunning(script) !== '0')
     assert.equal(stillRunning(script), '0', 'keeper and board of the demo are gone')
   })
-  const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port)], { cwd: ROOT })
+  const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
+  // S6 (chat 1's review): in a Low fence the fence's cores are the two the chat's start had, so the cores alone cannot tell WMI's keeper
+  // from a child's: the route is read as well.
+  assert.doesNotMatch(started.stdout, /started as a child/, 'made through WMI')
+  assert.equal(parentNameOf(keeper).toLowerCase(), 'wmiprvse.exe', 'the keeper is a child of WMI\'s provider host, not of the chat\'s start')
   const board = childOf(keeper, `server.mjs --demo --port ${port}`)
   assert.ok(Number.isInteger(board) && board > 0, 'the keeper has its board')
-  const seen = await untilState([keeper, board], `Normal ${ALL.toString()}`)
-  assert.deepEqual([...seen], [`${keeper} Normal ${ALL.toString()}`, `${board} Normal ${ALL.toString()}`], `a WMI keeper: Normal on all cores, nothing inherited; saw over time: ${(seen.history ?? seen).join(' >> ')}`)
+  const seen = await untilState([keeper, board], `Normal ${WMI_CORES.toString()}`)
+  assert.deepEqual([...seen], [`${keeper} Normal ${WMI_CORES.toString()}`, `${board} Normal ${WMI_CORES.toString()}`], `a WMI keeper: Normal on all cores (the fence's inside a heavy run), nothing inherited; saw over time: ${(seen.history ?? seen).join(' >> ')}`)
 })
 
 test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW /AFFINITY (no start-board.mjs) and its board read Normal while their affinity is still the two cores (fails without the raise in server.mjs)', windows, async t => {
@@ -132,7 +143,7 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
     assert.equal(stillRunning(script), '0')
   })
   // The keeper itself at Idle on the two cores, as a chat under Low would spawn it; it runs on (no /WAIT), its board under it.
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '""', process.execPath, join(ROOT, 'server.mjs'), '--demo', '--port', String(port)], { cwd: ROOT, windowsHide: true, stdio: 'ignore' })
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '""', process.execPath, join(ROOT, 'server.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT, windowsHide: true, stdio: 'ignore' })
   t.after(() => shell.kill())
   // The keeper and its board at Idle on two crowded cores load server.mjs slowly (the whole 3.8 MB graph, twice): a loaded PC takes a
   // minute before both are there (seen 2026-11-14 under a gate), so the wait is generous.
@@ -148,6 +159,10 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 })
 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
+  // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
+  // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
+  const leftover = `${inLike(tmpdir())}\\board-idle-*\\kiwi-board\\server.mjs`
+  ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))
   const board = join(dir, 'kiwi-board')
   t.after(async () => {
@@ -178,7 +193,8 @@ test('F24b, the CPU job: a copy of the board at Full started at Idle on two core
   }))
   // Full, never Low: a Low CPU job of the copy would throttle every codex, vite and headless Edge on this PC.
   await writeFile(join(board, 'data', 'cpu.json'), JSON.stringify({ level: 'full', at: Date.now() }))
-  const started = startLow([join(board, 'start-board.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, WORKER_BOARD_HOME: join(dir, 'pc') } })
+  // S6: this case is the CPU job's own, so its board runs one (a test board runs none: src/testApps.mjs cpuOff).
+  const started = startLow([join(board, 'start-board.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CPU: 'on' } })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
   const child = childOf(keeper, join(board, 'server.mjs'))

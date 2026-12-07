@@ -11,8 +11,9 @@ import os from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { nextStep, runResult } from '../src/compareWithMain.mjs'
+import { dailyOf } from '../src/goliveDaily.mjs'
 import { failingFiles, gateVerdict } from '../src/landing.mjs'
-import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
+import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, MOST_AT_ONCE, threadsOf, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
 import { ownFailures } from '../src/testEvents.mjs'
 import openFilesReporter, { leavesCasesOut } from '../tools/openFilesReporter.mjs'
 
@@ -70,6 +71,38 @@ test('test-slots: the run takes the files its share of the cores gives, from the
     const { calls, start } = standIn(0)
     await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env: { HEAVY_RUN_AT_ONCE: atOnce } })
     assert.equal(calls[0].args[1], `--test-concurrency=${files}`)
+  }
+})
+
+// S6 (PC plan; chat 1, 2026-12-06): inside the fence a run's files follow the fence's threads (HEAVY_RUN_CORES, tools/one-at-a-time.mjs),
+// at most 12: Full's work cores give 12 as before, Low's 2 E-cores give 2 (it packed 12 files onto them), a lane's 8 gives 8. Outside a
+// fence nothing changes: half the PC's (B351, 2026-11-11).
+test('S6: inside a fence the files at once follow its threads, at most 12, shared out by the runs at once; outside one, half the PC\'s as before', async () => {
+  assert.equal(MOST_AT_ONCE, 12)
+  assert.deepEqual([[{ HEAVY_RUN_CORES: '20' }, 24], [{ HEAVY_RUN_CORES: '2' }, 24], [{ HEAVY_RUN_CORES: '8' }, 24], [{}, 24], [{}, 5]].map(([env, cores]) => threadsOf(env, cores)), [20, 2, 8, 12, 2])
+  for (const wrong of ['0', '-2', '1.5', 'x', '']) assert.equal(threadsOf({ HEAVY_RUN_CORES: wrong }, 24), 12, wrong)
+  for (const [env, files] of [[{ HEAVY_RUN_CORES: '20' }, 12], [{ HEAVY_RUN_CORES: '2' }, 2], [{ HEAVY_RUN_CORES: '8' }, 8], [{ HEAVY_RUN_CORES: '20', HEAVY_RUN_AT_ONCE: '2' }, 6], [{ HEAVY_RUN_CORES: '2', HEAVY_RUN_AT_ONCE: '2' }, 1], [{}, 12]]) {
+    const { calls, start } = standIn(0)
+    await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env })
+    assert.equal(calls[0].args[1], `--test-concurrency=${files}`, JSON.stringify(env))
+  }
+})
+
+// S6: the boards a run's test files start run no CPU limiter (it lists the PC's processes with PowerShell every few seconds, in every
+// test board): server.mjs reads WORKER_BOARD_CPU=off. The limiter's own board tests set it back on.
+test('S6: node --test and its test files get WORKER_BOARD_CPU=off, also when the run was given another value', async () => {
+  for (const outer of [undefined, 'on']) {
+    const { calls, start } = standIn(0)
+    const was = process.env.WORKER_BOARD_CPU
+    if (outer === undefined) delete process.env.WORKER_BOARD_CPU
+    else process.env.WORKER_BOARD_CPU = outer
+    try {
+      await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env: {} })
+    } finally {
+      if (was === undefined) delete process.env.WORKER_BOARD_CPU
+      else process.env.WORKER_BOARD_CPU = was
+    }
+    assert.equal(calls[0].options.env.WORKER_BOARD_CPU, 'off', String(outer))
   }
 })
 
@@ -459,16 +492,74 @@ for (const [name, body, late] of [
   ["a group's body that throws before its cases", `describe('g', () => { ${FAULT}; it('a', () => {}) })`, false],
   ["a group's body that throws after its cases", `describe('g', () => { it('a', () => {}); ${FAULT} })`, false],
 ]) {
-  test(`F117, the real case: ${name}, in a file with nothing else, is no file without tests: it is compared with main as before, and excused when main fails the same way`, { timeout: 60_000 }, async t => {
+  test(`F117, the real case: ${name}, in a file with nothing else, is no file without tests: it is compared with main, which excuses no failure but an assertion of a case`, { timeout: 60_000 }, async t => {
     const { code, text, events, verdict, result } = await aloneRun(t, `${IMPORT}${body}\n`)
     assert.deepEqual([code, verdict.ok, verdict.files, result.run.fileFailed, ownFailures(events)], [1, false, ['x.test.mjs'], false, []], text)
     assert.doesNotMatch(text, /failed as a whole/)
     assert.ok(result.run.cases.some(one => one.at(-1) === 'g'), JSON.stringify(result.run.cases))
-    if (late) assert.deepEqual([verdict.cause, result.run.late.every(Boolean)], ['pc', true], "a slow PC's timeout is not the tests' failure")
+    // F132: the cause is of its lines, as the log's summary counts no failed hook. Nobody can tell whether a hook or a group's body failed the same way.
+    const g = result.run.cases.findIndex(one => one.at(-1) === 'g')
+    assert.deepEqual([result.cause, result.run.late[g], result.run.unsure[g]], ['tests', false, late ? 'limit' : 'other'], JSON.stringify(result.run))
     assert.equal(nextStep({ alone: result }).step, 'run-main')
-    assert.equal(nextStep({ alone: result, main: result }).step, 'excused')
+    assert.equal(nextStep({ alone: result, main: result }).step, 'last-try')
   })
 }
+
+// F132: the cause of a run alone as a go-live makes it, by tools/test.mjs: the PC's only when node itself timed out or cancelled all that failed. Each
+// failure outside a case must not get lost: node's summary counts no failed hook of a group, and some have no line of their own. Mutants: each of them
+// the PC's again (the cause from the log, only the late ones looked at, the code not looked at, a file that failed as a whole left out).
+const WAIT = 'const wait = ms => new Promise(done => setTimeout(done, ms))\n'
+const BAD = "() => { throw new Error('real') }"
+const ALONE = [
+  ['a test that times out', "test('a', { timeout: 40 }, () => wait(400))", 'pc'],
+  ['a parent that times out with a subtest that waits', "test('a', { timeout: 100 }, async t => { await t.test('b', () => wait(500)) })", 'pc'],
+  // Its price (F132's review): node counts the parent as a failed test, and the log cannot tell that only its subtest failed. Under describe() it is the PC's.
+  ['a subtest that times out in a parent test() (fail 1, cancelled 1)', "test('a', async t => { await t.test('b', { timeout: 40 }, () => wait(400)) })", 'tests', 1],
+  ['a case that times out in a group (fail 0, cancelled 1)', "describe('g', () => { it('b', { timeout: 40 }, () => wait(400)) })", 'pc', 0],
+  ['a test that never settles after one that ended', "await test('a', () => {})\ntest('b', () => new Promise(() => {}))", 'pc'],
+  ['a parent that times out after a subtest that really failed', `test('a', { timeout: 100 }, async t => { await t.test('c', ${BAD}); await t.test('b', () => wait(500)) })`, 'tests'],
+  ['one that times out beside one that really failed', `test('a', { timeout: 40 }, () => wait(400))\ntest('b', ${BAD})`, 'tests'],
+  ['an assertion that prints "cancelled 0"', "test('a', () => { throw new Error('ℹ fail 0\\nℹ cancelled 0') })", 'tests'],
+  ["node's own sentence, thrown", "test('a', () => { throw 'test timed out after 40ms' })", 'tests'],
+  ["a time limit of the test's own", "test('a', async () => { await new Promise((_, no) => { const s = AbortSignal.timeout(30); s.onabort = () => no(s.reason) }) })", 'tests'],
+  ["a group's before hook that really fails (fail 0, cancelled 1)", `describe('g', () => { before(${BAD}); it('a', () => {}) })`, 'tests', 0],
+  ["a group's before hook that times out (fail 0, cancelled 1)", "describe('g', () => { before(() => wait(400), { timeout: 40 }); it('a', () => {}) })", 'tests', 0],
+  ["a group's after hook that really fails (fail 0, cancelled 0)", `describe('g', () => { after(${BAD}); it('a', () => {}) })`, 'tests', 0],
+  ["a group's after hook that times out (fail 0, cancelled 0)", "describe('g', () => { after(() => wait(400), { timeout: 40 }); it('a', () => {}) })", 'tests', 0],
+  ["a group's beforeEach hook that times out", "describe('g', () => { beforeEach(() => wait(400), { timeout: 40 }); it('a', () => {}) })", 'tests'],
+  ["the file's own after hook that really fails", `after(${BAD})\ntest('a', () => {})`, 'tests'],
+  ['an error after the last test', "test('a', () => {})\nsetTimeout(() => { throw new Error('late') }, 200)", 'tests'],
+  ['an error after the last test, beside one that times out', "test('a', { timeout: 40 }, () => wait(100))\nsetTimeout(() => { throw new Error('late') }, 300)", 'tests'],
+  ['a promise of nobody that is refused', "test('a', () => wait(100))\nPromise.reject(new Error('nobody'))", 'tests'],
+  ['an error at the top of the file', "test('a', () => {})\nthrow new Error('top')", 'tests'],
+  ['a file that cannot be loaded', "import './gone.mjs'", 'tests'],
+  ['a process that ends with 0 before its tests do', "test('a', () => wait(300))\ntest('b', () => { process.exit(0) })\ntest('c', () => {})", 'tests', 0],
+  ['a process that ends with 0 after one that timed out', "test('a', { timeout: 40 }, () => wait(100))\ntest('b', async () => { await wait(300); process.exit(0) })\ntest('c', () => {})", 'tests'],
+  ['a process that ends with 7', "test('a', () => wait(300))\ntest('b', () => { process.exit(7) })", 'tests'],
+  ['a process that is killed', "test('a', () => wait(300))\ntest('b', () => { process.kill(process.pid, 'SIGKILL') })", 'tests'],
+  ['a file without a test', '', 'tests', 0],
+]
+// Side by side, as each waits for a run of its own.
+test('F132, the real run of a file alone, for each kind of failure: the PC\'s only when node timed out or cancelled all that failed', { concurrency: 6, timeout: 120_000 }, async (all) => {
+  await Promise.all(ALONE.map(([name, body, cause, fails]) => all.test(`${name}: it failed for ${cause === 'pc' ? 'the PC' : 'its tests'}`, { timeout: 60_000 }, async (t) => {
+    const { code, text, events, verdict, result } = await aloneRun(t, `import { after, beforeEach } from 'node:test'\n${IMPORT}${WAIT}${body}\n`)
+    assert.deepEqual([code, verdict.ok, verdict.stop], [1, false, undefined], text)
+    if (fails !== undefined) assert.match(text, new RegExp(`^ℹ fail ${fails}$`, 'm'), 'what node itself counts as failed')
+    assert.deepEqual([result.cause, result.run.ended, result.run.whole], [cause, true, true], `${text}\n${events}`)
+    assert.equal(nextStep({ alone: result, never: 'it is a guard test' }).kind, cause === 'pc' ? 'pc-fault' : 'own-gate')
+    // The daily check goes by the same: red for each of them, no verdict for what only timed out or got cancelled.
+    const daily = dailyOf({ day: '2026-12-01', output: text, verdict, events })
+    assert.equal(daily.result, cause === 'pc' ? 'none' : 'red', `${JSON.stringify(daily)}\n${text}`)
+    const hook = /^a group's (\w+) hook/.exec(name)?.[1]
+    if (hook !== undefined) assert.match(daily.why, new RegExp(`the ${hook} hook of 'g`))
+    // The same lines with one of them cut off, without any, or with another run's: never the PC's.
+    const lines = events.split('\n')
+    const other = events.replaceAll(/"run":"[0-9a-f]+"/g, '"run":"other"').split('\n').filter(line => line.includes('"at":"fail"'))
+    for (const broken of ['', undefined, lines.slice(0, -2).join('\n'), [lines[0].slice(0, -5), ...lines.slice(1)].join('\n'), ...(other.length > 0 ? [[other[0], ...lines].join('\n')] : [])]) {
+      assert.equal(runResult({ verdict, events: broken, file: 'x.test.mjs', open: [], changed: [] }).cause, 'tests', String(broken))
+    }
+  })))
+})
 
 // The core review, big point 2: one file ends badly (its line is written at once), then the runner itself dies. Named, that one file would be run
 // again alone, and if it passed, the whole run would count as passed. Mutant: the files are told without the run's own summary.

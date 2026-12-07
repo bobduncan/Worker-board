@@ -8,6 +8,7 @@ import { open, readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
 import { writeUnflushed } from '../write.mjs'
+import { outsideCall } from '../callTrace.mjs'
 
 /** How many answers are kept, and for how long: long enough for a repeat after a restart. */
 export const MOST_KEPT = 300
@@ -90,7 +91,8 @@ export function requestKeeper({ file = null, clock = Date.now, fs = FILES, most 
         prune(clock())
         // B934 (X93): the answer goes out at once: it is kept in memory, and the file follows (a repeat meanwhile gets it
         // from memory; only a restart in that moment forgets it).
-        void save()
+        // B1718 (chat 1's short check, R5): its file calls are no work call's own.
+        outsideCall(() => void save())
       }
       return done
     })()

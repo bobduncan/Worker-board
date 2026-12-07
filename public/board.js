@@ -55,6 +55,8 @@ const STATUS_VIEW = {
   'Did not answer': { key: 'noanswer', tone: 'attention' },
   'Paused': { key: 'paused', tone: 'quiet' },
   'Restarting': { key: 'restarting', tone: 'quiet' },
+  // B1653: the chat compacts its conversation between turns (quiet, like Restarting).
+  'Compacting': { key: 'compacting', tone: 'quiet' },
   'Stopped': { key: 'stopped', tone: 'quiet' },
   'Free': { key: 'free', tone: 'quiet' },
   'Asleep': { key: 'asleep', tone: 'quiet' },
@@ -101,6 +103,8 @@ function statusLabel(found, now = Date.now()) {
   if (found === null) return ''
   if (found.status === 'Unknown') return found.age !== null ? `Unknown · no report for ${ageSpan(found.age)}` : found.isReported ? 'Unknown · no report yet' : 'Unknown'
   if (found.status === 'Asleep' && found.since !== null) return `Asleep · since ${sinceClock(found.since, now)}`
+  // B1653: a compaction says when it began, as Asleep does.
+  if (found.status === 'Compacting' && found.since !== null) return `Compacting · since ${sinceClock(found.since, now)}`
   if (found.age !== null && found.age > AGE_SHOWN_MS) return `${found.status} · ${ageSpan(found.age)} ago`
   return found.status
 }
@@ -121,6 +125,16 @@ function stepStatusFor(state, id) {
 function isHeldRow(lane) {
   return lane !== null && typeof lane === 'object' && Object.hasOwn(lane, 'held') && lane.isMain !== true && lane.isLeftover !== true
 }
+/**
+ * B1653 (chat 1's review, 4 and c): the status beneath a compacting lane, as the server worked it out (`lane.statusBeneath`: the same
+ * rules without the Compacting one, src/state.mjs), else Compacting. The pill says Compacting; the remove warning, the lane window and
+ * the "Goes on" time go by this, so a compaction never hides them.
+ */
+function statusBeneath(lane, status) {
+  if (status !== 'Compacting') return status
+  return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
+}
+
 // chatstatus:end
 
 // waitline:start
@@ -2201,6 +2215,215 @@ $('update-note').addEventListener('click', async () => {
   }
 })
 
+// awayback:start
+/**
+ * Away part 6 ("I'm back", the person's choice A): the card "While you were away" in the Overview's head, under the simple bar (Simple and
+ * Details), from GET /api/away-back (src/awayBack.mjs); it stays until the person clicks Seen (POST /api/away-back/seen, `{ to }`). Drawn
+ * with textContent only. Plain information in the board's neutral look: never amber (amber is attention on this board). A line whose
+ * record could not be read says "Not known" with its reason, never a zero.
+ */
+const AWAY_BACK_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
+/** The steps done that the card names by title; the rest are counted. */
+const AWAY_BACK_STEPS = 4
+
+/** A time as the card says it: "16:58" today, "5 Dec 22:10" another day. */
+function awayBackTime(ms, now) {
+  if (!Number.isFinite(ms)) return 'a time not known'
+  const at = new Date(ms)
+  const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+  return at.toDateString() === new Date(now).toDateString() ? clock : `${at.getDate()} ${AWAY_BACK_MONTHS[at.getMonth()]} ${clock}`
+}
+
+/** Minutes as words: "8 min", "6 h 26 min", "2 h" (no break inside: non-breaking spaces). */
+function awayBackMinutes(minutes) {
+  const whole = Math.max(0, Math.round(Number(minutes) || 0))
+  const hours = Math.floor(whole / 60)
+  const rest = whole % 60
+  const words = hours === 0 ? `${rest} min` : rest === 0 ? `${hours} h` : `${hours} h ${rest} min`
+  return words.replaceAll(' ', ' ')
+}
+
+/** How the Away ended, in a line. */
+function awayBackEnded(summary, now) {
+  const by = typeof summary.by === 'string' && summary.by !== '' ? summary.by : null
+  if (summary.how === 'until') return `Away ended by itself at its end time${Number.isFinite(summary.until) ? ` (${awayBackTime(summary.until, now)})` : ''}.`
+  if (summary.how === 'low') return `Away ended with a switch to Low${by === null ? '' : ` by ${by}`}.`
+  if (summary.how === 'dropped') return 'Away was dropped when the board started: it could not stand.'
+  if (by === 'Shut down') return 'Away ended with Shut down.'
+  return `Away was switched off${by === null ? '' : ` by ${by}`}.`
+}
+
+const awayBackNotKnown = part => ({ text: `Not known: ${part?.why ?? 'no reason given'}.`, muted: true })
+
+/** C8: the reason of a kept part marked known whose numbers are missing or not numbers (a damaged file): never "undefined" or a made-up 0. */
+const AWAY_BACK_DAMAGED = 'the saved summary has no numbers for this'
+/** C8: whether every named count of a part is a number (a damaged kept summary may lack them). */
+const awayBackNumbers = (part, names) => names.every(name => Number.isFinite(part?.[name]))
+/** C8: the entries of a kept list that are objects (a damaged file may hold null or text there), so none stops the card. */
+const awayBackObjects = list => (Array.isArray(list) ? list.filter(one => one !== null && typeof one === 'object') : [])
+
+/** The PC's lines: slept from-to, a restart, "no sleep seen", or not known (with its reason); null while the log is still read. */
+function awayBackPc(pc, now) {
+  if (pc === null || pc === undefined) return [{ text: 'Not known yet: Windows\' log is still being read.', muted: true }]
+  const lines = awayBackObjects(pc.lines).map(line => (line.kind === 'sleep'
+    ? { text: `Slept from ${awayBackTime(line.from, now)} to ${awayBackTime(line.to, now)}.` }
+    : { text: `The PC restarted at ${awayBackTime(line.at, now)}${line.unexpected ? ', after it stopped unexpectedly' : ''}${line.afterEnd ? ' (after Away ended)' : ''}.` }))
+  if (pc.noSleepSeen === true && lines.length === 0) lines.push({ text: 'No sleep seen.' })
+  if (typeof pc.notKnown === 'string' && pc.notKnown !== '') lines.push({ text: `${lines.length === 0 ? 'Not known' : 'The rest is not known'}: ${pc.notKnown}.`, muted: true })
+  if (lines.length === 0) lines.push({ text: 'Not known: Windows\' log gave no clear answer.', muted: true })
+  return lines
+}
+
+/**
+ * The card's content from a kept summary, or null for none to show (null, or Seen already): `{ to, title, range, ended, sections:
+ * [{ key, head, lines: [{ text, href?, muted? }] }] }`. "Needs you" comes first.
+ */
+function awayBackView(summary, now = Date.now()) {
+  if (summary === null || typeof summary !== 'object' || !Number.isFinite(summary.to)) return null
+  if (summary.seen !== null && summary.seen !== undefined) return null
+  const range = `${Number.isFinite(summary.from) ? awayBackTime(summary.from, now) : 'a start not known'} to ${awayBackTime(summary.to, now)}`
+  const sections = []
+  const needs = summary.needsYou
+  if (needs?.known === true) {
+    const asks = awayBackObjects(needs.asks).filter(ask => typeof ask.id === 'string')
+    sections.push({
+      key: 'needs', head: asks.length === 0 ? 'Needs you: nothing' : `Needs you: ${asks.length}`,
+      lines: asks.map(ask => ({ text: `${ask.id} ${ask.title ?? ''}`.trim(), href: `#details=${ask.id}`, of: /^B\d+$/.test(ask.of ?? '') ? { text: `for ${ask.of}`, href: `#details=${ask.of}` } : null })),
+    })
+  } else sections.push({ key: 'needs', head: 'Needs you', lines: [awayBackNotKnown(needs)] })
+  const done = summary.done
+  if (done?.known === true && awayBackNumbers(done, ['tasks'])) {
+    const steps = awayBackObjects(done.steps)
+    const lines = steps.slice(0, AWAY_BACK_STEPS).map(step => ({ text: `${step.id} ${step.title ?? ''}`.trim(), href: /^B\d+$/.test(step.id ?? '') ? `#details=${step.id}` : null }))
+    if (steps.length > AWAY_BACK_STEPS) lines.push({ text: `and ${steps.length - AWAY_BACK_STEPS} more`, muted: true })
+    if (done.checks > 0) lines.push({ text: `${done.checks} result check${done.checks === 1 ? '' : 's'} done as well`, muted: true })
+    sections.push({ key: 'done', head: `Tasks done: ${done.tasks}`, lines })
+  } else sections.push({ key: 'done', head: 'Tasks done', lines: [awayBackNotKnown(done?.known === true ? { why: AWAY_BACK_DAMAGED } : done)] })
+  const live = summary.goLives
+  if (live?.known === true && awayBackNumbers(live, ['landed', 'refused'])) {
+    const lines = [{ text: `${live.landed} landed, ${live.refused} refused${live.other > 0 ? `, ${live.other} other` : ''}.` }]
+    if (Array.isArray(live.refusedBranches) && live.refusedBranches.length > 0) lines.push({ text: `Refused: ${live.refusedBranches.join(', ')}`, muted: true })
+    sections.push({ key: 'golives', head: 'Go-lives', lines })
+  } else sections.push({ key: 'golives', head: 'Go-lives', lines: [awayBackNotKnown(live?.known === true ? { why: AWAY_BACK_DAMAGED } : live)] })
+  const workers = summary.workers
+  if (workers?.known === true && awayBackNumbers(workers, ['freeMinutes', 'waitingMinutes', 'recordedMinutes', 'windowMinutes'])) {
+    sections.push({ key: 'workers', head: 'Workers', lines: [
+      { text: `Free for ${awayBackMinutes(workers.freeMinutes)} together; waiting for you ${awayBackMinutes(workers.waitingMinutes)}.` },
+      { text: `Only the minutes the board recorded count: ${awayBackMinutes(workers.recordedMinutes)} of ${awayBackMinutes(workers.windowMinutes)}.`, muted: true },
+    ] })
+  } else sections.push({ key: 'workers', head: 'Workers', lines: [awayBackNotKnown(workers?.known === true ? { why: AWAY_BACK_DAMAGED } : workers)] })
+  sections.push({ key: 'pc', head: 'The PC', lines: awayBackPc(summary.pc, now) })
+  return { to: summary.to, title: 'While you were away', range, ended: awayBackEnded(summary, now), sections }
+}
+
+/** The Seen button as it stands: "Saving…" and disabled while the click is out; the board's words when it refused. */
+function awayBackButton({ busy = false, problem = null } = {}) {
+  return { label: busy ? 'Saving…' : 'Seen', disabled: busy, note: busy ? null : problem }
+}
+
+/** What the card shows now: the kept summary (null: none), the Seen click out, and the board's words of a refused one. */
+const awayBackShown = { summary: null, busy: false, problem: null }
+
+/** The Seen click: POST `{ to }`; on 200 the card hides, else the board's words show in it and the button is usable again. */
+async function sendAwayBackSeen(to) {
+  if (awayBackShown.busy) return
+  awayBackShown.busy = true
+  awayBackShown.problem = null
+  drawAwayBack()
+  let isRefused = false
+  try {
+    const answer = await fetch('/api/away-back/seen', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': TOKEN }, body: JSON.stringify({ to }) })
+    if (answer.ok) awayBackShown.summary = null
+    else {
+      isRefused = true
+      awayBackShown.problem = (await answer.text()).trim() || `Not saved (${answer.status}).`
+    }
+  } catch {
+    awayBackShown.problem = 'The board\'s server does not answer; try again.'
+  } finally {
+    awayBackShown.busy = false
+  }
+  drawAwayBack()
+  // C5: a refusal may mean a newer summary came, or is being made: read it again now, and once more a moment later for "being made".
+  if (!isRefused) return
+  if (/being made/.test(awayBackShown.problem)) setTimeout(() => { readAwayBack({ isLate: true }) }, AWAY_BACK_AGAIN_MS)
+  await readAwayBack()
+}
+
+/** C5: how long after a "being made" refusal the card reads the summary once more (ms). */
+const AWAY_BACK_AGAIN_MS = 4000
+
+/**
+ * Reads the kept summary (at the start and at each refresh); a newer one clears the words of a refused click. D3: the read a moment after
+ * a "being made" refusal (`isLate`) clears those words also when the summary is the same, but only when the board says no newer build
+ * runs (`building`, the clean-up's review 3): that build failed, and no newer one is coming. A build still running keeps them.
+ */
+async function readAwayBack({ isLate = false } = {}) {
+  try {
+    const answer = await fetch('/api/away-back', { headers: { 'X-Board-Token': TOKEN }, cache: 'no-store' })
+    if (!answer.ok) return
+    const summary = await answer.json()
+    if (awayBackShown.busy) return
+    if (summary?.to !== awayBackShown.summary?.to || (isLate && summary?.building !== true && /being made/.test(awayBackShown.problem))) awayBackShown.problem = null
+    awayBackShown.summary = summary
+    // C8: drawn inside the try, so a card that cannot be drawn never ends a refresh in an unhandled error.
+    drawAwayBack()
+  } catch {
+    // The board is away (or the card could not be drawn): it stays as it was, and the next refresh reads again.
+  }
+}
+
+/**
+ * Draws the card in #away-back, or hides it. C6: through once(), so an unchanged card is left alone at a refresh (its Seen button keeps
+ * its focus and a press in progress).
+ */
+function drawAwayBack(now = Date.now()) {
+  const card = document.getElementById('away-back')
+  if (!card) return
+  const view = awayBackView(awayBackShown.summary, now)
+  const look = awayBackButton(awayBackShown)
+  once('away-back', { view, look }, () => drawAwayBackNow(card, view, look))
+}
+
+/** The card's nodes, built anew (only from drawAwayBack, when what it shows changed). */
+function drawAwayBackNow(card, view, look) {
+  card.hidden = view === null
+  if (view === null) { card.replaceChildren(); return }
+  const head = el('header', 'away-back-head')
+  head.append(el('h2', 'away-back-title', view.title), el('span', 'away-back-range', view.range))
+  const parts = [head, el('p', 'away-back-ended', view.ended)]
+  for (const section of view.sections) {
+    const part = el('section', `away-back-part is-${section.key}`)
+    part.append(el('h3', '', section.head))
+    for (const line of section.lines) {
+      const row = el('p', `away-back-line${line.muted ? ' is-muted' : ''}`)
+      if (typeof line.href === 'string') {
+        const link = el('a', 'away-back-link', line.text)
+        link.href = line.href
+        row.append(link)
+      } else row.append(line.text)
+      if (line.of) {
+        const of = el('a', 'away-back-of', line.of.text)
+        of.href = line.of.href
+        row.append(' · ', of)
+      }
+      part.append(row)
+    }
+    parts.push(part)
+  }
+  const foot = el('footer', 'away-back-foot')
+  const button = el('button', 'button is-seen', look.label)
+  button.type = 'button'
+  button.disabled = look.disabled
+  button.title = 'Marks this summary seen: the card goes away until the next Away'
+  button.addEventListener('click', () => sendAwayBackSeen(view.to))
+  foot.append(button)
+  if (look.note !== null) foot.append(el('p', 'away-back-problem', look.note))
+  parts.push(foot)
+  fill(card, parts)
+}
+// awayback:end
+
 // The top bar
 
 /** B327: the Overview's simple view: the bar and its chips, and which view is up (Simple or Details). */
@@ -2410,33 +2633,38 @@ function dayClock(at, now) {
   return isToday ? clock(at) : `${WEEKDAYS[then.getDay()]} ${clock(at)}`
 }
 
+/** B1725: whether the board has a figure of a limit whose window still runs (else the page says "no reading": no percent, no time). */
+const isLimitRead = limit => limit !== null && limit !== undefined && (limit.level === 'full' || Number.isFinite(limit.used))
+
 /**
  * What the head shows of the limits: `five` and `week` as `{ name, value, width, tone, under }` (null for a limit
  * nothing is known of) and `age`, how old the figure is. Null when neither is known. `tone` is the limit's level:
- * `ok`, `warn` from about 80%, `full` when it is reached.
+ * `ok`, `warn` from about 80%, `full` when it is reached. B1725 point 11: a limit without a reading (its window is over, or the
+ * account in use names no such limit) says "no reading", with no percent and no time; so does the 5-hour limit when only the week was
+ * ever read.
  */
 function limitsView(limits, now) {
   const [five, week] = [limits?.fiveHour ?? null, limits?.week ?? null]
   if (five === null && week === null) return null
-  const width = limit => (limit.level === 'full' ? 100 : Math.max(0, Math.min(100, Math.round(limit.used))))
+  const width = limit => (limit.level === 'full' ? 100 : isLimitRead(limit) ? Math.max(0, Math.min(100, Math.round(limit.used))) : 0)
   const fiveUnder = () => {
-    if (five.resetAt !== null) return `reset at ${clock(five.resetAt)}`
     if (five.resetsAt === null) return 'reset time not known yet'
     return `${five.level === 'full' ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)} · in ${span(five.resetsAt - now)}`
   }
-  // The age is that of a figure something gave: an empty bar after a reset is the board's own conclusion.
-  const read = [five, week].filter(limit => limit !== null && limit.resetAt === null).map(limit => limit.at)
+  const noReading = name => ({ name, value: 'no reading', width: 0, tone: 'ok', under: '' })
+  // The age is that of a figure something gave: a limit without a reading has none.
+  const read = [five, week].filter(isLimitRead).map(limit => limit.at)
   const newest = read.length === 0 ? null : Math.max(...read)
   return {
-    five: five === null ? null : { name: '5-hour limit', value: five.level === 'full' ? 'Limit reached' : `${Math.round(five.used)}% used`, width: width(five), tone: five.level, under: fiveUnder() },
-    week: week === null ? null : {
+    five: five === null ? noReading('5-hour limit') : !isLimitRead(five) ? noReading('5-hour limit') : { name: '5-hour limit', value: five.level === 'full' ? 'Limit reached' : `${Math.round(five.used)}% used`, width: width(five), tone: five.level, under: fiveUnder() },
+    week: week === null ? null : !isLimitRead(week) ? noReading('Week') : {
       name: 'Week',
       value: week.level === 'full' ? 'Reached' : `${Math.round(week.used)}%`,
       width: width(week),
       tone: week.level,
       under: week.resetsAt === null ? 'reset not known' : `${week.level === 'full' ? 'until' : 'resets'} ${dayClock(week.resetsAt, now)}`,
     },
-    age: newest === null ? { text: 'no figure since the reset', isOld: false } : { text: `read ${ago(newest, now)}`, isOld: now - newest > LIMIT_OLD_MS },
+    age: newest === null ? { text: 'no reading', isOld: false } : { text: `read ${ago(newest, now)}`, isOld: now - newest > LIMIT_OLD_MS },
   }
 }
 
@@ -2706,6 +2934,8 @@ function drawStability(state) {
 const PAUSE_STATES = [
   ['working', null, ''], ['asking', null, ' (waiting for you)'], ['typing', null, ''],
   ['background', 'agent', ' (background helper runs)', ' (background helpers run)'], ['background', 'unknown', ' (background work)'],
+  // B1653: a chat that compacts holds Safe until its compaction ends (work/pause.mjs).
+  ['background', 'compacting', ' (compacting)'],
   ['still', null, ''], ['still', 'command', ' (background command runs)', ' (background commands run)'], ['off', null, ' (not running)'],
 ]
 
@@ -3005,7 +3235,8 @@ function timeOf(lane, now) {
   // T13 part 3: a chat whose process ended while its turn ran (or it held a task) resumes by itself: the board sends it
   // its resume word. No alarm: nothing is wrong yet. Idle with its task open, or cut off: Stopped, quiet.
   if (found.status === 'Stopped') return { ...plain(found.why ?? 'Stopped', 'muted', 'Stopped'), small: lane.asleep === true ? [asleepWords(lane, now)] : [] }
-  if (found.status === 'Paused') {
+  // B1653: a compacting lane suspended for the limit keeps its "Goes on" time (`statusBeneath`).
+  if (found.status === 'Paused' || (statusBeneath(lane, found.status) === 'Paused' && Number.isFinite(lane.suspended?.until))) {
     // B113: held by the limit. The figure is when it goes on; once that has passed it needs a hand.
     const held = lane.suspended ?? null
     if (held === null) return { ...plain('Paused'), small: found.why === null ? [] : [found.why] }
@@ -3267,12 +3498,12 @@ function simpleView({ focus = null, counts = {}, limits = null, milestone = null
   const busy = counts?.working ?? 0
   const five = limits?.fiveHour ?? null
   let limit = null
-  if (five !== null) {
+  // B1725 point 11: without a reading (also when only the week was ever read) "no reading", with no percent and no time.
+  if (five !== null && (five.level === 'full' || Number.isFinite(five.used))) {
     const full = five.level === 'full'
-    const reset = five.resetAt !== null && five.resetAt !== undefined ? ` · reset at ${clock(five.resetAt)}`
-      : five.resetsAt === null || five.resetsAt === undefined ? '' : ` · ${full ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)}`
+    const reset = five.resetsAt === null || five.resetsAt === undefined ? '' : ` · ${full ? 'work goes on at' : 'resets'} ${clock(five.resetsAt)}`
     limit = { text: `5-hour ${full ? 'limit reached' : `${Math.round(five.used)}%`}${reset}`, tone: five.level }
-  }
+  } else if (five !== null || (limits?.week ?? null) !== null) limit = { text: '5-hour no reading', tone: 'ok' }
   void now
   return { bar, busy: { text: `${busy} of ${all} workers busy`, isBusy: busy > 0 }, limit }
 }
@@ -4712,7 +4943,7 @@ function removalView(lane, main, now) {
   const what = task === null ? null
     : `"${task.text}"${Number.isInteger(task.step) && Number.isInteger(task.steps) ? `, step ${task.step} of ${task.steps}` : ''}`
   const reasons = []
-  const status = laneStatus(lane)?.status ?? null
+  const status = statusBeneath(lane, laneStatus(lane)?.status ?? null)
   if (status === 'Working') {
     reasons.push(what === null
       ? 'It is working. What it does stops at a safe point.'
@@ -4970,7 +5201,10 @@ $('workers-panel').addEventListener('click', event => {
 // B151: a click on a working worker's lane (also paused, stopped, or between two turns) opens its task as it was
 // given. The queue, the unfolded details, its step line and its remove control keep their own clicks.
 $('lanes').addEventListener('click', event => {
-  const card = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped')
+  const found = event.target.closest('.lane.is-working, .lane.is-paused, .lane.is-stopped, .lane.is-compacting')
+  // B1653: a compacting lane opens its window only where the status beneath it has one (laneWindowChip).
+  const compacting = found !== null && found.classList.contains('is-compacting') ? (board?.chats ?? []).find(one => one.name === found.dataset.lane) : null
+  const card = compacting === undefined || (compacting !== null && laneWindowChip(compacting) === undefined) ? null : found
   if (card === null || board === null || event.target.closest('.queue, .more, .step-line, .remove-button, .remove-warning, .lane-menu, .lane-flag') !== null) return
   openDetails({ lane: card.dataset.lane, task: true })
 })
@@ -8939,8 +9173,10 @@ function clearedNote(line) {
  * limit or a note holds (or one that keeps a task); Not running for a lane whose card was left working. Any other status has none.
  */
 function laneWindowChip(lane) {
-  const found = laneStatus(lane)
-  if (found === null) return undefined
+  const shown = laneStatus(lane)
+  if (shown === null) return undefined
+  // B1653: a compacting lane by the status beneath it (`statusBeneath`).
+  const found = { ...shown, status: statusBeneath(lane, shown.status) }
   if (found.status === 'Working' || found.status === 'Stopped') return found.status
   if (found.status === 'Paused' && (lane.state === 'suspended' || (isHeldRow(lane) ? (lane.held ?? null) !== null : (lane.task ?? null) !== null))) return found.status
   if (found.status === 'Not running' && lane.state === 'off') return found.status
@@ -24284,6 +24520,8 @@ async function read() {
     withFullSteps(state)
     whileChecking(state)
     draw(state)
+    // Away part 6: the card "While you were away", read beside each refresh (never awaited: it holds nothing up).
+    readAwayBack()
     awaySince = null
     helpAtStart(state)
   } catch (error) {

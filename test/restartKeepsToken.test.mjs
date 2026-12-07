@@ -26,10 +26,14 @@ const freePort = () => new Promise(done => {
   })
 })
 
-/** The env of a cold start: nothing kept from a board before (a test run by a board's own chat must not look like a child). */
+/**
+ * The env of a cold start: nothing kept from a board before (a test run by a board's own chat must not look like a child).
+ * B1786: and no Claude app of the PC's: the app's folders point into the test's own folder, so the board never follows the app
+ * (config.mjs `followApp`) to the person's real app folder and reads its chat files (1,241 on 2026-12-05: a cold first state of
+ * 5-7 s under load, which the first ask's 5 s did not wait for; 0.1-0.7 s on the test's own).
+ */
 function coldEnv(board) {
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc') }
-  for (const name of ['WORKER_BOARD_CHILD', 'WORKER_BOARD_KEY', 'WORKER_BOARD_TOKEN']) delete env[name]
+  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc'), APPDATA: join(dirname(board), 'roaming'), LOCALAPPDATA: join(dirname(board), 'local'), WORKER_BOARD_CHILD: undefined, WORKER_BOARD_KEY: undefined, WORKER_BOARD_TOKEN: undefined } // undefined: spawn leaves such a name out
   return env
 }
 
@@ -74,6 +78,8 @@ async function boardCopy(dir, port) {
   const [board, project, app, transcripts] = ['board', 'project', 'app', 'transcripts'].map(name => join(dir, name))
   for (const part of COPIED) await cp(join(ROOT, part), join(board, part), { recursive: true })
   await mkdir(join(project, '.claude', 'chats'), { recursive: true })
+  // B1786: the app folder its config names is there (empty): the board reads it, and looks for no other.
+  await mkdir(app, { recursive: true })
   await writeFile(join(project, '.claude', 'chats', 'list.json'), '{"prefix":"Studio · ","main":"Lead"}')
   await writeFile(join(board, 'config.json'), JSON.stringify({
     name: 'orchard', refreshSeconds: 2, project, port, gamePort: 7462, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'),
@@ -101,6 +107,10 @@ describe("a board's restart keeps the page's token", { concurrency: 5 }, () => {
 
     const keeper = launch(started, board)
     await keeper.listening
+    // B1786: the board reads the test's own app folder, never one it found by itself (the person's). Its line follows the board's.
+    for (let tries = 0; tries < 50 && !/The Claude app's chats: .*\n/.test(keeper.out); tries += 1) await new Promise(wait => setTimeout(wait, 100))
+    assert.match(keeper.out, new RegExp(`The Claude app's chats: ${join(dir, 'app').replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}\\r?\\n`), 'the test\'s own app folder')
+    assert.doesNotMatch(keeper.out, /found by itself/, 'no app folder of the PC\'s')
     const pageToken = async () => /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
     const token = await pageToken()
     assert.ok(token, 'the served page carries the token')

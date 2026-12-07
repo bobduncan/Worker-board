@@ -2,6 +2,7 @@
 // `rev-list --count` and `log -1` (when the last commit was made, its short name and its first line). Nothing here commits, switches, merges, fetches or pushes.
 
 import './gitEnv.mjs' // first (F125)
+import { outsideCall, waitPart } from './callTrace.mjs'
 import { runHere } from './spawnThread.mjs'
 
 const GIT_SECONDS = 5
@@ -82,18 +83,21 @@ export async function readBranches(repos, run) {
  */
 export function gitRunner(run = runHere) {
   const start = typeof run === 'function' ? run : runHere
-  return async args => {
+  // B1718: timed as the wait `git` for the work call under way (callTrace.mjs).
+  return args => waitPart('git', async () => {
     const done = await start('git', ['--no-optional-locks', ...args], { timeoutMs: GIT_SECONDS * 1000, maxBuffer: 4 * 1024 * 1024 })
     return done.error === null && done.code === 0 ? done.stdout : null
-  }
+  })
 }
 
 /**
  * Keeps an answer for `ttlMs`, so the page's refresh does not start git again each time. B736 (X89: on 2026-10-27 the
  * board answered calls minutes late while every reset started a whole read beside the one under way): one read at a
  * time; a reset while one is under way has the next read wait for it, shared by every caller meanwhile.
+ * B1718: `part`, a wait of callTrace.mjs (`build` for the board's state): a caller that waits for a read (its own, or one under way)
+ * has that wait timed for its work call; a kept answer is no wait.
  */
-export function cached(read, ttlMs, now = Date.now) {
+export function cached(read, ttlMs, now = Date.now, { part = null } = {}) {
   let value
   let latest
   let latestAt = -Infinity
@@ -117,15 +121,14 @@ export function cached(read, ttlMs, now = Date.now) {
       if (running?.reading === reading) running = null
       if (revalidateAfter && running === null) {
         revalidateAfter = false
-        // Its failure is a read's like any other: the next caller reads again.
-        start().catch(() => {})
+        // Its failure is a read's like any other: the next caller reads again. B1718: a read in the background is no call's work.
+        outsideCall(() => start().catch(() => {}))
       }
     })
     running = { reading, round: mine, at: now() }
     return reading
   }
-  const fresh = () => {
-    if (now() - readAt < ttlMs) return Promise.resolve(value)
+  const readNow = () => {
     if (running === null) return start()
     if (running.round === round) return running.reading
     queued ??= running.reading.catch(() => {}).then(() => {
@@ -133,6 +136,10 @@ export function cached(read, ttlMs, now = Date.now) {
       return fresh()
     })
     return queued
+  }
+  const fresh = () => {
+    if (now() - readAt < ttlMs) return Promise.resolve(value)
+    return part === null ? readNow() : waitPart(part, readNow)
   }
   /** Forgets the kept answer: the next call reads again, after the read under way (whose answer is not kept). */
   fresh.reset = () => {

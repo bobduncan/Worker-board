@@ -193,11 +193,23 @@ export function roleOrOwner(answer: unknown, list: ChatList | null, chat: { name
   return roleFrom(answer) ?? (isOwnerChat(list, chat, lastRole) ? 'owner' : null)
 }
 
-/** The name and role a chat's title gives it in the list; null for a chat that is none of the project's. */
+/**
+ * B1645 (fix 10): a chat's name holds no colon. The board's History lines are "<who>: <what>". Since B1682 it writes "Maps: 2" there
+ * as "Maps 2" (DESIGN.md, "A name is never the board's words"), so a listed "Maps: 2" no longer matches its own lines where a reader
+ * compares the writer with a chat's name, and a bare colon ("Maps:2") still stops readers at the first ":" (DESIGN.md, "A chat's
+ * name holds no colon"). Both joins refuse such a name and write nothing: the chat tool's join says
+ * why, a title with one gives no name (`nameFromTitle`). A colon is never replaced: the mod also takes the name from the title
+ * (`joinByTitle`), so a changed name would never match it. A chat on the list whose title gets one later keeps its old name. What
+ * failing would look like: a chat's moves are missing from the board's History, its step times and its incidents.
+ */
+export const NAME_COLON_WHY = 'A chat\'s name holds no ":" (the board\'s History lines are "<who>: <what>", so its lines would be read wrongly): nothing was changed. Choose a name without a colon.'
+export const isNameOk = (name: string): boolean => !name.includes(':')
+
+/** The name and role a chat's title gives it in the list; null for a chat that is none of the project's, or a name with a colon. */
 export function nameFromTitle(title: string, list: ChatList): { name: string; role: ChatRole } | null {
   if (!title.toLowerCase().startsWith(list.prefix.toLowerCase())) return null
   const name = title.slice(list.prefix.length).trim()
-  if (name === '') return null
+  if (name === '' || !isNameOk(name)) return null
 
   return { name, role: name.toLowerCase() === list.main.toLowerCase() ? 'main' : 'worker' }
 }
@@ -422,13 +434,13 @@ export function boardReading(f: ReadingFacts): BoardReading {
 
 /**
  * 2c: the mark of a chat by the board's status: ● at work (◆ for the main chat), ◐ the person's turn, ◌ moving on without the
- * person (the board is checking, handing or restarting it, or it is held, paused or stopped), ○ at rest or not running (◆ for a
+ * person (the board is checking, handing or restarting it, it compacts (B1653), or it is held, paused or stopped), ○ at rest or not running (◆ for a
  * main chat at rest).
  */
 export function statusMark(status: string, role: ChatRole): { mark: string; isYours: boolean } {
   if (status === 'Waiting for you') return { mark: '◐', isYours: true }
   if (status === 'Working') return { mark: role === 'main' ? '◆' : '●', isYours: false }
-  if (['Checking', 'Handing', 'Offered', 'Held', 'Did not answer', 'Paused', 'Restarting', 'Stopped'].includes(status)) return { mark: '◌', isYours: false }
+  if (['Checking', 'Handing', 'Offered', 'Held', 'Did not answer', 'Paused', 'Restarting', 'Compacting', 'Stopped'].includes(status)) return { mark: '◌', isYours: false }
   if (role === 'main' && (status === 'Free' || status === 'Asleep')) return { mark: '◆', isYours: false }
   return { mark: '○', isYours: false }
 }
@@ -453,6 +465,8 @@ export function statusLabel(entry: BoardStatus, now: number): string {
   const age = entry.reportAt === null ? null : Math.max(0, now - entry.reportAt)
   if (entry.status === 'Unknown') return age !== null ? `Unknown · no report for ${ageSpan(age)}` : 'Unknown · no report yet'
   if (entry.status === 'Asleep') return entry.since !== null ? `Asleep · since ${pad(new Date(entry.since).getHours())}:${pad(new Date(entry.since).getMinutes())}` : 'Asleep'
+  // B1653: a compaction says when it began, as the page does.
+  if (entry.status === 'Compacting' && entry.since !== null) return `Compacting · since ${pad(new Date(entry.since).getHours())}:${pad(new Date(entry.since).getMinutes())}`
   const parts = [entry.status]
   if (entry.why !== null) parts.push(entry.why)
   if (age !== null && age > AGE_SHOWN_MS) parts.push(`${ageSpan(age)} ago`)
@@ -607,7 +621,7 @@ export function chatNote(me: ChatFile, tool: string): string {
  * is to be compacted. Only a worker at rest: its task reported and cleared, larger than `above` tokens, and (B301) no
  * next step the board named in its answer to the report (the chat would have to read the same files again). B227: a
  * question its answer leaves with the person no longer keeps it, since nearly every report asks one: the compaction
- * keeps open questions word for word (`compactKeep`). The engine allows a compaction only between turns,
+ * keeps open questions word for word and, B1652, the summary short (`compactKeep`). The engine allows a compaction only between turns,
  * so this is the moment before the next task.
  */
 export function compactWhy(chat: ChatFile, at: { tokens: number | null; above: number; moreFollows: boolean; role?: BoardRole | null; afterStep?: AfterStep }): string | null {
@@ -669,13 +683,31 @@ export function asksPerson(answer: string): boolean {
 }
 
 /**
+ * B1652 (F103): the one limit a compaction at rest gives the main chat, the partners (the Advisor and its helper) and
+ * the Product owner. The summary grows at each compaction when nothing bounds it (the Advisor's: 5,884 words and 109 s on
+ * 2026-11-30 at 09:18, 20,314 words and 344 s at 19:20; one of 3,592 words took 75 s), so each says the same four
+ * things, written here once: how long, what is worth writing (only what it cannot look up), where a rule stands (in its
+ * file, named), and what the limit never cuts (the person's words not built yet, with the questions still open).
+ * `compactKeep` puts these words into every role's text but a worker's, so both ways to compact pass them
+ * (`$.session.compact` and the /compact of `compactByCommand` take the same `compactKeep` text).
+ */
+export const COMPACT_WORDS = '2,500'
+export const COMPACT_LIMIT = `Write the summary in at most ${COMPACT_WORDS} words, and only what you can't look up: open decisions with their reason, what you still owe to whom, and what waits for what. `
+  + 'Leave out closed steps, commit details and the contents of steps: name the step\'s id instead, since its file has them. '
+  + 'A rule or lesson that stands in a file (a role doc, CLAUDE.md, a memory) is named by its file, never written out; write out only what stands nowhere. '
+  + 'The person\'s words that are not built yet, and the questions still open with them, stay word for word and are never cut by this limit: when the summary gets too long, shorten everything else first.'
+
+/**
  * What a compaction is told to keep, for the chat of that name and role: a worker after its reported step; the main
- * chat and the partners (the Advisor and its helper) at rest, each with what its role needs next.
+ * chat and the partners (the Advisor and its helper) and the Product owner at rest, each with what its role needs next
+ * and, B1652, the one limit above on how much of it the summary may hold. A worker's words are its own.
  */
 export function compactKeep(name: string, main: string, role: BoardRole = 'worker'): string {
-  if (role === 'main') return keepMain(name)
-  if (role === 'advisor' || role === 'helper') return keepPartner(name, main, role)
-  if (role === 'owner') return keepOwner(name, main)
+  const at = role === 'main' ? keepMain(name)
+    : role === 'advisor' || role === 'helper' ? keepPartner(name, main, role)
+    : role === 'owner' ? keepOwner(name, main)
+    : null
+  if (at !== null) return `${at.intro} ${COMPACT_LIMIT} Keep, in this order: ${at.points}`
   return `This chat is "${name}", a worker in a project where the main chat "${main}" queues the steps in the worker board's store and the board delivers them. `
     + 'Its step is reported (work report) and the next one comes later, so keep what the next step needs and drop the step by step of finished ones. Keep, in this order: '
     + `(1) who this chat is: its name ${name}, its role, and that it reports to ${main}; `
@@ -688,49 +720,66 @@ export function compactKeep(name: string, main: string, role: BoardRole = 'worke
     + '(8) what it learned the hard way about this machine, the tools and the other chats.'
 }
 
+/** A compaction at rest's words before the limit (`intro`) and its numbered points (`points`); `compactKeep` joins them with the limit. */
+type KeepText = { intro: string; points: string }
+
+/** B1652: the rules point of a compaction at rest: the files that hold them are named, nothing a file holds is written out. */
+function rulesAt(files: string): string {
+  return `(2) where the rules it works by stand: name ${files}; write out only a rule that stands in none; `
+}
+
+/** B1652: the last point of a compaction at rest: a lesson that stands in a memory file is named by it. */
+const LESSONS = '(7) what it learned the hard way about this machine, the tools and the other chats, only when it stands in no memory file yet (a lesson that does is named by its file).'
+
 /** What the main chat's compaction at rest keeps: the project's state of work as the person and the workers left it. */
-function keepMain(name: string): string {
-  return `This chat is "${name}", the main chat of a project: it writes the steps into the worker board's store (work new), carries out the board's words and tells the person what came of them; the board hands the steps out and wakes the workers. `
-    + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work. Keep, in this order: '
-    + `(1) who this chat is: its name ${name}, that it is the main chat, and that its job is in .claude/main-briefing.md and the board's roles/main.md; `
-    + '(2) the rules it works by: the working agreement, how answers to the person are written, and the rules of the work store (ids, queue, report, asks, notes); '
-    + '(3) every worker by name and what it holds, waits for or has queued, by step id; '
-    + '(4) what the person decided or asked for that is not done yet, in their own words, with the date, and the instructions still open (I<n>); '
-    + '(5) every question or action it put to the person that is still open, word for word and with its number, so that an answer like "1 yes, 2 no" can still be read; '
-    + '(6) what it promised the person or a worker to do next; '
-    + '(7) what it learned the hard way about this machine, the tools and the other chats.'
+function keepMain(name: string): KeepText {
+  return {
+    intro: `This chat is "${name}", the main chat of a project: it writes the steps into the worker board's store (work new), carries out the board's words and tells the person what came of them; the board hands the steps out and wakes the workers. `
+      + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work.',
+    points: `(1) who this chat is: its name ${name}, that it is the main chat, and that its job is in .claude/main-briefing.md and the board's roles/main.md; `
+      + rulesAt('the files (the working agreement, .claude/main-briefing.md, roles/main.md, the memory files)')
+      + '(3) every worker by name and what it holds, waits for or has queued, by step id; '
+      + '(4) what the person decided or asked for that is not done yet, in their own words, with the date, and the instructions still open (I<n>); '
+      + '(5) every question or action it put to the person that is still open, word for word and with its number, so that an answer like "1 yes, 2 no" can still be read; '
+      + '(6) what it promised the person or a worker to do next; '
+      + LESSONS,
+  }
 }
 
 /** What the Product owner's compaction at rest keeps: its talks, the focus goal and what the person asked for. */
-function keepOwner(name: string, main: string): string {
-  return `This chat is "${name}", the person's Product owner on the worker board: it takes the person's talks first (brainstorms, "Change this goal", the Focus page's talk) and brings the person a goal when it starts and when it is ready; its job is in the board's roles/product-owner.md; "${main}" is the main chat. `
-    + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work. Keep, in this order: '
-    + `(1) who this chat is: its name ${name} and its role, and where its job is written; `
-    + '(2) the rules it works by: the working agreement, how answers to the person are written, and the work tool\'s actions it uses; '
-    + '(3) every talk still running, by its thread file and goal id: what was asked, the last Understood, and the proposal as it stands; '
-    + '(4) the focus goal: its id, its goal definition and its work blocks as agreed; '
-    + '(5) what the person decided or asked for that is not built yet, in their own words, with the date; '
-    + '(6) every question it put to the person that is still open, word for word and with its number; '
-    + '(7) what it learned the hard way about this machine, the tools and the other chats.'
+function keepOwner(name: string, main: string): KeepText {
+  return {
+    intro: `This chat is "${name}", the person's Product owner on the worker board: it takes the person's talks first (brainstorms, "Change this goal", the Focus page's talk) and brings the person a goal when it starts and when it is ready; its job is in the board's roles/product-owner.md; "${main}" is the main chat. `
+      + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work.',
+    points: `(1) who this chat is: its name ${name} and its role, and where its job is written; `
+      + rulesAt('the files (the working agreement, roles/product-owner.md, the memory files)')
+      + '(3) every talk still running, by its thread file and goal id: the file holds what was asked and the last Understood, so write out only where the proposal stands when the file does not hold it; '
+      + '(4) the focus goal: its id; the goal map holds its goal definition and work blocks, so write out only what is agreed and not written there yet; '
+      + '(5) what the person decided or asked for that is not built yet, in their own words, with the date; '
+      + '(6) every question it put to the person that is still open, word for word and with its number; '
+      + LESSONS,
+  }
 }
 
 /** What the partner's (the Advisor's) or its helper's compaction at rest keeps. */
-function keepPartner(name: string, main: string, role: 'advisor' | 'helper'): string {
+function keepPartner(name: string, main: string, role: 'advisor' | 'helper'): KeepText {
   const who = role === 'advisor'
     ? 'the person\'s partner on the worker board (the Advisor): it keeps the focus goal\'s goal definition and how, refines steps, answers the asks routed to it and checks results; its job is in the board\'s roles/partner.md'
     : 'the helper of the person\'s partner (the Advisor): it acts only on the tasks the Advisor sends it, one at a time, with their ids'
-  return `This chat is "${name}", ${who}; "${main}" is the main chat that queues the steps. `
-    + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work. Keep, in this order: '
-    + `(1) who this chat is: its name ${name} and its role, and where its job is written; `
-    + '(2) the rules it works by: the working agreement, how answers to the person are written, and the work tool\'s actions it uses; '
-    + (role === 'advisor'
-      ? '(3) the focus goal: its id, its goal definition and how as agreed or drafted, and what is decided on it; '
-        + '(4) every step it is refining or checking, every ask routed to it and every task it sent its helper, by id; '
-      : '(3) the task the Advisor sent it now, with its ids, and what it sent back so far; '
-        + '(4) the ids of the steps, asks and goals its tasks name; ')
-    + '(5) what the person decided or asked for that is not built yet, in their own words, with the date; '
-    + '(6) every question it put to the person that is still open, word for word and with its number; '
-    + '(7) what it learned the hard way about this machine, the tools and the other chats.'
+  return {
+    intro: `This chat is "${name}", ${who}; "${main}" is the main chat that queues the steps. `
+      + 'It is compacted while it rests, so keep what its next request needs and drop the step by step of finished work.',
+    points: `(1) who this chat is: its name ${name} and its role, and where its job is written; `
+      + rulesAt('the files (the working agreement, roles/partner.md, the memory files)')
+      + (role === 'advisor'
+        ? '(3) the focus goal: its id; the goal map and the store hold its goal definition and how, so write out only what is decided or drafted and not written there yet; '
+          + '(4) every step it is refining or checking, every ask routed to it and every task it sent its helper, by id; '
+        : '(3) the task the Advisor sent it now, with its ids, and what it sent back so far; '
+          + '(4) the ids of the steps, asks and goals its tasks name; ')
+      + '(5) what the person decided or asked for that is not built yet, in their own words, with the date; '
+      + '(6) every question it put to the person that is still open, word for word and with its number; '
+      + LESSONS,
+  }
 }
 
 /**

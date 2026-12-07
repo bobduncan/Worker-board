@@ -157,7 +157,7 @@ export function readyList(items, { now, focus = null, focusGoals = [], backup = 
     const overlap = overlapIn(items, item, COUNTS_FOR_TOUCHES)
     if (overlap !== null) {
       // F5 review 12: the words say where that step stands: given, waiting on the person, or under way.
-      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : overlap.state === 'put down' ? 'put down (nearly finished: it comes first)' : overlap.state === 'in line' ? 'in the go-live line' : 'under way'}`, overlap: overlap.id })
+      held.push({ id, why: `waits: same files as ${overlap.id}, ${overlap.state === 'queued' ? 'given' : overlap.state === 'waiting on you' ? 'which waits for you' : overlap.state === 'put down' ? 'put down (nearly finished: it comes first)' : overlap.state === 'returned' ? 'returned by the go-live line (nearly finished: it comes first)' : overlap.state === 'in line' ? 'in the go-live line' : 'under way'}`, overlap: overlap.id })
       continue
     }
     const pinned = valueOf(item, 'Pinned') === null ? null : bare(valueOf(item, 'Pinned'), prefix)
@@ -214,7 +214,9 @@ export const isNearlyFinished = (item, items) => {
 }
 
 /** The History line of the board's give (api.mjs `give`). */
-const GIVE_LINE = / → queued \(given by the board to /
+export const GIVE_LINE = / → queued \(given by the board to /
+/** B1703: how many times the board gave this step (its give lines): a number unique per give, which ties an envelope to its give. */
+export const giveCountOf = item => (item === undefined || item === null ? 0 : historyOf(item).filter(line => GIVE_LINE.test(line)).length)
 const QUEUED_LINE = / → queued(?:\s|$)/
 
 /**
@@ -258,7 +260,8 @@ const ENVELOPE_COMMAND = 'handover'
 
 /**
  * Fix 0.31.0: whether an outbox message is a hand-over envelope with a task that is still in flight: waiting or taken, no
- * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself).
+ * outcome, and the net not fired for it (handover.mjs `decide` takes the task of one the net fired for back itself, again at each
+ * pass while it is still queued: B1703).
  */
 export const isEnvelopeInFlight = message => message?.command === ENVELOPE_COMMAND && typeof message.step === 'string' && ['waiting', 'taken'].includes(message.state)
   && (message.outcome ?? null) === null && message.netAt === undefined

@@ -21,6 +21,7 @@
 // (see `mayUse` and `maySend`).
 
 import './src/gitEnv.mjs' // first (F125)
+import './src/testAppsHome.mjs' // a test board's app folders in Temp (B1789)
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { appendFileSync, closeSync, existsSync, openSync, readFileSync, rmSync } from 'node:fs'
@@ -34,7 +35,7 @@ import { fileURLToPath } from 'node:url'
 import { minutesOf } from './src/backlog.mjs'
 import { answerReport, answerWhoami, appOfShown, bridgeNote, checkTake, checkTyped, clearRefusal, fitsMod, isUnknownSession, laneRole, messageText, modSaid, movedHere, noteCall, noteReport, noteWhoami, shownChats, shownSessions, sideWordsOf, whoamiOf, whoamiSession, withModHeader } from './src/bridge.mjs'
 import { cardFiledUnder } from './src/chatCards.mjs'
-import { hasMoved } from './src/chatReport.mjs'
+import { hasCompactingMoved, hasMoved } from './src/chatReport.mjs'
 import { landedLines, runningLanding } from './src/landing.mjs'
 import { unknownFields } from './src/work/actions.mjs'
 import { landedWaitOf } from './src/work/landedWait.mjs'
@@ -49,6 +50,7 @@ import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
+import { awayBackKeeper, awayBackRecords } from './src/awayBack.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
 // T5.2 P2: where the project's things live (the chats' home, the data home, the stored paths): one table, today's paths with the settings empty.
@@ -72,7 +74,7 @@ import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.m
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
 import { hearingLog, sentAtOf } from './src/hearing.mjs'
-import { callTracer, pcTop, slowCause } from './src/callTrace.mjs'
+import { callTracer, outsideCall, pcTop, runLaterOf, slowCause, timed, waitPart } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks } from './src/rebuildMarks.mjs'
 import { callFrom, workCallRecord } from './src/workCalls.mjs'
@@ -86,10 +88,11 @@ import { createSpendingCollector } from './src/work/routing/collector.mjs'
 import { readRoutingRecord } from './src/work/routing/records.mjs'
 import { parseRoutingPolicy } from './src/work/routing/policy.mjs'
 import { adoptPicture, findDemo, findPicture, readDemo, writeFeedback, PICTURE_BYTES as SHOWN_PICTURE_BYTES, pictureProblem, pictureTooBig, shownFolders, shownRoots } from './src/pictures.mjs'
-import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
+import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay, fileInstructions, focusWords, goalStepFor, goalStepOf, recommendYesAnswer, obsoleteWords, recommendYesOf, reportedBackgroundDue, resumesDue, sayStopWords, spawnWhenAlone, wakesStopped, withInstruction, workWords } from './src/say.mjs'
 import { keepTalkPicture } from './src/talkPicture.mjs'
 import { firstLook, refineQueue, refineWhenDue } from './src/refineGate.mjs'
 import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
+import { cpuOff } from './src/testApps.mjs'
 import { editStep, settleByBoard } from './src/tick.mjs'
 import { editThread, fixesToTell, strandedToTell } from './src/brainstorm.mjs'
 import { CLASH, brainstormClickOf, clickIdOf, clickLedger, movedOn, oneClick, retryClick } from './src/clicks.mjs'
@@ -104,11 +107,11 @@ import { rowWordsOf, rowWordsText } from './src/work/rowWords.mjs'
 import { PARTNER_MODES, effortBack, fableBack, partnerEffortWords } from './src/partnerEffort.mjs'
 import { evaluationFor } from './src/goalGuard.mjs'
 import { guardWaiting, keepTripped, lookAtWaiting } from './src/guardWaiting.mjs'
-import { productPlanFile, readMove } from './src/sources.mjs'
+import { appChatsKeptOf, keptRows, productPlanFile, readMove, recapRowsNow } from './src/sources.mjs'
 import { backgroundRunning, parseTail, readTail } from './src/transcript.mjs'
 import { modAtLeast } from './src/clearOwed.mjs'
 import { ARCHIVE_MOD, archiveJobId, archivedBy, hasNothingUncommitted, replacedChats } from './src/replacedChats.mjs'
-import { newestPerWindow, readingOfAnswer } from './src/limits.mjs'
+import { keptReadings as keptLimitReadings, readingOfAnswer } from './src/limits.mjs'
 import { keptReadingsForWrite, readingsKeeper, writeBackReadings } from './src/limitReadings.mjs'
 import { readSetup, setupAction, startSetup, FINISHED as SETUP_FINISHED } from './src/providers/setup.mjs'
 import { providerCards, mayUse as mayUseProvider, verifyOne, checkKey } from './src/providers/choose.mjs'
@@ -124,7 +127,7 @@ import { buildFrom } from './src/stateBuild.mjs'
 import { minuteKeeper, stabilityKeeper } from './src/stability.mjs'
 import { handedWithStatuses } from './src/chatStatus.mjs'
 import { withRefineQueue } from './src/work/advisorWork.mjs'
-import { WAKES_AFTER, isReadAction, keepPersonAction, workApi } from './src/work/api.mjs'
+import { WAKES_AFTER, isReadAction, keepPersonAction, lineSwitchOf, workApi } from './src/work/api.mjs'
 import { effortOf, setsRefusedOf } from './src/work/effort.mjs'
 import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, isWakeLook, parsePause, pauseAnswer, resumeEnds, resumeRetypeTo, resumeTypeTo, withAway } from './src/work/pause.mjs'
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
@@ -136,13 +139,15 @@ import { wakeIdsOf } from './src/ownChat.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { goLiveNow, landingRestarts, lockHolder, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, lockHolder, lockPidOf, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
 import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
-import { lineFileOf } from './src/work/goliveLine.mjs'
+import { awakeRecordOf, lineFileOf } from './src/work/goliveLine.mjs'
+import { goFileOf } from './src/work/goliveGo.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
+import { ownerRule } from './src/testOwner.mjs'
 import { readTestQueue } from './src/testQueue.mjs'
-import { deliverWork, mayWake, pullFor, sendOnce } from './src/work/deliver.mjs'
+import { deliverWork, mayWake, pullFor, sendOnce, sendWord } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
 import { SIDE_CHATS_FILE, SIDE_WORD, sideChatsOf, sideFullMarkOf, sideKeepOf, sideKeptFor, sideKeptOf, sideKeyOf, sideSessionOf, sideWordFor, sideWordOf } from './src/work/sideWord.mjs'
 import { accountWatch } from './src/appAccount.mjs'
@@ -150,7 +155,7 @@ import { asksOf, checkLaneOf, liftBan } from './src/startupCheck.mjs'
 import { createChecker } from './src/startupCheckRun.mjs'
 import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
-import { addStages, closeClearOnly, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
+import { addStages, closeClearOnly, deliverAndPass, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
 import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
@@ -182,6 +187,22 @@ try {
 }
 
 const HERE = dirname(fileURLToPath(import.meta.url))
+
+/**
+ * Chat 1's core review of the combo (2026-11-30): the go-live line's git for `branch` in `cwd`: origin's head of it (ls-remote) and the
+ * worktrees that hold it, `{ remoteHead, worktrees }`, or `{ error }`. B1718 (chat 1's review, finding 3): the one network git inside a
+ * work call, each command timed as the wait `git` (callTrace.mjs), so a slow GitHub reads as git, not "cause not known". `git` the tests'.
+ */
+export async function lineGitIn({ branch }, { timeout, cwd, git = gitCall } = {}) {
+  if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
+  const remote = await waitPart('git', () => git(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd, timeout }))
+  if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
+  const listed = await waitPart('git', () => git(['worktree', 'list', '--porcelain'], { cwd, timeout }))
+  if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
+  const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
+    .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
+  return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
+}
 /** The board's own writes into the product plan (src/planWrite.mjs): a data file, so the record survives a restart. */
 const PLAN_WRITES_FILE = join(HERE, 'data', 'plan-writes.json')
 /** Never 0.0.0.0: the board shows private chats and can type into one. */
@@ -354,6 +375,8 @@ export const POST_ROUTES = Object.freeze({
   // The Retrospective tab's button: one word to the main chat into the outbox, and data/retro-run.json.
   '/api/retro-run': { kind: 'json', guard: 'lock' },
   '/api/cpu': { kind: 'json', guard: 'free', why: 'the CPU level kept in this board folder\'s own data, not the project\'s' },
+  // Away part 6: the person's Seen on the summary of the last Away (src/awayBack.mjs).
+  '/api/away-back/seen': { kind: 'json', guard: 'free', why: 'the summary of the last Away, kept in this board folder\'s own data beside cpu.json, not the project\'s' },
   // B767: the setup check's Allow: the missing tool rules into the project's own settings, on the person's click.
   '/api/code-jobs': { kind: 'json', guard: 'lock' },
   // T5.2 A6b: a home file's amber line, Write again or Copy this PC's into the template, on the person's click.
@@ -363,6 +386,23 @@ export const POST_ROUTES = Object.freeze({
   // The start-up check (2026-11-05): the Overview's Check everything. Only the board that runs the loops writes what the check fixes.
   '/api/check': { kind: 'json', guard: 'lock' },
 })
+
+/**
+ * Away part 6: the two routes of the summary of the last Away, from its keeper (src/awayBack.mjs), or null on a board that keeps none (not
+ * the mode writer): then GET gives null and Seen 409. Seen names the summary it marks (`{ to }`). The clean-up's review 3: GET says
+ * `building`, whether a build for a newer end is queued or running, so the card keeps "being made" while it is.
+ */
+export function awayBackRoutes(keeper) {
+  return {
+    awayBack: async () => {
+      const summary = keeper === null ? null : await keeper.view()
+      if (summary === null || typeof summary !== 'object') return summary ?? null
+      const building = keeper.building?.() ?? null
+      return { ...summary, building: Number.isFinite(building) && building > summary.to }
+    },
+    awayBackSeen: async body => (keeper === null ? { ok: false, status: 409, why: 'Only the PC\'s first board keeps the summary of an Away.' } : keeper.seen(body)),
+  }
+}
 
 /**
  * The server, not yet listening. Handed in, so the tests need no real files:
@@ -412,6 +452,7 @@ export function createBoard({
   demoFeedback = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   bridgeWork = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   cpu = async () => ({ ok: false, status: 404, why: 'Not here.' }),
+  awayBack = async () => null, awayBackSeen = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retro = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retroPage = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   retroRun = async () => ({ ok: false, status: 404, why: 'Not here.' }),
@@ -499,9 +540,11 @@ export function createBoard({
       // The supervisor's Part 2: the Workers mod says its version in its header (X-Workers-Mod, since 0.16.0); null for
       // an older one. A body's own is not taken. Fix 0.31.0: on every route, the typed one too (bridge.mjs `withModHeader`).
       parsed = withModHeader(parsed, req.headers['x-workers-mod'])
-      const taken = await (pathname === '/api/bridge/take' ? take : pathname === '/api/bridge/work' ? bridgeWork : pathname === '/api/bridge/report' ? report : pathname === '/api/bridge/whoami' ? whoami
+      const handler = (pathname === '/api/bridge/take' ? take : pathname === '/api/bridge/work' ? bridgeWork : pathname === '/api/bridge/report' ? report : pathname === '/api/bridge/whoami' ? whoami
         : pathname === '/api/bridge/hands' ? hands : pathname === '/api/bridge/hands-done' ? handsDone
-          : pathname === '/api/bridge/wakes-due' ? wakesDue : pathname === '/api/bridge/wakes-sent' ? wakesSent : typed)(parsed, trace)
+          : pathname === '/api/bridge/wakes-due' ? wakesDue : pathname === '/api/bridge/wakes-sent' ? wakesSent : typed)
+      // B1718: the work call's handler runs as the call (callTrace.mjs `within`), so every wait it awaits is timed for it.
+      const taken = await (typeof trace?.within === 'function' ? trace.within(() => handler(parsed, trace)) : handler(parsed, trace))
       trace?.set({ status: taken.ok ? 200 : taken.status })
       return taken.ok ? json(res, taken.result) : refuse(res, taken.status, taken.why)
     }
@@ -579,6 +622,10 @@ export function createBoard({
       if (pathname === '/api/cpu') {
         // S4: who switched the level (F69's open part), from the call itself; a body's own `who` is not taken.
         const done = await cpu({ ...parsed, who: levelWho(req.headers, parsed) })
+        return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+      }
+      if (pathname === '/api/away-back/seen') {
+        const done = await awayBackSeen(parsed)
         return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
       }
       if (pathname === '/api/home-file') {
@@ -688,6 +735,11 @@ export function createBoard({
       if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
       const done = await recap(searchParams.get('day') ?? '')
       return done.ok ? json(res, done.result) : refuse(res, done.status, done.why)
+    }
+    // Away part 6: the summary of the last Away (data/away-back.json), or null.
+    if (pathname === '/api/away-back') {
+      if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
+      return json(res, await awayBack())
     }
     // B319: whose board this is, for another board starting on this PC (src/ports.mjs, boardProject).
     if (pathname === '/api/board') return json(res, { board: 'worker-board', project })
@@ -959,6 +1011,9 @@ async function main(args) {
   const tracer = traceFile === null ? null : callTracer({
     onSlow: () => void pcBusy.look(),
     now: clock, statProbe: () => stat(join(HERE, 'data')), cpus: osCpus, boardCpu: () => process.cpuUsage(),
+    // B1718: a job of node's file threads that touches no file, beside the file probe; and the main thread's CPU apart.
+    poolProbe: () => new Promise(done => randomBytes(1, () => done())),
+    threadCpu: typeof process.threadCpuUsage === 'function' ? () => process.threadCpuUsage() : null,
     jobsDuring: (from, to) => stalls.jobsDuring(from, to), rebuildsNow: () => rebuilds,
     append: text => appendFile(traceFile, text), read: () => readFile(traceFile, 'utf8'), rewrite: text => writeUnflushed(traceFile, text),
   })
@@ -979,15 +1034,21 @@ async function main(args) {
   /** A run that has not settled after this long no longer holds the queue (the core review: one hung guard would hold every later wake). */
   const AFTER_ANSWER_MS = 2 * 60_000
   const afterAnswer = run => {
-    const timed = () => new Promise(settle => {
+    const timedRun = () => new Promise(settle => {
       const late = setTimeout(() => settle(loops.failed('after-answer', new Error(`a run after an answer did not settle within ${AFTER_ANSWER_MS / 60_000} min; the queue went on`))), AFTER_ANSWER_MS)
       late.unref?.()
       Promise.resolve().then(run).then(() => { clearTimeout(late); settle() }, error => { clearTimeout(late); settle(loops.failed('after-answer', error)) })
     })
-    afterQueue = afterQueue.then(() => new Promise(next => setImmediate(next))).then(timed, timed).catch(error => loops.failed('after-answer', error))
+    // B1718: work after the answer is no part of the call that queued it (callTrace.mjs `outsideCall`).
+    afterQueue = outsideCall(() => afterQueue.then(() => new Promise(next => setImmediate(next))).then(timedRun, timedRun).catch(error => loops.failed('after-answer', error)))
     return afterQueue
   }
   const loops = loopRecord({ now: clock, holders: isDemo ? null : files => fileHolders(files), write: isDemo || config.project === '' ? () => {} : fileLog(resolve(HERE, localFile(config, 'board-errors.log'))), track: trackJob })
+  /**
+   * B1718 (chat 1's review, findings 2, 4, 5): a loop run nobody waits for (fire and forget), started outside every work call's measure
+   * (callTrace.mjs `outsideCall`): a call that starts one is never charged for its reads, its queue or its writes. The one way to launch them.
+   */
+  const runLater = runLaterOf(loops)
   /** B404: the checks after a report that run now, by step id; a restart waits for them, the stuck-check pass skips them. */
   const runningChecks = new Map()
   /** B404: set once a restart was asked: the board takes no more work and its loops start nothing new. */
@@ -1147,7 +1208,7 @@ async function main(args) {
     record: join(HERE, 'data', 'app-account.json'), chatHome: resolve(HERE, chatHomeOf(config)), clock, log: line => console.log(line),
     // The tests' boards run fast (as WORKER_BOARD_TICK_MS); the board itself waits the minute after the app came back.
     ...(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS !== undefined && Number(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS) >= 0 ? { settleMs: Number(process.env.WORKER_BOARD_ACCOUNT_SETTLE_MS), everyMs: 500 } : {}),
-    folders: () => readAccountFolders(config.appSessions),
+    folders: () => readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }),
     list: async () => parseList(await readFile(chatFile(config, 'chats', 'list.json'), 'utf8').catch(absentAs(''))),
     // B1283 (F37): the one ask per switch away, in the board's name (as the asset queue's), read back by its id; a copy that only shows asks nothing.
     ask: isShowOnly ? null : {
@@ -1210,17 +1271,12 @@ async function main(args) {
   const workWriters = viewFile === null ? null : { dir: workDir, viewFile }
   // P3, the go-live line (src/goliveRunner.mjs): run by the board that writes the CPU mode file (the person's board) alone.
   const lineRuns = writesModeOf({ config, isDemo, isShowOnly, historyFrom }) && workDir !== null
+  /** The go-live line's git check's limit, per git call: short, since every work call of that moment waits for the answer. */
+  const LINE_GIT_MS = 15_000
   /** P3: the board's git for `line`: the branch's head on origin (null when origin has none) and the worktrees that have it checked out. */
-  const lineGitOf = async ({ branch }) => {
-    if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return { remoteHead: null, worktrees: [] }
-    const remote = await gitCall(['ls-remote', 'origin', `refs/heads/${branch}`], { cwd: HERE })
-    if (remote.code !== 0) return { error: `git ls-remote: ${remote.err || remote.code}` }
-    const listed = await gitCall(['worktree', 'list', '--porcelain'], { cwd: HERE })
-    if (listed.code !== 0) return { error: `git worktree list: ${listed.err || listed.code}` }
-    const worktrees = listed.out.split(/\r?\n\r?\n/).filter(block => block.split(/\r?\n/).includes(`branch refs/heads/${branch}`))
-      .map(block => block.split(/\r?\n/).find(one => one.startsWith('worktree '))?.slice('worktree '.length)).filter(Boolean)
-    return { remoteHead: remote.out.split(/\s+/)[0] || null, worktrees }
-  }
+  // Chat 1's core review of the combo (2026-11-30): asked in `workAction` BEFORE the call enters the store's queue, within LINE_GIT_MS, so a
+  // slow GitHub never holds every other work call (F74's push check does the same).
+  const lineGitOf = (args, { timeout = LINE_GIT_MS } = {}) => lineGitIn(args, { timeout, cwd: HERE })
   /**
    * Focus 2 (spec 2026-10-18, sections 3 and 6): a move of the Focus page, or a draft of the partner's (the page's route,
    * or the work tool's definition-draft and how-draft through the work API), written into the
@@ -1271,7 +1327,7 @@ async function main(args) {
     const isKnown = Array.isArray(running)
     // B359: the partner's how-draft ended the goal guard's evaluation: back to the usual partner, unless another runs.
     // Stop and rethink: and the steps held for it go free (not awaited: this may run inside the work API's turn).
-    if (done.ok && done.result?.evaluated === true) void loops.run('rethink-free', () => rethinkFreeNow(state))
+    if (done.ok && done.result?.evaluated === true) runLater('rethink-free', () => rethinkFreeNow(state))
     if (done.ok && done.result?.evaluated === true && isKnown && running.length === 0) await partnerMode(state, 'usual', 'the evaluation ended with the how: back to the usual partner')
     // 2026-10-24: Fable was for the evaluation that ended only: one that still runs keeps its own mode (Opus unless the person's A).
     else if (done.ok && done.result?.evaluated === true && isKnown) await loops.run('evaluations', async () => partnerModeNow(state, mode => `the evaluation ended with the how; another still runs, on ${PARTNER_MODES[mode].label}`))
@@ -1474,7 +1530,7 @@ async function main(args) {
   }
   const withdrawGuardAsk = (id, why) => {
     if (typeof id !== 'string' || !/^Q\d+$/.test(id)) return
-    void loops.run('guard', async () => {
+    runLater('guard', async () => {
       const done = await workAction({ action: 'withdraw', id, why }, 'server')
       // One that is no longer open (answered meanwhile) needs nothing.
       if (!done.ok && done.status !== 409) throw new Error(`${id} could not be withdrawn: ${done.why}`)
@@ -2007,6 +2063,12 @@ async function main(args) {
     const found = kept ? { state: readState.last() ?? await readState(), why: 'kept' } : await keptStateFor(chat, action, of, forYou)
     trace?.set({ stateWhy: found.why })
     const state = found.state
+    // B1749 (X93): `next` answers from the kept state also after a write (keptState.mjs KEPT_SAFE_ACTIONS); the one store-derived fact
+    // its answer must show fresh, the recap rows' verdicts (its row words), it reads now itself, by the state build's own rule
+    // (sources.mjs `recapRowsNow`); a recap that read gives no rows for keeps the kept state's rows (sources.mjs `keptRows`).
+    const recapRows = action === 'next' && found.why === 'kept'
+      ? keptRows(await recapRowsNow(config), state.recapRows)
+      : state.recapRows ?? null
     const lanes = (state.chats ?? []).filter(lane => !lane.isLeftover)
     const roles = new Map(lanes.map(lane => [lane.name, lane.isMain ? 'main' : 'worker']))
     if (state.advisor) roles.set(state.advisor.name, 'advisor')
@@ -2044,7 +2106,7 @@ async function main(args) {
       },
       dir: workDir, now: clock(), prefix: state.chatPrefix ?? '', roleOf: chat => roles.get(chat) ?? null,
       // F74: the put-down's checks (api.mjs `putDownWaiting`): the branch a landing runs for now, and whether a commit is on the remote.
-      landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }),
+      landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })),
       // One question per task (2026-10-31): the step a chat's card names at that moment (the lane's task), for an ask that names none.
       cardStepOf: chat => [...lanes, ...(state.advisor ? [state.advisor] : []), ...(state.advisorHelper ? [state.advisorHelper] : [])].find(lane => lane.name === chat)?.task?.stepId ?? null,
       routingPolicy: config.routing,
@@ -2091,7 +2153,8 @@ async function main(args) {
       checkWorktrees: id => stepLeftovers({ id, which: 'check', repos: knownRepos(), project: chatHomeOf(config), run: gitRunner(), fs: WORKTREE_FILES }),
       // P3, the go-live line: only the board that runs it (the mode writer) takes a step in; the board's git says whether the branch
       // is on origin at the named head and whether a worktree of it is left.
-      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), lineGit: lineGitOf } : {}),
+      // Review 10: and the gos file, so an item whose exact head already has a go says so from its entry.
+      ...(lineRuns ? { lineFile: lineFileOf(join(HERE, 'data')), goFile: goFileOf(join(HERE, 'data')) } : {}),
       // Partner answers (2026-10-19): the focus goal, whose daily note lists the partner's answers of the day.
       focusGoal: state.focus?.id ?? null,
       // Autopilot (2026-10-31): whether it is on; an ask a chat files is routed at once (src/work/autopilot.mjs). A recap wait
@@ -2105,7 +2168,7 @@ async function main(args) {
       // B878: the steps the goals' recaps show, so a step whose part waits for the person's verdict says so in work next and list.
       recaps: state.recapWaits ?? null,
       // The person's "Yes, clear them" (2026-11-04): every row of the recaps and its standing verdict (src/recaps.mjs `recapVerdictsOf`), for the asks the recap has answered.
-      recapRows: state.recapRows ?? null,
+      recapRows,
       // Signals change 6 (B915 4b.4): the first words of the keys the code rules file: a sweep's finding under one is refused.
       ruleKeys: SUPERVISOR_RULE_KEYS,
       // B775: the facts the obsolete check hands the Advisor for each open item: its step, the commits naming it since, its chat.
@@ -2202,6 +2265,17 @@ async function main(args) {
     if (found === null) return { commit, pushed: false, onMain: false }
     return { commit, pushed: found.onBranch(named), onMain: found.onBranch(found.repo.base) }
   }
+  /**
+   * B1704: the instructions of the typed words that are on file and have none yet, filed as the person under the id each word
+   * reserved. Right after a word is written, and at each look. Only on the board that writes the store. Throws what failed.
+   */
+  const fileTypedInstructions = async () => {
+    if (workDir === null || workWriters === null || isShowOnly) return
+    const words = store.outbox().filter(word => typeof word.instruction === 'string')
+    if (words.length === 0) return
+    const failed = await fileInstructions({ words, items: (await work())?.items ?? new Map(), isWritten: word => store.isWritten(word), file: body => workAction(body, 'person'), now: clock() })
+    if (failed.length > 0) throw new Error(failed.join('; '))
+  }
   const workAction = async (body, as, trace = null, { kept = false } = {}) => {
     if (workDir === null) return { ok: false, status: 404, why: 'This board has no work store.' }
     if (workWriters === null && !workReads.has(body?.action)) return { ok: false, status: 409, why: `This board only shows. Change the work on the board that delivers: http://${HOST}:${recordingPort}/` }
@@ -2214,7 +2288,13 @@ async function main(args) {
     // F74 (chat 1's re-check): the put-down's push check asks git here, before the call enters the store's queue, for the one commit the
     // call is about (the checkpoint's); the API reads the answer, and none counts as not pushed.
     const pushedAhead = (await loops.run('put-down-push', () => pushedAheadOf(body))) ?? null
-    const done = await workApi(body, { ...ctx, ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
+    // Chat 1's core review of the combo (2026-11-30): the go-live line's git check (the branch on origin at its head, no worktree left) runs
+    // here too, before the queue and within LINE_GIT_MS; the API compares the answer for that branch, and none answers 503.
+    // Review 10: a call that leaves `branch` out means the step's own Branch (the API's fallback): read fresh here, so git is asked for it.
+    const lineBranch = lineRuns && body?.action === 'line' ? (typeof body?.branch === 'string' && body.branch.trim() !== '' ? body.branch.trim() : await lineStepBranch(body?.id)) : null
+    const lineGit = typeof lineBranch === 'string'
+      ? { branch: lineBranch, ...((await loops.run('line-git', () => lineGitOf({ branch: lineBranch }))) ?? { error: "the board's git did not answer in time" }) } : null
+    const done = await workApi(body, { ...ctx, ...(lineGit === null ? {} : { lineGit }), ...(as === undefined ? {} : { as }), ...(workWriters === null ? { onlyShows: true } : {}), ...(actionsFile === null ? {} : { actionsFile }), ...(pushedAhead === null ? {} : { isPushed: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.pushed : null), onMain: ({ commit }) => (commit === pushedAhead.commit ? pushedAhead.onMain : null) }) })
     trace?.mark('action')
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
@@ -2227,11 +2307,12 @@ async function main(args) {
       readState.reset()
     }
     // Part C: a new asset request starts at once when its provider is free (the queue's own loop looks every 15 s too).
-    if (done.ok && body?.action === 'asset') void lookAtAssets()
+    // B1718: started here, run on after the answer: no part of the call (callTrace.mjs `outsideCall`).
+    if (done.ok && body?.action === 'asset') outsideCall(() => void lookAtAssets())
     if (done.ok && done.result.check !== undefined) {
       const { id, branch, result, merged, touches, cut } = done.result.check
       // B304: the repositories the board knows; the check finds the one the step's work is in among them.
-      void runCheck({ id, branch, result, merged, touches, cut, repos: knownRepos() })
+      outsideCall(() => void runCheck({ id, branch, result, merged, touches, cut, repos: knownRepos() }))
     }
     return done
   }
@@ -2278,8 +2359,10 @@ async function main(args) {
   // moves), never `assets` beside the store by itself.
   const assetsRead = workDir === null ? null : assetReader(resolve(HERE, assetsOf(config)))
   // B467: a folder of requests that cannot be read is shown as a failed loop, and the state goes on without the requests.
+  // Review 10: the step's Branch read fresh for a `work line` call without `branch`; set once the line's reads are made.
+  let lineStepBranch = async () => null
   // B1612: and the go-live that runs now (its lock), which holds the pause's Safe.
-  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
+  const withAssets = async sources => ({ ...sources, goLive: goLiveNow(join(HERE, 'data'), clock()), lineAwake: lineRuns ? awakeRecordOf(gapsNow(store, clock())) : null, assets: assetsRead === null ? [] : await assetsRead().catch(error => { loops.failed('asset-requests', error); return [] }), assetSeconds: assetSecondsNow(),
     // P3: the go-live line, for the place a step in it shows ("in the go-live line, place 2").
     // Chat 1's re-check of the combo: the line read as the runner's other reads are (goliveRunner.mjs lineReads): a busy file tried again, a
     // failure shown until the next good read clears it.
@@ -2301,8 +2384,10 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async (file, parse = JSON.parse) => {
+  const kept = async (file, parse = JSON.parse, report = null) => {
     const read = await readKept(file, clock(), undefined, { parse })
+    // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
+    report?.({ missing: read.missing === true })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -2322,8 +2407,11 @@ async function main(args) {
   let demoMods = () => null
   // Stability numbers (task 4): the demo's made-up days.
   let demoStability = () => null
+  // Away part 6: the demo's made-up summary of the last Away and its Seen (fixtures/demo.mjs, DEMO ONLY), or null.
+  let demoBack = null
   if (isDemo) {
-    const { demoSources, demoStability: madeUpDays, demoSupervisor: madeUp, ROOTS } = await import('./fixtures/demo.mjs')
+    const { demoSources, demoStability: madeUpDays, demoSupervisor: madeUp, demoAwayBack, ROOTS } = await import('./fixtures/demo.mjs')
+    demoBack = demoAwayBack(clock)
     demoStability = madeUpDays
     config.pictureRoots = ROOTS
     store = memoryStore()
@@ -2342,7 +2430,7 @@ async function main(args) {
         const accountNow = account === null ? null : await loops.run('app-account', () => account.read())
         // B1283, chat 1's review (the deadlock): the ask is filed and kept AFTER the read, not awaited: it writes through the work API,
         // whose write waits for a state read, which is this read.
-        if (account !== null && !isShowOnly) void loops.run('app-account-ask', () => account.tend())
+        if (account !== null && !isShowOnly) runLater('app-account-ask', () => account.tend())
         if (accountNow?.away === true && !isShowOnly) await loops.run('app-account-import', () => account.importMissing())
       })
       // B1579: the loop hands the thread only these small results it keeps itself; the thread reads the sources (src/stateBuild.mjs).
@@ -2390,6 +2478,8 @@ async function main(args) {
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
   // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
   const canRestart = typeof process.send === 'function'
+  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
+  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
   if (canRestart) process.on('disconnect', () => process.exit(0))
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
@@ -2419,7 +2509,7 @@ async function main(args) {
       // background (stale while revalidate), never reset: a reset would make the chat's next `work next` wait for a whole read.
       // Chat 1's third review: only while the kept state still lacks the session (a take, hands or typed call often waited for a
       // read that shows it), and as a loop, so one failed read shows until the next good one and no longer.
-      if (body !== null && typeof body === 'object' && movedBodies.delete(body) && isUnknownSession(body, readState.last() ?? {})) void loops.run('state-revalidate', () => readState.revalidate())
+      if (body !== null && typeof body === 'object' && movedBodies.delete(body) && isUnknownSession(body, readState.last() ?? {})) runLater('state-revalidate', () => readState.revalidate())
     }
   }
   // B319: the Workers mod this folder carries against the one the PC runs (one per PC, for every project's board).
@@ -2525,11 +2615,14 @@ async function main(args) {
     if (checked?.ok === true) hearing?.heard(clock())
     const entryAfter = checked?.ok === true && reports !== null ? reports.get(checked.chat) : undefined
     // T13: a kept report is written to data/reports.json a moment later.
-    if (entryAfter !== entryBefore) reportsSave?.changed()
+    if (entryAfter !== entryBefore) outsideCall(() => reportsSave?.changed())
     const after = entryAfter?.state ?? null
     if (before !== 'idle' && after === 'idle') {
       readState.reset()
       void reconcileSoon()
+    } else if (checked?.ok === true && hasCompactingMoved(entryBefore, entryAfter)) {
+      // B1653: a compaction that began or ended reaches the page as fast as a turn's end; it starts nothing (no hand-out, no word).
+      readState.reset()
     }
     // The wait line (T22, the signals lead's decision of 2026-11-02): what the lines saw (a turn that ended) is kept on its word at
     // the moment the report moves (its state, the turn it began, the word it runs on), not only every 30 s; never on the 5-second
@@ -2768,6 +2861,8 @@ async function main(args) {
   const readingsOnDisk = async () => (READINGS_FILE === null ? [] : keptReadingsForWrite(READINGS_FILE))
   // B1707 (chat 1's review of 8929fb65): a read that failed builds the state with the last readings read successfully.
   const readingsKept = readingsKeeper(readingsOnDisk)
+  // B1725: what the board keeps of a list of readings now (src/limits.mjs `keptReadings`), whose each is by the app's account as last read.
+  const keptNow = list => keptLimitReadings({ readings: list, seen: account?.now()?.seen ?? null, now: clock(), weekStopAt: config.weekStopAt, fiveHourStopAt: config.fiveHourStopAt })
   // Signals change 7 (B914, 2026-11-02): the board's own memory of when each worker's plan words changed (state.mjs
   // `planLineOf`), in memory as the asleep map was kept: a restart forgets it, which only makes the words look new.
   let planSeen = {}
@@ -2875,7 +2970,9 @@ async function main(args) {
     // Only the board that runs the loops writes; a copy beside it reads what that one kept.
     // B1707 (chat 1's review of 8929fb65): one loop run, so a failed read or write shows, and a look that read and needs no write
     // (or wrote) clears it.
-    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text) }))
+    // B1725 (chat 1's review, finding 5): the file is read again in the same run and merged with the build's readings, so a lookup the
+    // hand wrote meanwhile is never written over.
+    if (READINGS_FILE !== null && !isShowOnly) await loops.run('limit-readings', () => writeBackReadings({ look: readingsLook, now: state.limitReadings, write: text => writeAtomic(READINGS_FILE, text), reread: readingsOnDisk, merge: keptNow }))
     // B173: the Advisor's rounds as the clock has them, for the Advice & Chat tab.
     const rounds = { morningRound: config.morningRound, weeklyRound: config.weeklyRound, last: roundsKept, group: config.advisorSuggestions }
     // B132: whether the project has a game to run; the demo has its made-up one.
@@ -2900,7 +2997,7 @@ async function main(args) {
     } finally {
       mark.end()
     }
-  })), STATE_MS)
+  })), STATE_MS, undefined, { part: 'build' })
 
   // B185: what the workers' transcripts gained since the last look, read on from where it stopped; the past is read
   // at the first look. Tasks a worker reported are added to the list, and the list the chats read is written anew.
@@ -3046,7 +3143,27 @@ async function main(args) {
   let lag = null
   // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
   const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
-  const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
+  // Away part 6 ("I'm back"): the summary of the last Away, data/away-back.json, on the mode-writer board only (src/awayBack.mjs). Its
+  // records are read when an Away ends: the store and what needs the person (the state), the go-lives and the chats' history.
+  const awayBack = heavyMode === null ? null : awayBackKeeper({
+    file: join(HERE, 'data', 'away-back.json'), now: clock, log: line => console.log(line),
+    // The clean-up's review 4: the sleep read's thread marks a start it makes on the loop, as the sync's does.
+    block: marks.job('away summary').block,
+    // R1: the records in src/awayBack.mjs (awayBackRecords), so the last look and the listed workers are tested where they are chosen.
+    records: () => awayBackRecords({
+      work, readState, store,
+      text: async name => {
+        try {
+          return await readFile(join(HERE, 'data', name), 'utf8')
+        } catch (error) {
+          if (error?.code !== 'ENOENT') console.log(`Away's summary: data/${name} could not be read (${error?.code ?? error?.message}).`)
+          return null
+        }
+      },
+    }),
+  })
+  // S6 (PC plan): a test board runs none (WORKER_BOARD_CPU=off, given by tools/test.mjs; src/testApps.mjs cpuOff).
+  const cpu = isDemo || historyFrom !== undefined || config.project === '' || cpuOff(process.env) ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
     // 2026-10-19: the PC's cores, never the board's own, which a chat that started the board may have narrowed; and the
@@ -3061,6 +3178,9 @@ async function main(args) {
       awayKeepers?.sync(state.away, null)
       return written
     },
+    // Away part 6: an end of Away that cpu.json holds makes its summary, in the background (src/awayBack.mjs); the switch never waits.
+    // R2: the hearing's answer goes back (never awaited): null, nothing kept, and the limiter tells that end again at its next pass.
+    onEnded: ended => awayBack?.hear(ended),
     note: () => coreMapNote,
     awayNote: () => awayKeepers?.note() ?? null,
     awayInfo: () => awayKeepers?.info() ?? null,
@@ -3104,8 +3224,11 @@ async function main(args) {
     // Chat 1's core review of the combo: both reads tried again on a busy file, cleared on the page by a good read; an unreadable pause
     // file counts as paused (src/goliveRunner.mjs `lineReads`).
     const reads = lineReads({ pauseFile: join(workDir, PAUSE_FILE), readItem: id => readItemFile(workDir, id), loops })
+    lineStepBranch = reads.stepBranch
     const runner = goliveRunner({
       dataDir: join(HERE, 'data'), boardDir: HERE, now: clock,
+      // Review 6: the board's off stretches (the history's gap lines) are the line's record of sleeps: the landing's age in awake time.
+      gaps: () => gapsNow(store, clock()),
       paused: reads.paused,
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {
@@ -3113,8 +3236,24 @@ async function main(args) {
         if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
         return `${holder.by} lands ${holder.branch}`
       },
+      // Chat 1's core review of the combo: the pid that holds the landing lock now (null for none): a landing counts as running only while
+      // its own process also holds the lock, so a pid another program got after a restart never leaves the line on 'landing'.
+      // Review 9: the same rule as lockBusy: a lock not refreshed for STALE_LOCK_MS is nobody's, so a dead landing's pid, reused by another
+      // program after a restart, never counts as a running landing.
+      lockPid: () => lockPidOf(lockHolder(lockFile, clock())),
+      // Chat 1's small check, 2, and its read of the one-fact head, 2: the lock as it is (a landing without its pid on the item is found by
+      // the lock's -By, goliveRunner.mjs `lockPidFor`, by the same age rule).
+      lockHolder: () => lockHolder(lockFile, clock()),
+      // Chat 1's small check, 3: a step git gives no coverage answer for CANNOT_LOOKS looks in a row shows as a failure with its id and
+      // git's words, apart from the line's own loop (the others go on); cleared once every step has an answer again.
+      warn: (step, why) => (step === null ? loops.succeeded('golive-coverage') : loops.failed('golive-coverage', new Error(why))),
       // Chat 1's review (1): the step's state read fresh from its own file, never from the kept store read (30 s old, or a read in flight).
       stepState: reads.stepState,
+      // Part B's last check (2026-12-05, 2 and 3): the step's own History (a leftover item of a step the hand-out moved on), and the line's
+      // switch, the person's flow.json in the WORK store, read fresh at every look and before land.ps1 (never main()'s history store, which
+      // has no flow: the short check, 3): off, nothing new starts.
+      stepLeftLine: reads.stepLeftLine,
+      lineOn: lineSwitchOf(workDir),
       apply: lineApply({
         workAction,
         reset: () => {
@@ -3125,9 +3264,9 @@ async function main(args) {
     })
     const lookAtLine = () => {
       if (isClosing) return
-      void loops.run('golive-line', async () => {
+      runLater('golive-line', async () => {
         const done = await runner.pass()
-        if (done.did === 'error') throw new Error(`${done.step}: ${done.why}`)
+        if (done.did === 'error') throw new Error(typeof done.step === 'string' ? `${done.step}: ${done.why}` : String(done.why))
       })
     }
     setInterval(lookAtLine, LINE_EVERY_MS)
@@ -3259,7 +3398,8 @@ async function main(args) {
       const lanes = first !== 'kept' ? [] : last.chats ?? []
       const own = lanes.find(one => one.name === chat && !one.isLeftover)?.session ?? null
       const canRead = typeof own === 'string' && typeof config.transcripts === 'string' && /^[A-Za-z0-9_-]{1,120}$/.test(own)
-      const tail = canRead ? await readTail(join(config.transcripts, `${own}.jsonl`)) : null
+      // B1718: timed as the wait `transcript` for the work call under way, one read of its file.
+      const tail = canRead ? await timed(() => readTail(join(config.transcripts, `${own}.jsonl`)), { wait: 'transcript', op: 'read', file: `${own}.jsonl` }) : null
       let why = first
       if (first === 'kept' && canRead && tail === null) why = 'tail unread'
       else if (first === 'kept' && tail !== null) {
@@ -3287,7 +3427,7 @@ async function main(args) {
           }
         }
         const apply = how === 'kept' ? body => workAction(body, 'server', null, { kept: true }) : body => workAction(body, 'server')
-        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
+        return handOver({ lane: { ...lane, mod: typeof mod === 'string' ? mod : lane.mod }, state, dir: workDir, outbox: store, apply, config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), event, isPushed, wakes: wakeFacts(), landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })), landingsOf: () => landedLines({ dir: join(HERE, 'data') }), freshen })
       }
       let done
       try {
@@ -3298,7 +3438,9 @@ async function main(args) {
         done = await decideBy('kept failed')
       }
       if (done === null) return null
-      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null) {
+      // B1703: a take-back that failed at a turn's end fails no call: nothing was given, and the next pass takes the step back.
+      if (typeof done.failed === 'string') console.log(`Hand-over: ${done.failed}; the next pass tries again.`)
+      if (done.envelope !== null || done.decision.takeBack !== null || done.decision.give !== null || done.decision.net !== null || typeof done.failed === 'string') {
         work.reset?.()
         readState.reset()
       }
@@ -3343,7 +3485,8 @@ async function main(args) {
     else console.log(`Wake: could not wake ${who} at ${timeOf(attempt.verdictAt)}: ${triedWords([attempt], timeOf).join('; ')}.`)
   }
   const wakesChanged = () => {
-    wakesSave?.changed()
+    // B1718: the save's timer is armed outside any call (its file calls are no call's own).
+    outsideCall(() => wakesSave?.changed())
     readState.reset()
   }
   /** Change 4: the resume list while the person resumes (pause.mjs `pauseAnswer`), for the needs of case B.2. */
@@ -3606,7 +3749,7 @@ async function main(args) {
         asks: asksOf(stored.items),
       }
     },
-    readFolders: () => readAccountFolders(config.appSessions),
+    readFolders: () => readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }),
     writers: {
       wakes,
       saveWakes: async () => wakesChanged(),
@@ -4037,7 +4180,7 @@ async function main(args) {
       // background: the switch answers at once; a check running already, no partner chat or nothing open is skipped quietly).
       if (checked.key === 'autopilot' && checked.value === true && workDir !== null && !isShowOnly) {
         await loops.run('autopilot', async () => autopilotNow(await readState(), { sweep: true }))
-        void loops.run('autopilot', async () => { await obsoleteStart({ by: 'autopilot' }) })
+        runLater('autopilot', async () => { await obsoleteStart({ by: 'autopilot' }) })
       }
       return { ok: true, result: boardSettingsNow() }
     }),
@@ -4097,7 +4240,9 @@ async function main(args) {
       return setupAction(setupFile, body, { config, checks: providerChecks, now: clock() })
     }),
     ...retroActions(),
-    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
+    // Away part 6: the summary of the last Away, and the person's Seen (null and 409 on a board that keeps none).
+    ...awayBackRoutes(demoBack ?? awayBack),
+    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, it shows the history of another board, or it is a test board (WORKER_BOARD_CPU=off).' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
       if (isDemo || isShowOnly || dataOf(config) === null) return { ok: false, status: 409, why: 'This board keeps no home files: its data is in the project folder.' }
@@ -4203,7 +4348,7 @@ async function main(args) {
       return path === null ? { ok: false, status: 409, why: 'Too many pictures in this minute: wait a minute.' } : { ok: true, result: { path } }
     },
     // B1668: `isOnce` (the board's own calls, never the page's): the caller never sends this word again, so one that can't be written is kept.
-    say: sayNow = async (body, { isOnce = false } = {}) => {
+    say: sayNow = async (body, { isOnce = false, clickOf = null } = {}) => {
       // Reactive board, brief P4a: a plain word of the page (the talk's Send, Talk to Main, the re-check) that carries a click id
       // is queued once: the same id again answers the first word and queues no second. Its one line goes to the actions log.
       const click = clickIdOf(body)
@@ -4214,8 +4359,17 @@ async function main(args) {
           if (before !== null && typeof before.hash === 'string' && before.hash !== bodyHash(body)) return CLASH
           if (before !== null && typeof before.word === 'string') return { ok: true, message: { id: before.word, again: true } }
           const via = ['talk-send', 'main-talk-send', 'recheck', 'nudge', 'ask-pictures', 'recommend'].includes(body.via) ? body.via : 'say'
+          // B1704: a word of this click is on file already (the board ended before the click's record was written): that word
+          // is the answer, so the line is never sent twice. Other input under the click was refused above only when its record
+          // was there; here the word's own hash says it.
+          const sent = store.outbox().find(word => word.click === click)
+          if (sent !== undefined) {
+            if (typeof sent.inputHash === 'string' && sent.inputHash !== bodyHash(body)) return CLASH
+            await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: sent.id })
+            return { ok: true, message: { id: sent.id, again: true } }
+          }
           // Reactive board, brief P4c: a free message of the person (no command) keeps its kind on its word, so its line is drawn where its button was.
-          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined })
+          const done = await sayNow({ ...body, click: undefined, via: undefined, free: FREE_OF_VIA[body.via], freeAbout: typeof body.freeAbout === 'string' ? body.freeAbout.slice(0, 120) : undefined }, { clickOf: { click, hash: bodyHash(body) } })
           if (done.ok && typeof done.message?.id === 'string') {
             await clicks.put({ click, via, key: null, route: null, hash: bodyHash(body), at: clock(), word: done.message.id })
             if (logClick !== null) await logClick({ via, action: 'say', id: null, click })
@@ -4274,8 +4428,10 @@ async function main(args) {
         readState.reset()
         return ticked
       }
-      // B298: a line to a chat is filed as an instruction first and carries its id.
+      // B298: a line to a chat carries an instruction id. B1704: the id is only reserved; the instruction is filed once the word is on file.
       message = await withInstruction(message, body => workAction(body, 'person'))
+      // B1704: the word keeps its click and the hash of its input, so a Send again after a stop finds it (no second word).
+      if (clickOf !== null) message = { ...message, click: clickOf.click, inputHash: clickOf.hash }
       // B769: Stop task and Remove worker go by code for a worker whose mod can (told at its next tool call), and a
       // remove also for one whose chat does not run (a hand closes it); else the main chat does them, as before.
       if (message.command === 'stop' || message.command === 'remove') {
@@ -4285,6 +4441,8 @@ async function main(args) {
         if (isNew || isOff) message = { ...message, byCode: true }
       }
       await (isOnce ? store.sayKept([message]) : store.say(message))
+      // B1704: the word is on file: now its instruction. A failure never fails the send; the look files it again.
+      if (typeof message.instruction === 'string') await fileTypedInstructions().catch(error => loops.failed('typed-instructions', error))
       // Sent to a chat that is not running: signals change 4, the wake procedure wakes it (src/wake.mjs), no start word.
       // What was sent shows at once.
       readState.reset()
@@ -4481,7 +4639,7 @@ async function main(args) {
       if (done.ok && body?.action === 'resume-all' && !isShowOnly) {
         const state = await readState()
         // T13 part 4, change 4: and the wake's minute at once (a launch when no chat runs; the hands wake the rest).
-        void loops.run('opener', () => wakePass(state))
+        runLater('opener', () => wakePass(state))
         const main = resumeTypeTo(state)
         const typed = main === null ? null : await sayNow({ to: main, command: 'resume' }, { isOnce: true })
         return { ok: true, result: { ...done.result, typed: typed?.ok === true } }
@@ -4540,6 +4698,12 @@ async function main(args) {
       if (!checked.ok) return checked
       // Redesign Part 1: the take is the mod's 5-second ping, and carries its report (from 0.19.0). Part 2: an idle one hands out.
       keepReport(body, checked, () => noteReport(reports, body, checked, clock(), appOfShown(takeState, checked)))
+      // B1653 (chat 1's review, 1): a chat that compacts takes with `hold` (Workers mod 0.43.0): it types nothing in now, so nothing is
+      // handed out (its words and its envelope wait here) and the answer is the statuses alone, so its own Workers pane stays current.
+      if (body?.hold === true) {
+        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock() })
+        return { ok: true, result: { messages: [], startedAt, ...(statuses.length === 0 ? {} : { statuses }) } }
+      }
       // The review of Pause 2: while the person pauses no chat takes what would start a turn; only the board's own
       // "resume" to the main chat goes. The rest waits in the outbox, held until the resume (2026-10-19: Resume all, no
       // longer running: while resuming every line goes, so an answer to a chat that has not started reaches it).
@@ -4700,7 +4864,8 @@ async function main(args) {
       }
       const removed = removing.length === 0 ? [] : await store.takeHands(checked.chat, clock(), keep, message => removing.includes(message.id))
       // B768: a lookup of the limits when the newest reading is old, to one chat that may (its mod says `can: ['usage']`).
-      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock() })
+      // B1725 point 9: and soon after a switch of the app's account, until the account in use has a reading of its own.
+      const usage = can.has('usage') && READINGS_FILE !== null && !isShowOnly && usageDue({ readings: state.limitReadings ?? [], givenAt: usageGivenAt, now: clock(), seen: state.account?.seen ?? null })
       if (usage) usageGivenAt = clock()
       // The Product owner (2026-10-31): its start, wake and resume go first: the person waits for its talk.
       const { jobs, back } = handJobs({ caller: checked.chat, taken, lanes, now: clock(), spawn, usage, canSend, first: state.productOwner?.name ?? null })
@@ -4915,14 +5080,16 @@ async function main(args) {
       const givenBack = back.length === 0 ? 0 : await store.back(store.outbox().filter(one => back.includes(one.id) && one.state === 'taken' && one.takenBy === checked.chat).map(one => one.id), checked.chat, clock(), doubt)
       const late = sent.length === 0 ? 0 : await store.deliveredLate(sent, checked.chat, clock())
       if (givenBack + late > 0) readState.reset()
-      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): the newest reading of each
-      // window in the project's limit-readings file, which every reading of the state takes in.
+      // B768: a lookup of the limits by code is kept as the supervisor's lookups are (B640): in the project's limit-readings file, which
+      // every reading of the state takes in (B1725: by account, src/limits.mjs `keptReadings`; whose it is, the next build tells).
       for (const [id, text] of Object.entries(texts)) {
         const reading = READINGS_FILE === null || isShowOnly ? null : readingOfAnswer(text, Number(id.slice('usage:'.length)) || clock())
         if (reading === null) continue
         // B1707 (chat 1's review of 8929fb65): the read and the write in one loop run: a failure shows and skips this reading, and
         // never stops what the hand reports (its words are settled below).
-        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(newestPerWindow([...(await readingsOnDisk()), reading]))))
+        // B1725 (chat 1's review, finding 1): stamped with the hand-out time, and when it arrived: whose it is needs the app on one
+        // account from a minute before the one until a minute after the other.
+        await loops.run('limit-readings', async () => writeAtomic(READINGS_FILE, JSON.stringify(keptNow([...(await readingsOnDisk()), { ...reading, gotAt: Math.max(reading.at, clock()) }]))))
         readState.reset()
       }
       // B847: one line in board.log for each replaced chat archived (or refused, with why); the lane leaves the leftovers.
@@ -5236,12 +5403,18 @@ async function main(args) {
     const look = () => isClosing ? Promise.resolve() : loops.single('look', () => ownsLoops().then(async owns => {
       // B488: a board process that does not run the loops reads what the one that does has written, and shows it.
       if (!owns) {
-        await store.reload?.()
-        readState.reset()
+        // B1717: a file that could not be read keeps what was known and shows in this loop; what was read is shown all the same.
+        try {
+          await store.reload?.()
+        } finally {
+          readState.reset()
+        }
         return
       }
       // B1668: the words no sender sends again and that could not be written are written again; until then nobody can take them.
       await loops.run('kept-words', () => store.writeKept())
+      // B1704: a loop of its own: the instruction of each typed word that is on file and has none yet (a failed filing, or a stop in between).
+      await loops.run('typed-instructions', () => fileTypedInstructions())
       const state = await readState()
       await tick(store, state, clock())
       // B446: a loop of its own: its failure shows and is logged, and the look goes on.
@@ -5348,7 +5521,7 @@ async function main(args) {
           const due = (state.sideWordsDue ?? []).filter(one => sideWordOf(store.outbox(), sideKeyOf(one.id, one.wait)) === null)
           if (due.length > 0) {
             const chats = sideChatsOf((await readHead(localFile(config, SIDE_CHATS_FILE), 16 * 1024).catch(error => { loops.failed('side-chats', error); return null }))?.text ?? '')
-            const folders = await readAccountFolders(config.appSessions).catch(error => { loops.failed('side-chats-folders', error); return null })
+            const folders = await readAccountFolders(config.appSessions, { keep: appChatsKeptOf(config) }).catch(error => { loops.failed('side-chats-folders', error); return null })
             const whereOf = folders === null ? null : id => listedWhere(id, folders, { account: state.account?.board ?? null })
             for (const one of due) {
               if (sideWordOf(store.outbox(), sideKeyOf(one.id, one.wait)) !== null) continue
@@ -5493,25 +5666,23 @@ async function main(args) {
         // Autopilot (2026-10-31): the board routes the open asks, takes the advice, wakes the main chat for its asks and hands on
         // what waited too long (src/work/autopilot.mjs); on its own, so a failure stops no delivery.
         await loops.run('autopilot', () => autopilotNow(state))
-        const done = await deliverWork({
-          state, dir: workDir, assetsDir, outbox: store, apply: body => workAction(body, 'server'), now: clock(), maxChars: config.maxMessageChars,
-          newId: () => randomBytes(8).toString('hex'), keep,
-        })
-        if (done.moved.length + done.sent.length + done.withdrawn.length + done.closed.length > 0) {
+        // T8.5: the sequence's events at the refresh (a ready task for a free worker, the check's end, a pause or a resume,
+        // a limit, a new mod, a report gone idle, the net), for every worker on it, after the delivery; on its own, so a failure
+        // stops no delivery. B1703 (handoverBoard.mjs `deliverAndPass`): a failed delivery no longer keeps the pass from running, and
+        // still fails this look; the pass's failures show as the loop's, after the reads are reset.
+        const resetReads = () => {
           work.reset?.()
           readState.reset()
         }
-        // T8.5: the sequence's events at the refresh (a ready task for a free worker, the check's end, a pause or a resume,
-        // a limit, a new mod, a report gone idle, the net), for every worker on it; on its own, so a failure stops no delivery.
-        if (config.handover === 'sequence') {
-          await loops.run('handover', async () => {
-            const passed = await handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => runningLanding({ dir: join(HERE, 'data'), now: clock() }), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) })
-            if (passed.wrote > 0) {
-              work.reset?.()
-              readState.reset()
-            }
-          })
-        }
+        await deliverAndPass({
+          deliver: () => deliverWork({
+            state, dir: workDir, assetsDir, outbox: store, apply: body => workAction(body, 'server'), now: clock(), maxChars: config.maxMessageChars,
+            newId: () => randomBytes(8).toString('hex'), keep,
+          }),
+          reset: resetReads,
+          runPass: config.handover !== 'sequence' ? null : pass => loops.run('handover', pass),
+          pass: async () => handoverPass({ state: await readState(), dir: workDir, outbox: store, apply: body => workAction(body, 'server'), config, installed: (await modNow())?.installed ?? null, now: clock(), newId: () => randomBytes(8).toString('hex'), isPushed, wakes: wakeFacts(), landingNow: () => waitPart('lock', () => runningLanding({ dir: join(HERE, 'data'), now: clock() })), landingsOf: () => landedLines({ dir: join(HERE, 'data') }) }),
+        })
         loops.succeeded('reconcile')
         // P5 (2026-11-09): every item on the person's lists re-checks itself with a test the board already has (an ask whose step ended, a wake line
         // of a chat that ran since, a Supervisor's alarm whose incidents are over); what is not true comes down with a record of why. On its own,
@@ -5619,10 +5790,15 @@ async function main(args) {
           }
           return done
         },
-        wake: async ({ chat, id, text, key }) => sendOnce({
-          dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
-          now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
-        }),
+        // B1705: a word that could not be written is a wake that failed (the loop tells it and tries again), never "woken before".
+        wake: async ({ chat, id, text, key }) => {
+          const { message, failed } = await sendWord({
+            dir: workDir, key: `sync ${key}`, words: { ...workWords(chat, id, text), kind: 'sync', syncKey: key }, outbox: store, state: await readState(),
+            now: clock(), maxChars: config.maxMessageChars, newId: () => randomBytes(8).toString('hex'), keep,
+          })
+          if (failed !== null) throw new Error(`its word could not be written: ${failed}`)
+          return message
+        },
         // B1693 (chat 1's review): old-hold's failed words closed as dropped before its note to Main; false when one could not be (taken or
         // sent again meanwhile): the rule decides anew at its next look.
         closeWords: async (ids, why) => {
@@ -5691,6 +5867,7 @@ async function main(args) {
         now: clock,
         // B482, B488: the list runs where the loops run (ownsLoops, above); a board without the lock runs it as its own
         owns: ownsLoops,
+        heldByOther: ownsLoops.heldByOther,
         loops,
         closing: () => isClosing,
         settings: config,
@@ -5709,7 +5886,9 @@ function keepBoard(args) {
   // and gives it to its child as its output; its own lines go there too. Without the flag the output is the keeper's own (the old
   // detached spawn gave it the log).
   const isOwnLog = args.includes('--log')
-  const passed = args.filter(arg => arg !== '--log')
+  // F134: `--owner <pid>` on a test's demo board: only this keeper reads it (src/testOwner.mjs); the board never gets the word.
+  const owner = ownerRule({ args: args.filter(arg => arg !== '--log'), say: line => say(line) })
+  const passed = owner.rest
   const logFile = join(HERE, 'data', 'board.log')
   const openLog = () => {
     try {
@@ -5742,6 +5921,10 @@ function keepBoard(args) {
     },
     done: code => process.exit(code),
     say,
+  })
+  owner.start(() => {
+    keeper.stop()
+    process.exit(0)
   })
   for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
     process.on(signal, () => {

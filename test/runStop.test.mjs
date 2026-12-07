@@ -2,6 +2,7 @@
 // it: the reporter's lines (GOLIVE_EVENTS), how long no file has ended, and `--stopped`, which reads both after the stop.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -11,10 +12,12 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
-import { gatePassed } from '../src/landing.mjs'
+import { nextStep, runResult } from '../src/compareWithMain.mjs'
+import { dailyOf } from '../src/goliveDaily.mjs'
+import { gatePassed, gateVerdict } from '../src/landing.mjs'
 import { OWN_QUIET_MS, quietTime, stopKind } from '../src/runStop.mjs'
-import { endings } from '../src/testEvents.mjs'
-import { cliOf, openFiles, runTests, stoppedRun } from '../tools/test.mjs'
+import { endings, ownFailures, readRun } from '../src/testEvents.mjs'
+import { cliOf, openFiles, runTests, startedFiles, stoppedRun, writeOpen } from '../tools/test.mjs'
 
 // As test/testRun.test.mjs: runTests is judged on its own here, never inside the fence of the run around it.
 for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES']) delete process.env[name]
@@ -223,7 +226,10 @@ test('runTests keeps the lines of its reporter where it is told, and beside them
   // Six looks of a minute since the 6th read, and the look after the sleep, which counts as one beat (5 ms).
   assert.equal(readFileSync(`${eventsFile}.quiet`, 'utf8'), String(6 * MIN + 5))
   assert.equal(endings(readFileSync(eventsFile, 'utf8')), 2, 'the lines are still there')
-  assert.deepEqual(stoppedRun(eventsFile, dir), { open: [], quietMs: 6 * MIN + 5 })
+  // Read one look (5 ms) after what was written down, by a fixed time, so a slow PC cannot make that look old.
+  const { at } = JSON.parse(readFileSync(`${eventsFile}.open`, 'utf8'))
+  const { lookMs, ...stopped } = stoppedRun(eventsFile, dir, at + 5)
+  assert.deepEqual([stopped, lookMs], [{ open: [], quietMs: 6 * MIN + 5 }, 5], `${lookMs}`)
 }))
 
 // Mutants: the paths not from the folder, the tests left out, a missing file that throws, an unread quiet time as 0.
@@ -241,15 +247,15 @@ test('node tools/test.mjs --stopped=<file> says which files were still open, as 
     return JSON.parse(ran.stdout)
   }
   const open = [{ file: B, tests: ['hangs'] }]
-  assert.deepEqual(asked(file), { open, quietMs: null })
+  assert.deepEqual(asked(file), { open, quietMs: null, lookMs: null })
   writeFileSync(`${file}.quiet`, '300000')
-  assert.deepEqual(asked(file), { open, quietMs: 300000 })
+  assert.deepEqual(asked(file), { open, quietMs: 300000, lookMs: null })
   // Cut off by the stop.
   for (const cut of ['', 'x']) {
     writeFileSync(`${file}.quiet`, cut)
     assert.equal(stoppedRun(file, dir).quietMs, null, `"${cut}"`)
   }
-  assert.deepEqual(asked(join(dir, 'gone.jsonl')), { open: [], quietMs: null })
+  assert.deepEqual(asked(join(dir, 'gone.jsonl')), { open: [], quietMs: null, lookMs: null })
 }))
 
 // Mutants: the variable ignored, or left in the environment of the tests.
@@ -263,6 +269,245 @@ test('the real case: GOLIVE_EVENTS names the file of the reporter\'s lines, whic
   assert.ok(existsSync(file))
   assert.equal(endings(readFileSync(file, 'utf8')), 2, 'its test and the file')
   assert.deepEqual(stoppedRun(file, dir).open, [])
+}))
+
+const WINDOWS = process.platform !== 'win32' && 'taskkill is Windows only'
+/** A test file that hangs at its top level, and says its process id in `<name>.pid`. */
+const hangs = name => `import { renameSync, writeFileSync } from 'node:fs'\nwriteFileSync('${name}.new', String(process.pid))\nrenameSync('${name}.new', '${name}.pid')\nsetInterval(() => {}, 1000)\nawait new Promise(() => {})\n`
+/**
+ * A real run of `files` (name -> text) that its watchdog stops, with the race of F135 made every time: the stop reaches only the process of the test file
+ * `first`, so node's own runner sees that file end and goes on. It is ended by itself, or (`rest`) with what is left as soon as it has written that end.
+ * The watchdog's clock stands still until every hanging file is there and `began(lines)` is true, so nothing here waits for a time.
+ * `{ code, text, eventsFile }`, what the run printed and where its lines are.
+ */
+async function stoppedLate(dir, files, { first, rest = false, began = () => true, cores = 8 }) {
+  for (const [name, body] of Object.entries(files)) writeFileSync(join(dir, name), body)
+  const eventsFile = join(dir, 'events.jsonl')
+  const linesSoFar = () => (existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8') : '')
+  const pidOf = name => Number(readFileSync(join(dir, `${name}.pid`), 'utf8'))
+  const hanging = Object.keys(files).filter(name => files[name] === hangs(name))
+  let time = 0
+  const now = () => {
+    if (hanging.every(name => existsSync(join(dir, `${name}.pid`))) && began(linesSoFar())) time += 100
+    return time
+  }
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  let [text, own, watch] = ['', null, null]
+  const start = (program, args, options) => {
+    const child = spawn(program, args, { ...options, env })
+    own = child.pid
+    // Whom the stop ends (and with what it starts): only that file's process, once it is there.
+    Object.defineProperty(child, 'pid', { get: () => (existsSync(join(dir, `${first}.pid`)) ? pidOf(first) : own) })
+    // The rest of the stop, a moment later: once the runner has written that the first one ended.
+    if (rest) watch = setInterval(() => {
+      if (!linesSoFar().split('\n').some(line => line.includes('"at":"end"') && line.includes(first) && line.includes('"test":null'))) return
+      clearInterval(watch)
+      spawnSync('taskkill', ['/pid', String(own), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    }, 10)
+    return child
+  }
+  const out = { write: (chunk) => { text += String(chunk) } }
+  try {
+    // No list of boards, so nothing but that is ended (stopInside).
+    const code = await runTests({ files: Object.keys(files), cores, start, setPriority: () => {}, stallMs: 1000, watchMs: 20, now, out, err: out, cwd: dir, env: { WORKER_BOARD_HOME: join(dir, 'no-boards') }, eventsFile })
+    return { code, text, eventsFile }
+  } finally {
+    clearInterval(watch)
+    for (const name of hanging) {
+      try {
+        process.kill(pidOf(name))
+      } catch {
+        // ended already
+      }
+    }
+  }
+}
+
+// F135 (B422's go-live, 2026-12-01): the stop ends a hanging file, and node's runner goes on to its summary before it is ended itself. Mutants: a run
+// that stalled says which files failed as a whole, what was open is read after the stop again, nothing is written down right before the stop.
+test("F135, the real run: node's runner still writes its whole summary after the watchdog's stop, and all that counts is the stop: no file failed as a whole, the file that hung was open, and its change's own hang is its fault", { timeout: 60_000, skip: WINDOWS }, () => inFolder(async (dir) => {
+  // One file at a time: the third starts only after the stop, so it was never open.
+  const [ENDED, HUNG, NEXT] = ['a-ended.test.mjs', 'b-hung.test.mjs', 'c-next.test.mjs']
+  const { code, text, eventsFile } = await stoppedLate(dir, { [ENDED]: "import test from 'node:test'\ntest('a', () => { process.exit(3) })\n", [HUNG]: hangs(HUNG), [NEXT]: "import test from 'node:test'\ntest('next', () => {})\n" },
+    { first: HUNG, began: lines => ownFailures(lines).length > 0, cores: 2 })
+  const lines = readFileSync(eventsFile, 'utf8')
+  const verdict = gateVerdict(text, 'board', code)
+  // The race is there: its words come after the stop's, its lines are whole, and by them nothing is open.
+  assert.match(text.slice(text.indexOf('\nstalled: ')), /^ℹ fail 2$/m)
+  assert.deepEqual([readRun(lines).whole, openFiles(lines), ownFailures(lines).map(one => one.why)], [true, [], ['end']])
+  assert.equal(startedFiles(lines).some(one => one.endsWith(NEXT)), true, 'it started, after the stop')
+  assert.deepEqual([code, verdict.stop, verdict.files], [1, 'stall', undefined])
+  assert.match(verdict.why, /files still open: b-hung\.test\.mjs \(at its top level\)/)
+  assert.doesNotMatch(text, /failed as a whole/)
+  const { open } = stoppedRun(eventsFile, dir)
+  assert.deepEqual(open, [{ file: HUNG, tests: [] }])
+  const kind = changed => stopKind({ main: true, by: 'stall', open: open.map(one => one.file), changed }).kind
+  assert.deepEqual([kind([HUNG]), kind([ENDED])], ['own-gate', 'could-not-check'])
+  // Nothing compares or excuses it, whole lines or not.
+  const result = runResult({ verdict, events: lines, file: HUNG, open: [HUNG], changed: [] })
+  assert.deepEqual([result.stop, result.cause, nextStep({ alone: result }).step], ['stall', 'pc', 'could-not-check'])
+  assert.equal(nextStep({ alone: { ...result, stop: null, run: readRun('{"at":"fail","run":"r","file":"x","case":["a"],"late":true}\n{"at":"summary","run":"r","tests":1}\n') }, main: result }).why, "it could not be compared with main: main's run was stopped")
+  assert.equal(dailyOf({ day: '2026-12-01', output: text, verdict, events: lines, open: open.map(one => one.file) }).result, 'none')
+}))
+
+// Mutants: as above.
+test("F135, the real run: of two files that hung, the stop ends the other one first, and node's runner writes that before it is ended: both were open, so it is not the fault of the change that has only the second", { timeout: 60_000, skip: WINDOWS }, () => inFolder(async (dir) => {
+  const [OTHER, OWN] = ['b-other.test.mjs', 'c-own.test.mjs']
+  const { code, text, eventsFile } = await stoppedLate(dir, { [OTHER]: hangs(OTHER), [OWN]: hangs(OWN) }, { first: OTHER, rest: true })
+  assert.deepEqual(openFiles(readFileSync(eventsFile, 'utf8')).map(one => one.file.split(/[\\/]/).at(-1)), [OWN], 'the race is there: by its lines only that one is open')
+  assert.equal(gateVerdict(text, 'board', code).stop, 'stall')
+  const open = stoppedRun(eventsFile, dir).open.map(one => one.file)
+  assert.deepEqual(open, [OTHER, OWN])
+  assert.equal(stopKind({ main: true, by: 'stall', open, changed: [OWN] }).kind, 'could-not-check')
+}))
+
+/** A reporter's line of `name` in `dir`, with its line end. */
+const eventLine = (dir, at, name, test = null) => `${JSON.stringify({ at, file: join(dir, name), test })}\n`
+
+// Mutants: each condition of a record that counts left out, a record beside the lines of another run, the one that was not moved into place read.
+test('F135: --stopped goes by what was written down only when that can be read, is whole and is of these very lines; else by the lines, as before', () => inFolder((dir) => {
+  const file = join(dir, 'events.jsonl')
+  const line = (...args) => eventLine(dir, ...args)
+  const before = line('start', 'a.mjs') + line('start', 'b.mjs') + line('start', 'b.mjs', 'hangs')
+  writeFileSync(file, before + line('end', 'a.mjs'))
+  const open = () => stoppedRun(file, dir).open
+  const [byLines, byRecord] = [[{ file: 'b.mjs', tests: ['hangs'] }], [{ file: 'a.mjs', tests: [] }, { file: 'b.mjs', tests: ['hangs'] }]]
+  assert.deepEqual(open(), byLines, 'nothing is written down')
+  writeOpen(file, Buffer.from(before), { stopping: true, everyMs: 30_000 })
+  assert.deepEqual(open(), byRecord)
+  assert.equal(existsSync(`${file}.open.new`), false, 'it was moved into place')
+  const text = readFileSync(`${file}.open`, 'utf8')
+  const good = JSON.parse(text)
+  const { at: _at, ...noTime } = good
+  for (const broken of [
+    '', text.slice(0, -30), 'null', '7', '[]', '{}', ...[
+      noTime, { ...good, at: 'now' }, { ...good, at: null }, { ...good, everyMs: 0 }, { ...good, everyMs: -1 }, { ...good, everyMs: '30000' }, { ...good, everyMs: null }, { ...good, stopping: 1 }, { ...good, stopping: undefined },
+      { ...good, bytes: 0, hash: createHash('sha256').digest('hex') }, { ...good, bytes: 1.5 }, { ...good, bytes: String(good.bytes) }, { ...good, bytes: good.bytes - 1 }, { ...good, bytes: good.bytes + 1 }, { ...good, hash: 'a'.repeat(64) }, { ...good, hash: undefined },
+      { ...good, open: undefined }, { ...good, open: {} }, { ...good, open: [null] }, { ...good, open: [{ file: 7, tests: [] }] }, { ...good, open: [{ file: 'a' }] },
+    ].map(one => JSON.stringify(one)),
+  ]) {
+    writeFileSync(`${file}.open`, broken)
+    assert.deepEqual([open(), stoppedRun(file, dir).lookMs], [byLines, null], broken)
+  }
+  // Of an earlier run with the same name: other lines, or more of them than this run has.
+  writeFileSync(`${file}.open`, text)
+  assert.deepEqual(open(), byRecord)
+  for (const lines of [line('start', 'b.mjs') + line('start', 'a.mjs') + line('start', 'c.mjs') + line('start', 'd.mjs'), line('start', 'a.mjs'), '']) {
+    writeFileSync(file, lines)
+    assert.deepEqual(open().map(one => one.file), openFiles(lines).map(one => one.file.split(/[\\/]/).at(-1)), lines)
+  }
+  // One that was never moved into place.
+  writeFileSync(file, before + line('end', 'a.mjs'))
+  rmSync(`${file}.open`)
+  writeFileSync(`${file}.open.new`, text)
+  assert.deepEqual(open(), byLines)
+}))
+
+// Mutants: what started since is left out, named twice, or also for the run's own stop; only the starts of tests; a look of any age, or of none, knows the
+// quiet time; one look is already too old; a time that has yet to come; an own stop that was long ago knows it no more; half a line counts.
+test('F135: at a look, what was open then counts, with every file that started since, whatever the lines say of their ends; right before its own stop exactly that; a look older than three looks knows no quiet time', () => inFolder((dir) => {
+  const file = join(dir, 'events.jsonl')
+  const line = (...args) => eventLine(dir, ...args)
+  const before = line('start', 'a.mjs') + line('start', 'b.mjs') + line('start', 'b.mjs', 'hangs') + line('start', 'done.mjs') + line('end', 'done.mjs')
+  // Several end between two looks, and others start and end: one by itself, one by the stop, nobody can tell which.
+  const after = line('end', 'a.mjs') + line('start', 'c.mjs') + line('start', 'c.mjs', 'one') + line('end', 'b.mjs') + line('end', 'c.mjs') + line('start', 'd.mjs') + line('start', 'a.mjs', 'again') + line('start', 'b.mjs')
+  writeFileSync(`${file}.quiet`, '300000')
+  const keep = (stopping, at = 1_000_000, lines = before) => {
+    writeFileSync(file, lines)
+    writeOpen(file, readFileSync(file), { stopping, everyMs: 30_000, at })
+    writeFileSync(file, before + after)
+  }
+  const names = now => stoppedRun(file, dir, now).open.map(one => `${one.file}${one.tests.map(name => ` ${name}`).join('')}`)
+  keep(false)
+  assert.deepEqual(names(1_000_000), ['a.mjs', 'b.mjs hangs', 'c.mjs', 'd.mjs'])
+  for (const [now, quietMs] of [[1_000_000, 300_000], [1_030_001, 300_000], [1_090_000, 300_000], [1_090_001, null], [9_000_000, null], [999_999, null]]) {
+    assert.deepEqual([stoppedRun(file, dir, now).quietMs, stoppedRun(file, dir, now).lookMs], [quietMs, now - 1_000_000], String(now))
+    assert.equal(names(now).length, 4, 'what was open does not depend on its age')
+  }
+  keep(true)
+  for (const now of [1_000_000, 9_000_000, 999_999]) assert.deepEqual([names(now), stoppedRun(file, dir, now).quietMs], [['a.mjs', 'b.mjs hangs'], 300_000], String(now))
+  // A start that was only half written at the look is one that came after it.
+  keep(false, 1_000_000, before + line('end', 'a.mjs') + line('start', 'c.mjs').slice(0, 15))
+  assert.deepEqual(names(1_000_000), ['b.mjs hangs', 'c.mjs', 'd.mjs'])
+  // Without a whole line there is nothing to write down.
+  rmSync(`${file}.open`)
+  for (const lines of ['', before.slice(0, 20)]) writeOpen(file, Buffer.from(lines), { stopping: true, everyMs: 30_000 })
+  assert.deepEqual([existsSync(`${file}.open`), existsSync(`${file}.open.new`)], [false, false])
+  assert.deepEqual(startedFiles(`${before}{"at":"st\nnull\n7\n{"at":"start","file":7,"test":null}\n{"at":"start","file":"x"}\n${line('end', 'only ended.mjs')}${line('start', 'only a test.mjs', 'one')}${after}`).map(one => one.split(/[\\/]/).at(-1)), ['a.mjs', 'b.mjs', 'done.mjs', 'x', 'c.mjs', 'd.mjs'])
+  assert.deepEqual(startedFiles(undefined), [])
+}))
+
+// Mutants: what an earlier run left is kept, nothing is written at a look, the look says that the run stops itself, a fault ends the run, is said at
+// every look or not at all; it is also done in the temporary folder.
+test('F135: a run takes away what an earlier one of the same name left, writes down what is open at each look, and goes on when that cannot be done, which it says once', { timeout: 30_000 }, async () => {
+  const play = (dir, at) => {
+    const eventsFile = join(dir, 'events.jsonl')
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    let [reads, text] = [0, '']
+    const now = () => {
+      reads += 1
+      at(reads, eventsFile)
+      if (reads === 12) setImmediate(() => child.emit('close', 0))
+      return reads * 1000
+    }
+    const out = { write: (chunk) => { text += String(chunk) } }
+    return runTests({ files: [A], cores: 2, start: () => child, setPriority: () => {}, watchMs: 5, now, out, err: out, cwd: dir, eventsFile }).then(code => ({ code, text, eventsFile }))
+  }
+  await inFolder(async (dir) => {
+    const seen = []
+    for (const end of ['.open', '.open.new']) writeFileSync(join(dir, `events.jsonl${end}`), 'of an earlier run')
+    const { code, text, eventsFile } = await play(dir, (reads, file) => {
+      if (reads === 2) seen.push(existsSync(`${file}.open`), existsSync(`${file}.open.new`))
+      if (reads === 4) writeFileSync(file, eventLine(dir, 'start', 'a.mjs'))
+      if (reads === 7) seen.push(JSON.parse(readFileSync(`${file}.open`, 'utf8')))
+      if (reads === 8) appendFileSync(file, eventLine(dir, 'start', 'b.mjs'))
+    })
+    const [left, leftNew, first] = seen
+    const last = JSON.parse(readFileSync(`${eventsFile}.open`, 'utf8'))
+    assert.deepEqual([left, leftNew], [false, false])
+    assert.deepEqual([first, last].map(one => one.open.map(each => each.file)), [[join(dir, 'a.mjs')], [join(dir, 'a.mjs'), join(dir, 'b.mjs')]])
+    assert.deepEqual([last.stopping, last.everyMs, Math.abs(Date.now() - last.at) < MIN], [false, 5, true])
+    assert.deepEqual([code, text.includes('note:')], [0, false], text)
+  })
+  // Where it would be moved to, and where it is first written: a folder with something in it stands there.
+  for (const end of ['.open', '.open.new']) {
+    await inFolder(async (dir) => {
+      const { code, text } = await play(dir, (reads, file) => {
+        if (reads !== 4) return
+        writeFileSync(file, eventLine(dir, 'start', 'a.mjs'))
+        mkdirSync(join(`${file}${end}`, 'in it'), { recursive: true })
+      })
+      assert.equal(code, 0)
+      assert.deepEqual(text.split('\n').filter(line => line.startsWith('note: ')).map(line => line.replace(/\(.*?\)/, '(why)')), ['note: the open files could not be written down (why): a stop of this run may go by its lines'], text)
+    })
+  }
+  // And when what an earlier run left cannot be taken away.
+  await inFolder(async (dir) => {
+    mkdirSync(join(dir, 'events.jsonl.open', 'in it'), { recursive: true })
+    const { code, text } = await play(dir, () => {})
+    assert.deepEqual([code, text.split('note: the open files could not be written down').length - 1], [0, 1], text)
+  })
+})
+
+// Mutants: the record of the last look decides for a run that was not stopped (the daily run's open files).
+test('F135, the real run: in a run that ends by itself, what its last look wrote down changes nothing, though by that its file was still open', { timeout: 60_000 }, () => inFolder(async (dir) => {
+  // It ends once a look has written down that it is open (or after 20 s: a tool that writes nothing down must not keep the file open for good).
+  const name = 'x.test.mjs'
+  writeFileSync(join(dir, name), "import { existsSync } from 'node:fs'\nimport test from 'node:test'\ntest('waits for a look', async () => { for (const end = Date.now() + 20000; !existsSync('events.jsonl.open') && Date.now() < end;) await new Promise(done => setTimeout(done, 10)); throw new Error('no') })\n")
+  const eventsFile = join(dir, 'events.jsonl')
+  const { NODE_TEST_CONTEXT: _context, ...env } = process.env
+  let text = ''
+  const out = { write: (chunk) => { text += String(chunk) } }
+  // Looks so far apart that hardly ever one comes between the file's end and the run's.
+  const code = await runTests({ files: [name], cores: 2, start: (program, args, options) => spawn(program, args, { ...options, env }), setPriority: () => {}, watchMs: 400, out, err: out, cwd: dir, eventsFile })
+  const events = readFileSync(eventsFile, 'utf8')
+  const verdict = gateVerdict(text, 'board', code)
+  const result = runResult({ verdict, events, file: name, open: [name], changed: [name] })
+  assert.deepEqual([code, verdict.stop, result.stop, result.cause, result.ownOpen, result.run.whole, nextStep({ alone: result }).step], [1, undefined, null, 'tests', false, true, 'run-main'], text)
+  const daily = dailyOf({ day: '2026-12-01', output: text, verdict, events, open: [name] })
+  assert.deepEqual([daily.result, daily.open, text.includes('note:')], ['red', [], false])
 }))
 
 // The board may set this harness's own class while it runs (Low: to idle, at its pass about every 10 s; its end: a heavy run's back to
@@ -335,11 +580,13 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   writeFileSync(harness, [
     "$ErrorActionPreference = 'Stop'",
     'Set-StrictMode -Version 2.0',
-    ...['Span-Words', 'Invoke-RerunAlone'].map(fn),
+    ...['Span-Words', 'Get-LimitWords', 'Invoke-RerunAlone'].map(fn),
     "$gateFileCommand = 'run {file}'; $rerunMinutes = [double]20; $script:gateCameAt = [long]5; $script:rerunUsed = [double]0; $script:gateUsed = [double]0; $script:gateTemp = 'G'",
+    // B1791: the PC stays on Full here (test/lowGateLimit.test.mjs has Low).
+    '$script:gateFactor = [double]1; function Update-GateLevel {}',
     'function Restore-HandOffPlace([string]$WorkDir) { "held $WorkDir" | Out-Host }',
-    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [string]$Limit, [string]$Events, [string]$HoldDir) {',
-    '  "$Command in $WorkDir at $CameAt for $Minutes of $Limit to $Events, held $HoldDir" | Out-Host',
+    'function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt, [double]$Minutes, [double]$Spent, [string]$Note, [switch]$LevelLimit, [string]$Events, [string]$HoldDir) {',
+    '  "$Command in $WorkDir at $CameAt for $($Minutes - $Spent) of $(Get-LimitWords $Minutes $Note) level $LevelLimit to $Events, held $HoldDir" | Out-Host',
     '  $script:gateUsed = $script:takes',
     '  return 7',
     '}',
@@ -351,9 +598,9 @@ test('the real script: the reruns alone share one limit: each gets what the ones
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true, env })
   assert.deepEqual(ran.stdout.trim().split(/\r?\n/), [
-    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) to E, held G', 'code 7',
-    'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) to E, held G', 'code 7',
-    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) to E, held G', 'code 7',
+    'held G', 'run f8 in G at 5 for 20 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
+    'held G', 'run f9.5 in W at 5 for 12 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
+    'held G', 'run f2.5 in G at 5 for 2.5 of 20 minutes (all reruns together) level True to E, held G', 'code 7',
     'code -1',
   ], ran.stdout + ran.stderr)
   const words = readFileSync(join(dir, '1.log'), 'utf8').trim()

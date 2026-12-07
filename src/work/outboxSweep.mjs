@@ -19,7 +19,8 @@ import { TRIES } from './passing.mjs'
 import { HANDS_FIRST_MS } from '../hands.mjs'
 import { stamp } from './migrate.mjs'
 import { OLD_CHECK_WHY } from './qaTask.mjs'
-import { gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
+import { failedCheckOf, gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
+import { waitsOnOf } from './waitsOn.mjs'
 import { readStore } from './store.mjs'
 import { refinedOfItem } from './refineWait.mjs'
 import { RESUME_KIND, TIMED_STATES, markerStep } from './holderTimers.mjs'
@@ -75,11 +76,17 @@ function whyClosedNow(message, ctx) {
   // closes the envelope itself; this catches a task the person moved meanwhile). One without a task waits until late.
   if (message.command === 'handover') {
     // Signals change 3: the "go on" line to a stopped holder (step null, its step in its `resume` marker) matters while its
-    // worker still holds that step, taken or in progress; the decision closes it with the give-back.
+    // worker still holds that step, taken or in progress; the decision closes it with the give-back. B1657 (chat 1's must 3): or while
+    // that step is back with its worker after a failed check (clearOwed.mjs `backStepsOf`, the one rule), else no such line ever went out.
     if (message.kind === RESUME_KIND) {
       const id = markerStep(message.resume)
       const held = id === null || !(items instanceof Map) ? undefined : items.get(id)
-      if (id !== null && items instanceof Map && !(held !== undefined && TIMED_STATES.includes(value(held, 'State')) && plainName(value(held, 'Owner'), ctx.prefix ?? '') === plainName(message.to, ctx.prefix ?? ''))) {
+      const isMine = held !== undefined && plainName(value(held, 'Owner'), ctx.prefix ?? '') === plainName(message.to, ctx.prefix ?? '')
+      // Chat 1's review, finding 5: while its failed check stands at all, a re-run of it too (failedCheckOf, not the one rule's `back`): the
+      // re-run may fail and leave it back with the same check, and a line dropped here would never go out.
+      // Chat 1's decision (2), point 1: never while its worker's recorded wait on a chat stands (that line would go into the wait).
+      const isBack = isMine && value(held, 'State') === 'review' && failedCheckOf(held) !== null && waitsOnOf(held) === null
+      if (id !== null && items instanceof Map && !(isMine && (TIMED_STATES.includes(value(held, 'State')) || isBack))) {
         return { state: 'dropped', why: `${message.to} no longer holds ${id}` }
       }
       return isLate(message, now, keep) ? expired(message, keep) : null

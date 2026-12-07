@@ -18,7 +18,10 @@ import { waitsOnOf } from './waitsOn.mjs'
 import { assetProgressAt, assetWaitOf } from './assetWait.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { stamp } from './migrate.mjs'
+import { boardMoveOf } from './reportLines.mjs'
 import { isKeptLook } from './keptLook.mjs'
+import { failedCheckOf } from './resultCheck.mjs'
+import { WENT_LIVE_WORDS } from './goliveLine.mjs'
 
 const MIN = 60_000
 /** The envelope kind of the "go on" line (the Workers mod 0.27.x reads an unknown kind as 'task': it types the line, no clear). */
@@ -88,13 +91,32 @@ export const GO_ON_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+server: 
 export const giveBackWords = (chat, askedAt) => `given back by the board: ${chat} did not resume it (asked ${hourMinute(askedAt)})`
 /** The same for a holder gone from the list of chats (repair.mjs owner-gone): `given back by the board: Worker N left the list of chats`. */
 export const goneWords = chat => `given back by the board: ${chat} left the list of chats`
-/** That History line (either), read back: `[, stamp, chat]`. */
-export const GIVEN_BACK = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+server: .*?\bgiven back by the board: (.+?) (?:did not resume it|left the list of chats|put it down)\b/
+/**
+ * B1727 (entry 27 of logs/b1642-other-patterns.md): the give-back's why, whole, as the board writes it (`giveBackWords`, `goneWords`,
+ * `putDownWords`). A chat's name has no brackets here. What stands in the brackets after "put it down" (the wait's words, which the
+ * why's 200 characters may cut, closing bracket and all) is never read.
+ */
+const GIVE_BACK_WHY = /^given back by the board: ([^()]+?) (did not resume it \(asked [^()]*\)|left the list of chats|put it down \(.*)$/
+/**
+ * A give-back's History line (any of the three), read back: `{ stamp, chat, putDown }`, or null; `putDown` is the put-down's (every
+ * reader that treats a give-back as "did not resume" skips it; before B1727, "put it down" anywhere in any line). Only a move the board wrote
+ * itself from a state it gives back from (api.mjs `giveBackHeld`: taken or in progress, waiting on you for a holder gone, review for a step
+ * back after a failed check) to refined, read whole (reportLines.mjs `boardMoveOf`), with that why: the same words inside another line of
+ * the board's (a landing's that repeats a wait, the sync check's "no longer waits for: ...", a check line, a rename) or in a chat's own line
+ * never count. The early core review (finding 1): a why that ends in " (same chat" is a rename's ("... renamed to <name> (same chat)"),
+ * never a give-back, also from a line written before the board wrote a rename's names without move marks.
+ */
+const GIVE_BACK_FROM = ['taken', 'in progress', 'waiting on you', 'review']
+export function givenBackLine(line) {
+  const move = boardMoveOf(line, GIVE_BACK_FROM, ['refined'])
+  const hit = move === null || move.why === null || move.why.endsWith(' (same chat') ? null : GIVE_BACK_WHY.exec(move.why)
+  return hit === null ? null : { stamp: move.at, chat: hit[1].trim(), putDown: hit[2].startsWith('put it down') }
+}
 /**
  * F74 (the person's "Yes, simplify", 2026-11-27; the goal of 2026-11-26: "after it's finished it should give priority to work that's almost
  * completed"): the board PUT a held step DOWN: its holder recorded that it only waits (a blocker not done, a chat's answer) and wrote its
  * checkpoint, so the step went back to refined by the give-back move with its wait record kept, and the worker took new work. The History
- * words (GIVEN_BACK reads them as a give-back: the next worker continues from the checkpoint), the head line `Put down: <builder> · <stamp>`
+ * words (`givenBackLine` reads them as a give-back: the next worker continues from the checkpoint), the head line `Put down: <builder> · <stamp>`
  * (removed at the next take; the ready list ranks the step nearly finished and prefers its builder while it stands), and its reading.
  */
 export const putDownWords = (chat, waits) => `given back by the board: ${chat} put it down (${waits})`
@@ -109,9 +131,6 @@ export function putDownOf(item) {
   const when = sinceMs(value.slice(at + PUT_DOWN_SEP.length).trim())
   return { builder: value.slice(0, at).trim(), at: finite(when) ? when : null }
 }
-const PUT_IT_DOWN = /\bput it down\b/
-/** Whether a History line is the put-down's (every reader that treats a give-back as "did not resume" skips it). */
-export const isPutDownLine = line => PUT_IT_DOWN.test(String(line ?? ''))
 /** A History line that took a step: "queued → taken", "queued → in progress" (`[, stamp, who]`). */
 const TAKE_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}): queued → (?:taken|in progress)\b/
 
@@ -119,8 +138,8 @@ const TAKE_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}): qu
 export function givenBackOf(item) {
   const found = []
   for (const line of historyOf(item)) {
-    const hit = GIVEN_BACK.exec(line)
-    if (hit !== null) found.push({ at: sinceMs(hit[1]), chat: hit[2].trim(), putDown: PUT_IT_DOWN.test(line) })
+    const hit = givenBackLine(line)
+    if (hit !== null) found.push({ at: sinceMs(hit.stamp), chat: hit.chat, putDown: hit.putDown })
   }
   return found
 }
@@ -142,10 +161,27 @@ export function continuationOf(item) {
  * yours; run work next, then continue B12 from its checkpoint: branch X, commit Y, next: Z; fetch the branch, the old
  * worktree is removed by the sync`, with "(local only)" after a commit that is on no remote branch (`localOnly`).
  */
-export function continuationLine(item, { localOnly = false } = {}) {
+export function continuationLine(item, { localOnly = false, landings = [] } = {}) {
   const id = valueOf(item, 'Id')
   const { branch, commit, next } = standOf(item)
-  return `work: ${id} is yours; run work next, then continue ${id} from its checkpoint: branch ${branch}, commit ${commit}${localOnly && commit !== 'none' ? ' (local only)' : ''}, next: ${next}; fetch the branch, the old worktree is removed by the sync`
+  // B1657 (chat 1's advice F): a step given back after its report's check failed: what the check found, and that it is reported again. Its
+  // work went live already when the go-live line or a landing of its branch landed it: the branch is gone and the commit is on main.
+  const failed = failedCheckOf(item)
+  const live = liveSinceOf(item, landings)
+  const found = failed === null ? '' : `; its report check failed at ${failed.clock} (${failed.why}): fix that and report ${id} again`
+  // B1657 (chat 1's review, finding 9): only while its checkpoint is not newer than the landing; else that work is on the branch alone.
+  const pointAt = checkpointOf(item)?.at
+  if (live !== null && !(finite(pointAt) && pointAt > live)) return `work: ${id} is yours; run work next, then continue ${id}: its work is live on main since ${hourMinute(live)}: start from main (its checkpoint: commit ${commit}, next: ${next})${found}`
+  return `work: ${id} is yours; run work next, then continue ${id} from its checkpoint: branch ${branch}, commit ${commit}${localOnly && commit !== 'none' ? ' (local only)' : ''}, next: ${next}; fetch the branch, the old worktree is removed by the sync${failed === null ? '' : `${found}; its work may be live already`}`
+}
+
+/** B1657 (advice F): the History line the go-live line writes when it landed the step ("server: Went live <date time> as ..."). */
+const WENT_LIVE_LINE = new RegExp(String.raw`^-\s+\S+ \S+ server: ${WENT_LIVE_WORDS} (\d{4}-\d\d-\d\d \d\d:\d\d)\b`)
+/** B1657 (advice F): since when the step's work is live on main: its newest went-live line, or a landing of its branch (`landings`); null for none. */
+export function liveSinceOf(item, landings = []) {
+  const lines = historyOf(item).map(line => WENT_LIVE_LINE.exec(String(line))).filter(Boolean).map(hit => sinceMs(hit[1])).filter(finite)
+  const at = Math.max(-Infinity, ...lines, landedAtOf(item, landings))
+  return finite(at) ? at : null
 }
 
 /**
@@ -259,10 +295,15 @@ export const REST_MIN_MS = MIN
  * `{ line, marker }` the line due now, `giveBack` `{ step, chat, askedAt }` due now, `close` the waiting line to close
  * with the give-back.
  */
-export function holderTimers({ worker, holding, items = new Map(), prefix = '', envelopes = [], stops = [], pause = null, runningMs, resumeMs = RESUME_MINUTES * MIN, giveBackMs = GIVE_BACK_MINUTES * MIN, landings = [], assets = [] }) {
+export function holderTimers({ worker, holding, items = new Map(), prefix = '', envelopes = [], stops = [], pause = null, runningMs, resumeMs = RESUME_MINUTES * MIN, giveBackMs = GIVE_BACK_MINUTES * MIN, landings = [], assets = [], back = null }) {
   const id = valueOf(holding, 'Id')
   const name = worker.name
-  if (!TIMED_STATES.includes(valueOf(holding, 'State')) || !STOPPED_LANES.includes(worker.state)) return null
+  // B1657 (chat 1's advice D): a step back with its worker after a failed check (handover.mjs rule 3, `back` `{ from, line }`: the caller
+  // read the one rule) is timed in review too, with one floor (`from`, the later of the told word and the failed check) on its spell and
+  // on the "go on" count: nothing before its check failed counts. Its line says what the check found (`line`).
+  const isBack = back !== null && back !== undefined && Number.isFinite(back.from) && valueOf(holding, 'State') === 'review'
+  const floor = isBack ? back.from : -Infinity
+  if (!(TIMED_STATES.includes(valueOf(holding, 'State')) || isBack) || !STOPPED_LANES.includes(worker.state)) return null
   if (finite(worker.removedAt) || worker.removal?.isOpen === true || (worker.suspended ?? null) !== null) return null
   // F23 review 4: a holder whose board link is gone (src/modGone.mjs) gets no "go on" line and is never given back: its process may still
   // work on the step; its row says to restart it. The timers count again from its first report after the restart.
@@ -302,7 +343,7 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   // F26b: a kept report's `at` moved to the board's start after a restart is no work: the time it was really heard (`heardAt`) counts.
   const heardAt = report === null ? null : finite(report.heardAt) ? report.heardAt : report.at
   const stoppedAt = report === null ? -Infinity : ['idle', 'ended'].includes(report.state) ? (finite(report.since) ? report.since : heardAt) : heardAt
-  const since = Math.max(progressAt, ...[stoppedAt, worker.turnAt].filter(finite))
+  const since = Math.max(progressAt, floor, ...[stoppedAt, worker.turnAt].filter(finite))
   if (!finite(since)) return null
   // F26 (chat 1's review, finding 3): a report gap (lane unknown) over a chat that was busy or had background work: it may well still
   // work; nothing is given back until the lane resolves (interrupted, asleep or off, at most offAfterMinutes). And a give-back needs
@@ -310,13 +351,15 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   const isWorkingReport = ['busy', 'asking'].includes(report?.state) || (report?.state === 'idle' && report.background === true)
   const mayGiveBack = !(worker.state === 'unknown' && isWorkingReport) && (!finite(stoppedAt) || runningMs(afterPause(pause, stoppedAt)) >= REST_MIN_MS)
 
-  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at))
+  // B1657 (chat 1's review, finding 5): a line closed before it was typed out (the sweep, a wait's close) reached nobody: it is no line sent.
+  const isLost = one => ['dropped', 'expired'].includes(one.state) && one.outcome?.typed !== true && !finite(one.deliveredAt)
+  const mine = envelopes.filter(one => one?.kind === RESUME_KIND && markerStep(one.resume) === id && finite(one.at) && !(one.at < floor) && !isLost(one))
   const asked = mine.at(-1) ?? null
   // The lead's review (2026-11-01): at most GO_ON_MOST lines per holder and step (since its take). After the last one the
   // give-back's 15 minutes count whatever short turns come: only a checkpoint after it, or a busy spell of over
   // LONG_BUSY_MS after it, starts them anew, and no further line goes.
   // P1: the "go on" lines count from the take, or from the last record or clear of a wait on a chat (an unblock starts them anew).
-  const countFrom = Math.max(...[takenAt, ...waitMarks].filter(finite))
+  const countFrom = Math.max(floor, ...[takenAt, ...waitMarks].filter(finite))
   const noted = goOnsOf(holding, name, prefix, countFrom)
   const sent = mine.filter(one => !finite(countFrom) || one.at >= countFrom)
   if (Math.max(noted.length, sent.length) >= GO_ON_MOST) {
@@ -339,5 +382,5 @@ export function holderTimers({ worker, holding, items = new Map(), prefix = '', 
   if (runningMs(afterPause(pause, since)) < resumeMs) return idle
   const marker = resumeMarker(id, since)
   if (mine.some(one => one.resume === marker)) return idle
-  return { ...idle, resume: { line: goOnLine(holding), marker } }
+  return { ...idle, resume: { line: isBack && typeof back.line === 'string' ? back.line : goOnLine(holding), marker } }
 }

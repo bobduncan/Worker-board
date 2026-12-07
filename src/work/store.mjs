@@ -18,6 +18,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 
+import { fileClock, timed, waitPart } from '../callTrace.mjs'
 import { UNMARKED } from '../rebuildMarks.mjs'
 import { absentAs, again, moveInPlace, removeFile, writeBeside } from '../write.mjs'
 import { storeProblems } from './adapter.mjs'
@@ -40,7 +41,8 @@ const MIGRATED = /server: migrated from the backlog$/
 
 // B467: `fallback` only for a file that is not there. One Windows holds is tried again; one that stays held, or cannot
 // be read, fails the read: a step is never lost from the store, nor delivered.json read as empty (every line again).
-const readOr = (fs, file, fallback) => again(() => fs.readFile(file, 'utf8')).catch(absentAs(fallback))
+// B1718: each read timed for the work call under way (callTrace.mjs), as the wait `store`.
+const readOr = (fs, file, fallback) => again(() => timed(() => fs.readFile(file, 'utf8'), { wait: 'store', op: 'read', file })).catch(absentAs(fallback))
 
 /**
  * Writes `text` to `file` beside and puts it in place, when the file still holds `expected` (a string, or null for
@@ -189,7 +191,19 @@ async function itemFiles(dir, names, fs, { fromCall = false, given = null, took 
   const there = new Set(listed)
   for (const name of [...known.keys()]) if (!there.has(name)) known.delete(name)
   // B917: the stats of a whole read within `share.ms` (`given`), else taken now and handed back (`took`).
-  const marks = given ?? await inBatches(listed, name => fs.stat(join(dir, name)).then(markOf, error => (error?.code === 'ENOENT' ? null : '')))
+  // B1718: each stat timed for the work call under way without a promise of its own (callTrace.mjs `fileClock`).
+  const clock = fileClock()
+  const statOf = name => {
+    const from = clock?.now()
+    return fs.stat(join(dir, name)).then(stats => {
+      clock?.done('stat', name, from)
+      return markOf(stats)
+    }, error => {
+      clock?.done('stat', name, from)
+      return error?.code === 'ENOENT' ? null : ''
+    })
+  }
+  const marks = given ?? await inBatches(listed, statOf)
   if (given === null) took(marks)
   const found = await inBatches(listed, async (name, at) => {
     const mark = marks[at]
@@ -226,7 +240,11 @@ async function inBatches(values, work) {
  * B1638: `mark` (src/rebuildMarks.mjs `job`) times the read's synchronous work for the job it is made for (the Supervisor's sync): the
  * listing, the parses and the items' copy; none of its awaits.
  */
-export async function readStore(dir, fs = files, { mark = UNMARKED } = {}) {
+export function readStore(dir, fs = files, options = {}) {
+  // B1718: the whole read timed as the wait `store` for the work call under way (callTrace.mjs).
+  return waitPart('store', () => readStoreNow(dir, fs, options))
+}
+async function readStoreNow(dir, fs = files, { mark = UNMARKED } = {}) {
   const problems = []
   const call = callOf(fs, dir)
   let names = namesOf(call)
@@ -240,7 +258,7 @@ export async function readStore(dir, fs = files, { mark = UNMARKED } = {}) {
     if (reuse !== null) names = reuse.names
     else {
       try {
-        names = await fs.readdir(dir)
+        names = await timed(() => fs.readdir(dir), { op: 'stat', file: dir })
       } catch (error) {
         if (error?.code !== 'ENOENT') throw error
         return { exists: false, items: new Map(), activities: [], preamble: [], lastIds: {}, flow: DEFAULT_FLOW, problems }
@@ -299,7 +317,8 @@ export async function readStore(dir, fs = files, { mark = UNMARKED } = {}) {
   const pause = parsePause(await readOr(fs, join(dir, PAUSE_FILE), null))
   // Partner answers (2026-10-19): whether the partner answers detail questions first; on unless switched off.
   const partnerAnswers = parsePartnerAnswers(await readOr(fs, join(dir, PARTNER_FILE), null))
-  return { exists: true, items, ...listed, lastIds, flow: read.flow, problems, viewKept, pause, partnerAnswers }
+  // P3 (chat 1's re-check): `flowFile` says whether the person's own flow.json is there (the default flow stands in for a missing one).
+  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers }
 }
 
 /** Writes one item to `<dir>/<Id>.md`; with `expected` (the file's text the change was made from) only while it holds that. */

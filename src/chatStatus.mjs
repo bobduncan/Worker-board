@@ -14,6 +14,7 @@ import { BAN_WHY_MARK, REFUSED_MARK, UNANSWERED_WHY } from './work/handover.mjs'
 import { chatWaitWords, isChatWait, isRecapWait, recapSuspensionWords } from './work/waitsOn.mjs'
 import { assetWaitWords, isAssetWait } from './work/assetWait.mjs'
 import { MOD_GONE_WHY } from './modGone.mjs'
+import { compactingAt } from './chatReport.mjs'
 
 const MIN = 60_000
 
@@ -38,6 +39,8 @@ export const STATUS_FACTS = Object.freeze({
   [STATUSES.NO_ANSWER]: { key: 'noanswer', tone: 'attention', busy: false },
   [STATUSES.PAUSED]: { key: 'paused', tone: 'quiet', busy: false },
   [STATUSES.RESTARTING]: { key: 'restarting', tone: 'quiet', busy: false },
+  // B1653: the chat compacts its conversation between turns: quiet like Restarting, never busy (it does no work).
+  [STATUSES.COMPACTING]: { key: 'compacting', tone: 'quiet', busy: false },
   [STATUSES.STOPPED]: { key: 'stopped', tone: 'quiet', busy: false },
   [STATUSES.FREE]: { key: 'free', tone: 'quiet', busy: false },
   [STATUSES.ASLEEP]: { key: 'asleep', tone: 'quiet', busy: false },
@@ -104,12 +107,13 @@ function pausedWhy(held) {
  *   B1612: `pausedBackground`, what the pause's card says of its background work (only 'command' leaves the chat still), or null;
  *   the lazy clear: `clearing`, the stage of the clear still on its way in its envelope in flight (`{ stage, at }`,
  *   work/handover.mjs `clearingOf`), or null;
- * - `now`, `unknownAfterMs`: the board's clock and the report's age limit.
+ * - `now`, `unknownAfterMs`: the board's clock and the report's age limit; `isCompactingShown` false gives the status beneath a
+ *   compaction (B1653: the same rules with the Compacting rule left out).
  * Output `{ status, why, since, reportAt, age }`: `why` a few plain words (or null), `since` when the state began (apart from
  * the age), `reportAt` the report's time, `age` how old the information is (`now - reportAt`; for an Unknown chat that has
  * not reported since its clear, counted from the clear; null where nothing is known).
  */
-export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, pausedBackground = null, clearing = null, now, unknownAfterMs = 30_000 }) {
+export function statusOf({ lane, handover = null, modRun = null, clearedAt = null, isPersonPause = false, isUnsaved = false, pausedBackground = null, clearing = null, now, unknownAfterMs = 30_000, isCompactingShown = true }) {
   const report = lane.report ?? null
   const reportAt = finite(report?.at) ? report.at : null
   const out = (status, why = null, since = null, age = reportAt === null ? null : Math.max(0, now - reportAt)) => ({ status, why, since: finite(since) ? since : null, reportAt, age })
@@ -120,6 +124,10 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   // B1051 (X153): a free worker the board gives no step of a model (its set failed) says so; the page reads this why.
   const banWhy = typeof handover?.why === 'string' && (handover.why.includes(BAN_WHY_MARK) || handover.why.includes(REFUSED_MARK)) ? handover.why : null
   const partner = (lane.waitsForPartner ?? []).length > 0 || lane.heldBy === 'partner'
+  // B1653: the time the chat's compaction began, from a fresh report only and for 10 minutes at most (chatReport.mjs `compactingAt`,
+  // the one rule); null when none runs. The status shows it; only Pause all decides on it (work/pause.mjs).
+  // `isCompactingShown` false: the status beneath a compaction (chat 1's review c: the page's remove warning and lane window go by it).
+  const compacting = isCompactingShown ? compactingAt(report, now, unknownAfterMs) : null
 
   // 1. Working: a fresh report says busy (also background work after a reported step, and a wait for the partner). A fresh busy
   // report beats a pause note read from a lagging transcript; only the app's own stop line and the person's pause hold it.
@@ -131,6 +139,8 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
     if (state === 'working' && lane.heldBy === 'background' && typeof lane.backgroundNoNews?.words === 'string') return { ...out(STATUSES.WORKING, lane.backgroundNoNews.words, lane.backgroundNoNews.since), attention: lane.backgroundNoNews.attention === true }
     // 2026-11-13 (Q742, Q744): its popup ask is about the board's own tool: its call to the board is slow, the person has nothing to do.
     if (state === 'working' && lane.boardCall) return out(STATUSES.WORKING, 'its call to the board is slow', lane.boardCall.since ?? report?.since)
+    // B1653: a chat that compacts in a turn (the app's own, at its threshold) or beside its background work stays Working, saying so.
+    if (state === 'working' && compacting !== null) return out(STATUSES.WORKING, 'compacting', report?.since)
     if (state === 'working') return out(STATUSES.WORKING, lane.heldBy === 'asset' && typeof lane.assetWork?.words === 'string' ? lane.assetWork.words : partner ? 'waits for the partner' : lane.heldBy === 'background' ? 'background' : null, report?.since)
     if (state === 'suspended' && lane.suspended?.by === 'note' && isFreshBusy) return out(STATUSES.WORKING, null, report.since)
   }
@@ -149,6 +159,10 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   if (hand === 'offered') return out(STATUSES.OFFERED, handover.step ?? null)
   if (hand === 'held') return out(STATUSES.HELD, handover.why ?? null)
   if (hand === 'unknown' && typeof handover.why === 'string' && handover.why.startsWith(UNANSWERED_WHY)) return out(STATUSES.NO_ANSWER, handover.step ?? null)
+  // B1653 (F103 part 2): an idle chat that compacts is Compacting, since the compaction began, before Paused, Restarting, Stopped and
+  // Free (the Advisor compacted 19:05:09-19:10:48 on 2026-11-30 and read Free). In the person's pause it reads Paused, saying so,
+  // so the row, the pause card and the day bar agree.
+  if (compacting !== null && report.state === 'idle' && !asleep) return isPersonPause ? out(STATUSES.PAUSED, 'compacting', compacting) : out(STATUSES.COMPACTING, null, compacting)
   // 7. Paused: the app's stop line, a standing pause note, a parked step; the hand-over's suspended (the person's pause, a full
   // limit); the person's pause once the chat has stopped. One cut off with no checkpoint since the pause is unexpected: it stays Stopped.
   const isUnexpected = isPersonPause && isUnsaved && state === 'interrupted' && !asleep
@@ -164,6 +178,10 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   if (state === 'interrupted' && typeof lane.heldAsk === 'string' && !asleep) return out(STATUSES.PAUSED, `waits for its re-check of ${lane.heldAsk}`, report?.since)
   // 9. Stopped: idle or ended while holding a step.
   if (state === 'interrupted') {
+    // B1657 (F106, the B1615 case of 2026-11-30: "Unknown · no report for 3 s"): stopped on a step the board's check sent back (state.mjs
+    // reads it as held, work/held.mjs `heldOf`'s `back`): which step and since its check failed, also asleep; the "go on" line's time after.
+    const back = lane.held?.state === 'review' && finite(lane.held?.back?.checkAt) && lane.held.back.checking !== true ? lane.held : null
+    if (back !== null) return out(STATUSES.STOPPED, `${back.id} is back with it since ${sinceClock(back.back.checkAt, now)}${finite(handover?.asked) ? `; asked to go on at ${hourMinute(handover.asked)}` : ''}`, back.back.checkAt)
     // The asset wait (2026-11-11): its step's last asset request failed while it waited: the failure, never a silent Stopped.
     if (typeof lane.assetFailed === 'string' && lane.assetFailed !== '') return out(STATUSES.STOPPED, `${lane.assetFailed}${finite(handover?.asked) ? `; asked to go on at ${hourMinute(handover.asked)}` : ''}`, asleep ? lane.asleepSince : report?.since)
     // Signals change 3: the hand-over asked it to go on (its "go on" line of this stopped spell).

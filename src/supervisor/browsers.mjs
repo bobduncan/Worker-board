@@ -176,7 +176,9 @@ const coresOf = value => (Number.isFinite(value) ? `${(Math.round(value * 10) / 
  * each), the folder the board may remove (null: left), the tree's CPU since it started (cores), why it counts, and the
  * close the board tried before (never a second: the loop lists it then).
  */
-export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, busyCores = BUSY_CORES, busyMs = BUSY_MS, temp = tmpdir(), platform = process.platform }) {
+// S12: `temps`, the temp folders a profile may stand in: the system temp and the project's .heavy folder (tools/test.mjs heavyRoot), where
+// the board's test runs give their files their temp. A profile is judged by the one it stands in.
+export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, busyCores = BUSY_CORES, busyMs = BUSY_MS, temp = tmpdir(), temps = [temp], platform = process.platform }) {
   const byPid = new Map(list.map(one => [one.pid, one]))
   const found = []
   const live = new Set()
@@ -187,7 +189,8 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
     const parent = byPid.get(one.parent)
     if (parent !== undefined && parent.pid !== one.pid && (fileTimeMs(parent.created) ?? -Infinity) <= startedAt) continue
     const profile = profileOf(one.commandLine)
-    if (!isInTemp(profile, temp, platform)) continue
+    const its = temps.find(one => isInTemp(profile, one, platform))
+    if (its === undefined) continue
     const key = browserKey(one)
     live.add(key)
     const tree = treeBelow(list, one.pid)
@@ -196,7 +199,7 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
     memory.samples.set(key, samples)
     const busy = isBusy(samples, { cores: busyCores, spanMs: busyMs })
     if (now - startedAt < afterMs && !busy) continue
-    const folder = toolFolderOf(profile, temp, platform)
+    const folder = toolFolderOf(profile, its, platform)
     const tried = memory.closed.get(key) ?? null
     found.push({
       pid: one.pid, created: one.created ?? null, createdText: one.createdText ?? null, key, profile, port: devtoolsPortOf(one.commandLine), folder, prefix: prefixOf(folder ?? profile), startedAt,

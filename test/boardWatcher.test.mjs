@@ -133,19 +133,21 @@ test('the WMI start route: the command line, the hidden Create, what it prints, 
   const spawnChild = ({ dir, args }) => { spawned.push([dir, args]); return { pid: 77, on: () => {} } }
   const log = (dir, text) => logged.push([dir, text])
   const none = async () => ({ bootAt: null, logonAt: null, processes: [] })
-  assert.deepEqual(await startKeeper({ dir: DIR, args: ['--quiet'], node, run: async () => 'ret=0 pid=5100', spawnChild, log, platform: 'win32', list: none }), { pid: 5100, how: 'wmi', why: null })
+  // env: {} in every start here: inside a queued run's fence the process's own env asks a fence (S6), and these fake answers carry no
+  // fenced=1, so the start would log a fence that did not take.
+  assert.deepEqual(await startKeeper({ dir: DIR, args: ['--quiet'], node, run: async () => 'ret=0 pid=5100', spawnChild, log, platform: 'win32', list: none, env: {} }), { pid: 5100, how: 'wmi', why: null })
   assert.deepEqual([spawned, logged], [[], []])
   // A timeout or an unreadable answer is no proof that Create failed (chat 1's review, item 8): a keeper of the folder made since the
   // call is ours, nothing is spawned; one from before the call is not.
   const made = { pid: 6100, parent: 1, commandLine: `"${node}" "${DIR}\\server.mjs" --log`, createdAt: NOW }
   // The late look takes this board's keeper alone: a demo keeper of the folder made since the call is not it.
   const demoMade = { pid: 6200, parent: 1, commandLine: `"${node}" "${DIR}\\server.mjs" --log --demo --port 4311`, createdAt: NOW }
-  assert.equal((await startKeeper({ dir: DIR, args: [], node, run: async () => { throw new Error('PowerShell took longer than 30 s') }, spawnChild: () => ({ pid: 77, on: () => {} }), log: () => {}, platform: 'win32', now: () => NOW, list: async () => ({ processes: [demoMade] }) })).how, 'child')
+  assert.equal((await startKeeper({ dir: DIR, args: [], node, run: async () => { throw new Error('PowerShell took longer than 30 s') }, spawnChild: () => ({ pid: 77, on: () => {} }), log: () => {}, platform: 'win32', now: () => NOW, list: async () => ({ processes: [demoMade] }), env: {} })).how, 'child')
   const slow = async () => { throw new Error('PowerShell took longer than 30 s') }
-  assert.deepEqual(await startKeeper({ dir: DIR, args: [], node, run: slow, spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [made] }) }), { pid: 6100, how: 'wmi', why: null, late: 'PowerShell took longer than 30 s' })
-  assert.deepEqual(await startKeeper({ dir: DIR, args: [], node, run: async () => 'garbage', spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [made] }) }), { pid: 6100, how: 'wmi', why: null, late: 'WMI gave no answer that could be read' })
+  assert.deepEqual(await startKeeper({ dir: DIR, args: [], node, run: slow, spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [made] }), env: {} }), { pid: 6100, how: 'wmi', why: null, late: 'PowerShell took longer than 30 s' })
+  assert.deepEqual(await startKeeper({ dir: DIR, args: [], node, run: async () => 'garbage', spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [made] }), env: {} }), { pid: 6100, how: 'wmi', why: null, late: 'WMI gave no answer that could be read' })
   assert.deepEqual([spawned, logged], [[], []])
-  const older = await startKeeper({ dir: DIR, args: [], node, run: slow, spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [{ ...made, createdAt: NOW - 60_000 }] }) })
+  const older = await startKeeper({ dir: DIR, args: [], node, run: slow, spawnChild, log, platform: 'win32', now: () => NOW, list: async () => ({ processes: [{ ...made, createdAt: NOW - 60_000 }] }), env: {} })
   assert.equal(older.how, 'child', 'a keeper from before the call is not the one Create may have made')
   assert.equal(WMI_START_MS, 30_000)
   // The proof's mutant: WORKER_BOARD_START_ROUTE=child takes the old route without asking WMI.
