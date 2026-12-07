@@ -7572,6 +7572,8 @@ function focusPageView(state, ui) {
     goals: state.goals ?? null,
     brainstorms: state.brainstorms ?? null,
     advisor: (state.advisor ?? null) === null ? null : { ...runnerOf(state.advisor), effort: state.advisor.effort ?? null },
+    // B1670: which words say why the buttons are off (noPartnerWhy).
+    hasPartner: state.hasPartner ?? null,
     goalsEdit: { canWrite: state.goalsEdit?.canWrite ?? null, whyNot: state.goalsEdit?.whyNot ?? null },
     workers: { main: state.workers?.main ?? null },
     partnerAnswers: state.partnerAnswers ?? null,
@@ -18722,7 +18724,7 @@ const visionUi = { page: null, at: 0, picked: {}, change: null, marks: {}, confi
 function visionData(state) {
   return [state.plan ?? null, visionCan(state), state.goalsEdit?.canWrite === true, state.goalsEdit?.whyNot ?? null, state.focus?.id ?? null, state.focus?.stage ?? null, visionUi.page, visionUi.at, visionUi.picked, visionUi.change, visionUi.marks, visionUi.confirms.join(','), visionUi.standardConfirms.join(','), visionUi.open.join(','), visionUi.gallery, visionUi.busy, visionUi.note, visionUi.startKind, visionUi.startSent, visionUi.startAgain, state.planStart ?? null, visionUi.strategy, visionUi.changingStrategy, visionUi.onlyChanges,
     // P4c: the lines of the Vision words (the server's, by word), with the minute while one shows, and the partner's name.
-    visionWaitKeys(state), state.advisor?.name ?? null]
+    visionWaitKeys(state), state.advisor?.name ?? null, state.hasPartner ?? null]
 }
 function redrawVision() {
   if (board !== null && board !== undefined) once('vision', visionData(board), () => drawVision(board))
