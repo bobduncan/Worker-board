@@ -210,6 +210,10 @@ describe('which chats are in the list', () => {
     expect(nameFromTitle('game - main', list)).toEqual({ name: 'main', role: 'main' })
     expect(nameFromTitle('Web folder organization', list)).toBeNull()
     expect(nameFromTitle('Game - ', list)).toBeNull()
+    // B1645 (fix 10): a name with a colon is none, with a space after it or not; one without joins as before.
+    expect(nameFromTitle('Game - Maps: 2', list)).toBeNull()
+    expect(nameFromTitle('Game - Maps:2', list)).toBeNull()
+    expect(nameFromTitle('Game - Maps 2', list)).toEqual({ name: 'Maps 2', role: 'worker' })
     expect(parseList('{ "prefix": "Game - " }')).toEqual({ prefix: 'Game - ', main: 'Main', compactAbove: 250000, afterStep: 'compact', compactAtRest: true })
     for (const text of ['', '{}', '{ "prefix": "" }', 'nope']) expect(parseList(text)).toBeNull()
   })
