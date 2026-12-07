@@ -3,11 +3,11 @@
 
 import assert from 'node:assert/strict'
 import * as disk from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
 import { memoryFiles } from './memoryFiles.mjs'
+import { tempDir } from './tempDir.mjs'
 
 /** What a step answers, or the code it fails with. */
 const said = work => work().then(value => ({ value: value ?? null }), error => ({ code: error.code }))
@@ -46,13 +46,9 @@ async function play(fs, dir) {
   return out
 }
 
-test('the files in memory answer as a real folder does, error codes too', async () => {
-  const dir = await disk.mkdtemp(join(tmpdir(), 'memory-files-'))
-  try {
-    assert.deepEqual(await play(memoryFiles(), join(dir, 'm')), await play(disk, join(dir, 'm')))
-  } finally {
-    await disk.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  }
+test('the files in memory answer as a real folder does, error codes too', async t => {
+  const dir = await tempDir(t, 'memory-files-')
+  assert.deepEqual(await play(memoryFiles(), join(dir, 'm')), await play(disk, join(dir, 'm')))
 })
 
 const marks = stats => `${stats.mtimeMs}|${stats.ctimeMs}|${stats.size}|${stats.ino}`
