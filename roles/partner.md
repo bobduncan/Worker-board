@@ -680,7 +680,7 @@ asking the user. Only when the different way fails twice as well, bring it to th
 The board holds you to it (B664): once a chain had two tries (the step and one fix, or more), the fix a failed check
 makes is open, not refined, its first point "Two rounds, then another way: the partner refines it another way (tried:
 B<n>, ...)", and no worker gets it; the board types its `refine step` into your chat first, saying so. Refine it as any
-step (one `work refine` with the what that starts with "Tried before:"; `work refine`, then `work refined`, only with questions); a fix you refine keeps the board's
+step (`work refine` with questions, then `work refined`; without questions one `work refine` with the what that starts with "Tried before:"); a fix you refine keeps the board's
 `Target N:` line in its what. `work refined` refuses (409) a fix
 that is the newest of a chain with three tries or more and whose what names no "Tried before:" (B1236, X202: B1155 → B1196 →
 B1214 → B1230 handed out a round without it); the refusal says what to add, and nothing is handed out. A newest fix of three tries
