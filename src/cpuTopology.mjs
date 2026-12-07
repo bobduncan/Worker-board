@@ -130,9 +130,13 @@ export function writesModeOf({ platform = process.platform, config, isDemo, isSh
   return platform === 'win32' && config?.heavyModeWriter === true && !isDemo && !isShowOnly && historyFrom === undefined && typeof config?.project === 'string' && config.project !== '' && env.HEAVY_RUN_HELD !== '1'
 }
 
-/** Where the mode file is: beside the heavy-run queue's lock (HEAVY_RUN_LOCK, else the temp folder's one-heavy-run.lock). */
+/**
+ * Where the mode file is: beside the heavy-run queue's lock, by tools/one-at-a-time.mjs lockPath's rule (HEAVY_RUN_LOCK, else
+ * one-heavy-run.lock in HEAVY_RUN_LOCK_DIR, else in the temp folder; S12). Written out here, not imported: a board copied without its
+ * tools folder (the test boards) loads this file. test/heavyRoot.test.mjs holds the two equal.
+ */
 export function modeFileOf(env = process.env) {
-  return `${env.HEAVY_RUN_LOCK || join(tmpdir(), 'one-heavy-run.lock')}.mode.json`
+  return `${env.HEAVY_RUN_LOCK || join(env.HEAVY_RUN_LOCK_DIR || tmpdir(), 'one-heavy-run.lock')}.mode.json`
 }
 
 /** How old the mode file's beat may be before a reader takes it for no file (the queue's helper, S5). */
