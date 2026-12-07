@@ -31,7 +31,7 @@ const QUEUE = filesOf('tools/one-at-a-time.mjs')
 /** The test runner, which reads what a stopped run left (`--stopped`), with what it loads. */
 const READER = filesOf(
   'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs',
-  'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/fencePriority.mjs',
+  'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/heavyRoot.mjs', 'src/fencePriority.mjs',
 )
 
 // As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
@@ -1302,6 +1302,27 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(refused.status, 1)
     assert.match(lines(refused.out).at(-1), /^refused: the mod gate cannot run: claude CLI not found \(the app's own claude\.exe is never used\) \(see /)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+  })
+
+  // S12 (chat 1's review, 4): the go-lives' tempRoot moved to the project's .heavy folder; a gate cut before the switch left its
+  // worktree in the system temp, which is swept too, the same way, while the two differ. Mutant: only tempRoot swept.
+  test('S12: a cut gate in the system temp is swept too while tempRoot is another folder: the junction first, then the worktree', LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    const target = join(world.root, 'nm-target')
+    mkdirSync(target)
+    writeFileSync(join(target, 'keep.txt'), 'the files behind a junction must survive the sweep')
+    const old = join(world.systemTemp, 'land-gate-old00005')
+    git(world.main, 'worktree', 'add', '--detach', old, 'HEAD')
+    const linked = spawnSync('cmd.exe', ['/c', 'mklink', '/J', join(old, 'node_modules'), target], { windowsHide: true })
+    assert.equal(linked.status, 0, String(linked.stdout))
+    writeFileSync(`${old}.owner`, '999999')
+    git(world.main, 'branch', 'same')
+    const ran = await world.land('same')
+    assert.equal(existsSync(old), false, ran.out)
+    assert.ok(lines(ran.out).some(line => line.startsWith('note: removed the gate worktree ') && line.includes(old)), ran.out)
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'the files behind a junction must survive the sweep')
+    assert.equal(world.worktrees(), 1)
   })
 
   test('gate worktrees a cut landing left are swept at the start: the junction first (its target untouched), then the worktree; one whose landing still runs is left', LONG, async t => {

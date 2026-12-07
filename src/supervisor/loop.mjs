@@ -17,6 +17,9 @@
 
 import { UNMARKED } from '../rebuildMarks.mjs'
 import { BUSY } from '../write.mjs'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { heavyRoot } from '../heavyRoot.mjs'
 import { browserMemory, watchBrowsers } from './browsers.mjs'
 import { CHECKS, REPAIR_RULES } from './rules/repair.mjs'
 import { buildView } from './view.mjs'
@@ -552,12 +555,16 @@ async function lookLeftovers(ports, items, now) {
  * samples and closes): `{ found }`, or `{ error }` when the
  * listing failed (one row, Left, not the end of the run); undefined without the port (not Windows: no such check).
  */
+// S12: the temp folders a leaked browser's profile may stand in (browsers.mjs watchBrowsers): read once, at the first look.
+let browserTemps = null
+const tempsOfBoard = () => (browserTemps ??= [...new Set([tmpdir(), heavyRoot(fileURLToPath(new URL('.', import.meta.url)))])])
+
 async function lookBrowsers(ports, memory, now) {
   if (typeof ports.processes !== 'function') return undefined
   try {
     const list = await ports.processes()
     // The samples are stamped with the listing's moment, not the run's start (chat 1's review, 13).
-    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now }) }
+    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now, temps: ports.temps ?? tempsOfBoard() }) }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
