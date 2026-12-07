@@ -92,6 +92,7 @@ import { recapFeedbackWords, recapRoundWords, answerWords, boardLanes, checkSay,
 import { keepTalkPicture } from './src/talkPicture.mjs'
 import { firstLook, refineQueue, refineWhenDue } from './src/refineGate.mjs'
 import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
+import { cpuOff } from './src/testApps.mjs'
 import { editStep, settleByBoard } from './src/tick.mjs'
 import { editThread, fixesToTell, strandedToTell } from './src/brainstorm.mjs'
 import { CLASH, brainstormClickOf, clickIdOf, clickLedger, movedOn, oneClick, retryClick } from './src/clicks.mjs'
@@ -2383,8 +2384,10 @@ async function main(args) {
    */
   const setAside = []
   /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async (file, parse = JSON.parse) => {
+  const kept = async (file, parse = JSON.parse, report = null) => {
     const read = await readKept(file, clock(), undefined, { parse })
+    // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
+    report?.({ missing: read.missing === true })
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
     else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
@@ -3159,7 +3162,8 @@ async function main(args) {
       },
     }),
   })
-  const cpu = isDemo || historyFrom !== undefined || config.project === '' ? null : cpuLimiter({
+  // S6 (PC plan): a test board runs none (WORKER_BOARD_CPU=off, given by tools/test.mjs; src/testApps.mjs cpuOff).
+  const cpu = isDemo || historyFrom !== undefined || config.project === '' || cpuOff(process.env) ? null : cpuLimiter({
     file: join(HERE, 'data', 'cpu.json'),
     fallback: isShowOnly ? 'full' : config.cpuLimit,
     // 2026-10-19: the PC's cores, never the board's own, which a chat that started the board may have narrowed; and the
@@ -4238,7 +4242,7 @@ async function main(args) {
     ...retroActions(),
     // Away part 6: the summary of the last Away, and the person's Seen (null and 409 on a board that keeps none).
     ...awayBackRoutes(demoBack ?? awayBack),
-    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, or it shows the history of another board.' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
+    cpu: async body => (cpu === null ? { ok: false, status: 409, why: 'This board sets no CPU: it is the demo, it shows the history of another board, or it is a test board (WORKER_BOARD_CPU=off).' } : body?.away !== undefined && body?.level !== undefined ? { ok: false, status: 400, why: 'Send level or away, not both.' } : body?.away !== undefined ? cpu.away({ on: body.away, until: body.until, weekStopAt: body.weekStopAt }, body?.who ?? null) : cpu.set(body?.level, body?.who ?? null)),
     // T5.2 A6b: the person's click on a home file's line; the board never writes these by itself.
     homeFile: async body => {
       if (isDemo || isShowOnly || dataOf(config) === null) return { ok: false, status: 409, why: 'This board keeps no home files: its data is in the project folder.' }
@@ -5863,6 +5867,7 @@ async function main(args) {
         now: clock,
         // B482, B488: the list runs where the loops run (ownsLoops, above); a board without the lock runs it as its own
         owns: ownsLoops,
+        heldByOther: ownsLoops.heldByOther,
         loops,
         closing: () => isClosing,
         settings: config,

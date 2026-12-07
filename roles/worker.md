@@ -317,12 +317,18 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   the kind's definition of done where that has a rubric (the judges' middle score); a look point against its reference picture,
   never on substance. A near miss is fixed in this step first, then you report. `work report` carries it: `points` (every agreed
   point but the Not in it lines, each `pass: <point>`, `fail: <point>` or `ask: <point>` for a point only the person can judge; a
-  fix: every fail text and every `Makes pass` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
+  fix: every fail text, every `Makes pass` line and its `Target N:` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
   board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
   keeps your self-check on the step (`## Self-check`, one History line). A self-check that fails a point or scores under the
-  target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step, report again
+  target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step (a look under its
+  target: the look rule below), report again
   with the same points and say why in the result: that report goes through, and the result check decides. The independent
   result check still decides every point; your self-check is no evidence for the checker, who ticks every point itself.
+  A point chat 1, the partner or a review moved or changed during your build: ask Main at once for a work note of your step
+  with `Changes point:` / `Now:` lines (B1682) and report only after it is filed; the check follows the note, not your words.
+  A look step: a veto (a judge's answer that the step's own points call a fail) is a fail, whatever the middle score; a middle
+  score under the target goes to the person as a look ask ("keep it at N, or try again?") before any merge or report, and nothing
+  merges under the target without that answer. At the target it merges.
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
   later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
@@ -493,7 +499,8 @@ What follows your check: every point passes, and the board closes the step (once
 the board makes the fix step itself ("Fix: <the failed points>", refined from them, on its list, the step's `Attempts` counted up);
 the step waits in review until its fix is done and checked (the fix gets a task of its own for a worker that did not build it).
 Under each fail text a fix carries `Makes pass: <point>`, the agreed point of the step it fixes that the fail was ticked against
-(B526; for a step checked on its Standard alone, its Standard line): its check ticks every fail text and every Makes pass line,
+(B526; for a step checked on its Standard alone, its Standard line): its check ticks every fail text, every Makes pass line and
+its `Target N:` line (a fix of a step with a scored Standard),
 and the board refuses a `checked` on a fix with fewer points. A point that is the user's to judge: once your check is filed, ask
 them under the step (`work ask`, kind look, the evidence picture, your advice; you may, as the worker that checked it; it goes to them, never to the partner first); once they
 answered, the board files the check again by itself (B449): every answer a yes (Approved, Done, yes, keep it) makes the ask points

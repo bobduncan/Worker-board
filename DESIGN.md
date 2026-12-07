@@ -4482,6 +4482,26 @@ stuck that day was found by the person. They are now one list in the board, each
   old-hold's, whose next look sends the word) is told under a
   key of its own (`<key> unsent`, `<key> hand unsent`: both can fail for one finding), with the reason, so the finding's later note
   ("woken before, still stuck", "did not go on ... start it", a hand's word once written) still reaches the main chat, once.
+  B1708: a save of `sync.json` or `supervisor.json` that fails (or throws at once) never ends the run (`keep` in loop.mjs). That file is
+  owed: the next runs go on from what is in memory (the told keys, plus those the file holds, which another board process may have
+  written; `seen`; the supervisor's memory) and save it again at every look, also with nothing new, until a save works. The failure
+  shows on the page as a row of its own: `sync-file` ("keeping what the sync check told") or `supervisor-file` ("keeping what the
+  supervisor saw"), from the first failed save until that file's next good save; the loop "sync" cannot show it, as it counts as fine
+  when its run ends. A file that cannot be read (the server's `kept` answers null, as for a missing one) counts the same once this
+  process has made a run: memory stays and the file is owed too, so a file deleted, set aside or unreadable while the board runs is
+  written again at that look, also with nothing new, and a restart soon after finds it; to start anew, delete it while the board is off.
+  At a process's first run null is an empty start (a busy file then counts as empty, as before). The old `data/sync.json` (before
+  B482's review) is read only at a process's first read of sync.json and only when sync.json is not there (ENOENT; the server's `kept`
+  tells the caller: readKept's `missing`, true only for ENOENT), never when it is there and cannot be read, and never at a later read. When another board process takes the project's
+  loop (loopGate's `heldByOther`: `loopOwner` answered false, that is another process's live lock or claim; a claim busy for the moment or an abandoned one, its own pid's too, answers null, which is no loss) this process forgets what it owes, its told keys, `seen` and the
+  supervisor's memory, and clears both rows (`runner.lost()`), so the run it makes after regaining the loop reads the files the other
+  process wrote; a told key that only its memory held may then go once more. A failed or busy lock check (it throws, or the claim is
+  busy) is no loss: it only skips the run, and what is owed stays. The
+  other-board limit: while a file is owed, this process's memory counts over what another board process wrote to it meanwhile
+  (supervisor.json whole, sync.json's `seen`), until the process loses the loop or a save works. Limits: after a restart while saves fail, each
+  note may go once more, and what the watch rules saw over time starts anew (Mason's incident came two looks late in the trial); the
+  health summary reads `supervisor.json` itself, so it shows the older state while saves fail. Failing looks like: Main gets the same
+  line in the sync notes of two looks in a row, or one of the two rows shows and a standing incident's "Last seen" stops.
 - **Asked again, then the person (T9.4)**: the person, 2026-10-26: "yes, build the follow-up for refines and incidents (ask again
   every 30 min, after 3 tries to me)". Work the Advisor took and then stopped on (cut off, a crash, a clear, forgot) came
   back for questions routed to it (the reconciler), but a plain refine and an
@@ -4517,7 +4537,7 @@ stuck that day was found by the person. They are now one list in the board, each
   needs one (a pending, missing or failed one may still bring a fix); what the main chat was told and since when a
   wait was seen (`seen`) stand in the project's `.claude/sync.json`, read at every run, so a restart or a board that
   takes the loop over neither tells Main again nor wakes or hands on anew (a lock whose process is gone, or cut off, is
-  taken over at once);
+  taken over at once; B1708: a failed save or read of that file no longer ends the run, see "The main chat is told once");
   one loop per project: `<project>/.claude/sync-loop.json` names the board process that runs the list (`mayRunLoop`),
   a second one on the project (another `--port`) leaves it, and its "Out of sync?" asks the main chat only; a lock
   whose owner has not run for two rounds is taken over.
@@ -5059,7 +5079,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   Without history lines the clock is the wall clock as before. Tests: `test/workingTimeLeft.test.mjs`.
 - **The supervisor's memory**, `<project>/.claude/supervisor.json`, beside `sync.json` and apart from it: its watch
   (`seen`), the repairs of the last day (`repairs`, for `repair-repeats`) and when each rule tripped (`trips`). Read at
-  every run, as `sync.json` is, so a restart or another board taking the loop over goes on from it. `sync.json` and
+  every run, as `sync.json` is, so a restart or another board taking the loop over goes on from it (B1708: a failed save or read
+  never ends the run; memory counts until a save works, and the page shows the failure, see "The main chat is told once"). `sync.json` and
   `sync-loop.json` keep their form.
 - **Incidents** are items of the work store, `X<n>` (`src/work/item.mjs`): Title, State (open, with the supervisor (with the
   advisor before signals change 6), fix, fixed, closed, gone (change 6: not seen for an hour of running time), came back;
@@ -12457,3 +12478,34 @@ the net fires, and any new try of a hand-over. Failing looks like: a step queued
 with no waiting line; `handover-unanswered` saying a step went back while it is queued; a worker given the line of a step no
 longer its own. Tests: `test/work/handoverNet.test.mjs` (decide, the one line, the look, the give-back),
 `test/work/handoverNetPlayed.test.mjs` (the played cases with the real state, pass, work API and file store).
+
+## S6: board test runs follow the fence (2026-12-06, chat 2; chat 1's plan, early core review and decisions)
+
+S5 put every heavy run in a fence (tools/one-at-a-time.mjs: its cores as HEAVY_RUN_MASK and HEAVY_RUN_CORES, its priority as
+HEAVY_RUN_PRIORITY). A board test run still ran 12 files at once on a Low fence's 2 cores, its WMI-started test boards ran at Normal on
+all cores outside the fence, and each test board ran the CPU limiter: a PowerShell listing every few seconds.
+
+- **Files at once** (tools/test.mjs `threadsOf`, `filesAtOnce`): min(12, the fence's threads) / the runs holding a slot
+  (HEAVY_RUN_AT_ONCE), at least 1: 12 in Full, 2 in Low, 6 each with Away's two slots. Unfenced (no or a broken HEAVY_RUN_CORES): half of
+  os.cpus, as before. **Known limit:** the number is fixed at the run's start; a Low/Full switch mid-gate keeps it.
+- **The switch** (src/testApps.mjs `cpuOff`, the one place of its name and meaning): tools/test.mjs gives node --test and every test file
+  `WORKER_BOARD_CPU=off`, and server.mjs runs no CPU limiter when it is set in a test's environment (isTestRun, B1789); /api/cpu then
+  answers 409 "it is a test board". Outside a test the word means nothing: a real board always runs its limiter. A WMI keeper gets the
+  person's logon environment, so under test its command line carries `--cpu-off` beside `--test-apps`, which src/testAppsHome.mjs takes
+  back out. The limiter's own board tests (test/cpuStartIdle.test.mjs's CPU job, test/testBoardsFenced.test.mjs) set it back on.
+- **Fenced test boards** (src/keeperStart.mjs `keeperFence`, `wmiCreateScript`): a test's keeper started inside a heavy run is made by
+  WMI at the fence's priority (Win32_ProcessStartup.PriorityClass), then its affinity is set to the fence's mask on the pid Create answers
+  and read back; the script's answer ends in `fenced=1`, or `fenced=0` with one board.log line and no retry. Its board, started seconds
+  later, inherits both. No process is looked up by its parent's pid (pids are given out again; an orphan of a dead process would be
+  pinned). Any other start (no test marker, no fence) is byte for byte the script before S6. F24b's raise to Normal stays: test boards run
+  at Normal on the fence's cores (the affinity is what keeps the person's cores free; Idle on crowded E-cores starved boards before).
+- **One table** (src/fencePriority.mjs): each priority word the queue gives, with its Win32 class and node's number; keeperStart and
+  test.mjs read it, and test/fencePriority.test.mjs checks that every word of one-at-a-time's FENCE_PRIORITY is in it.
+- **Not in it:** land.ps1 (its reruns already go through the queue, so S5 fences them); capping test boards below Normal (only if the
+  Full proof shows lag, and then Full only); the sleep pool (S6's second part).
+
+Failing looks like: a Low gate with `--test-concurrency=12`; a server.mjs test board on cores outside the gate's mask; PowerShell
+children of a test board during a gate; a real board's /api/cpu answering 409; board.log's "runs outside the test run's fence". Tests:
+test/testRun.test.mjs (files at once, the switch given), test/testApps.test.mjs (the switch's one place, never on a real board),
+test/testBoardsFenced.test.mjs (the fence, the script, a real WMI start, a real quiet board), test/fencePriority.test.mjs,
+test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).

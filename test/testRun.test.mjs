@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { nextStep, runResult } from '../src/compareWithMain.mjs'
 import { dailyOf } from '../src/goliveDaily.mjs'
 import { failingFiles, gateVerdict } from '../src/landing.mjs'
-import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
+import { LOW, NORMAL, SLOW_NEW_S, STALL_MS, TEST_TIMEOUT_MS, boardFolders, cliOf, fileTimes, filesAtOnce, halfTheCores, MOST_AT_ONCE, threadsOf, holdsBoard, insidePattern, openFiles, priorityWord, runTests, stallLines, stopInside, timeLines } from '../tools/test.mjs'
 import { ownFailures } from '../src/testEvents.mjs'
 import openFilesReporter, { leavesCasesOut } from '../tools/openFilesReporter.mjs'
 
@@ -71,6 +71,38 @@ test('test-slots: the run takes the files its share of the cores gives, from the
     const { calls, start } = standIn(0)
     await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env: { HEAVY_RUN_AT_ONCE: atOnce } })
     assert.equal(calls[0].args[1], `--test-concurrency=${files}`)
+  }
+})
+
+// S6 (PC plan; chat 1, 2026-12-06): inside the fence a run's files follow the fence's threads (HEAVY_RUN_CORES, tools/one-at-a-time.mjs),
+// at most 12: Full's work cores give 12 as before, Low's 2 E-cores give 2 (it packed 12 files onto them), a lane's 8 gives 8. Outside a
+// fence nothing changes: half the PC's (B351, 2026-11-11).
+test('S6: inside a fence the files at once follow its threads, at most 12, shared out by the runs at once; outside one, half the PC\'s as before', async () => {
+  assert.equal(MOST_AT_ONCE, 12)
+  assert.deepEqual([[{ HEAVY_RUN_CORES: '20' }, 24], [{ HEAVY_RUN_CORES: '2' }, 24], [{ HEAVY_RUN_CORES: '8' }, 24], [{}, 24], [{}, 5]].map(([env, cores]) => threadsOf(env, cores)), [20, 2, 8, 12, 2])
+  for (const wrong of ['0', '-2', '1.5', 'x', '']) assert.equal(threadsOf({ HEAVY_RUN_CORES: wrong }, 24), 12, wrong)
+  for (const [env, files] of [[{ HEAVY_RUN_CORES: '20' }, 12], [{ HEAVY_RUN_CORES: '2' }, 2], [{ HEAVY_RUN_CORES: '8' }, 8], [{ HEAVY_RUN_CORES: '20', HEAVY_RUN_AT_ONCE: '2' }, 6], [{ HEAVY_RUN_CORES: '2', HEAVY_RUN_AT_ONCE: '2' }, 1], [{}, 12]]) {
+    const { calls, start } = standIn(0)
+    await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env })
+    assert.equal(calls[0].args[1], `--test-concurrency=${files}`, JSON.stringify(env))
+  }
+})
+
+// S6: the boards a run's test files start run no CPU limiter (it lists the PC's processes with PowerShell every few seconds, in every
+// test board): server.mjs reads WORKER_BOARD_CPU=off. The limiter's own board tests set it back on.
+test('S6: node --test and its test files get WORKER_BOARD_CPU=off, also when the run was given another value', async () => {
+  for (const outer of [undefined, 'on']) {
+    const { calls, start } = standIn(0)
+    const was = process.env.WORKER_BOARD_CPU
+    if (outer === undefined) delete process.env.WORKER_BOARD_CPU
+    else process.env.WORKER_BOARD_CPU = outer
+    try {
+      await runTests({ files: ['x'], cores: 24, start, setPriority: () => {}, env: {} })
+    } finally {
+      if (was === undefined) delete process.env.WORKER_BOARD_CPU
+      else process.env.WORKER_BOARD_CPU = was
+    }
+    assert.equal(calls[0].options.env.WORKER_BOARD_CPU, 'off', String(outer))
   }
 })
 
