@@ -347,6 +347,8 @@ test('a pause that ends: the incident never goes gone and comes back inside one 
       if (found.length > 0) lastSeen = now
       if (lastSeen !== null && goneOf({ incident: { lastSeen }, runs: runs['unasked-stuck'], now, gaps: [] }).gone) gone.push(m)
       if (m === 210 && standsOn) assert.equal(found.length, 1, what)
+      // The first look after the pause: its words read the hour it had, not the 0 minutes since the pause ended.
+      if (m === 150 && standsOn) assert.match(found[0].text, /its word 60 running minutes ago/, what)
     }
     // Stuck before the pause: never gone. Not yet stuck: no incident before the pause, so nothing to go gone, and one from 213.
     assert.deepEqual([what, gone], [what, []])
