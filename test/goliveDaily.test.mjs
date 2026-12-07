@@ -621,11 +621,6 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   assert.deepEqual([plain.stop, plain.daily], [null, null])
 }))
 
-test('B1670: one key for a branch name, and land.ps1 copies aside every file src/goliveDaily.mjs imports', () => {
+test('B1670: one key for a branch name (the copies aside: test/awakeClock.test.mjs F95)', () => {
   assert.deepEqual([' B-Fix ', 'b-fix', 'None', ' - ', '', null, undefined, 7].map(branchKey), ['b-fix', 'b-fix', null, null, null, null, null, '7'])
-  const daily = readFileSync(join(ROOT, 'src', 'goliveDaily.mjs'), 'utf8')
-  const script = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8')
-  const imports = [...daily.matchAll(/^import .* from '\.\/([\w.]+)'/gm)].map(one => one[1])
-  assert.ok(imports.includes('branchKey.mjs'))
-  for (const file of imports) assert.ok(script.includes(`'..\\src\\${file}'`), `land.ps1 copies ${file} aside`)
 })

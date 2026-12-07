@@ -3,7 +3,7 @@
 // a limit of its own (land.ps1 Invoke-DailyRun). It never refuses a go-live (the core review of 2026-11-30: in the main run a slow or
 // hanging one refused good changes). What it found stands in that go-live's landings line (`daily`). src/goliveDailySteps.mjs files
 // its fix step. A go-live that changes the go-live code has the file in its main run, where it counts like any other (`own`).
-// Node's own modules only, and the two files beside it: land.ps1 copies them aside (tools/landing.mjs reads them).
+// Node's own modules only, and the three files beside it (goliveFiles, testEvents, branchKey): land.ps1 copies them aside (tools/landing.mjs reads them).
 
 import { branchKey } from './branchKey.mjs'
 import { LAND_TEST, landTestWhy } from './goliveFiles.mjs'
