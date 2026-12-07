@@ -3,7 +3,6 @@
 // steps it names and every fix made from them; a goal without parts, or a step in no part, counts per chain. B752: each
 // step's checks here pass one point more each time (real progress), so a part trips at its third. Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,6 +13,7 @@ import { attemptsOfGroup, evaluateWords, evaluationCovers, evaluationFor, goalAt
 import { workApi } from '../src/work/api.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const step = (id, goal, failedAt, more = {}) => ({
   head: new Map([['Id', id], ['Kind', 'step'], ['Title', `Step ${id}`], ['State', 'in progress'], ['Goal', goal], ...Object.entries(more)]),
@@ -160,7 +160,7 @@ const read = fs => parseGoals(Buffer.from(fs.files[FILE], 'latin1').toString('ut
 
 test('the guard writes the part that tripped, lifts the effort of that part\'s steps only, and the end of the trip takes the line away', async () => {
   const fs = fakeFs({ [FILE]: Buffer.from(MAP, 'utf8').toString('latin1') })
-  const dir = await mkdtemp(join(tmpdir(), 'parts-'))
+  const dir = await testDir('parts-')
   const at = new Date(2026, 9, 25, 14, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Terrain', '- [ ] B200 Draw the cliffs', '- [ ] B201 Draw the edges', ''].join('\n'), { now: at }), undefined, { now: at })
   const base = { canWrite: true, goalsFile: FILE, historyDir: 'D:/Work/p/history', now: NOW, fs, partner: { name: 'Partner' }, job: 'j', items: SPREAD, approveRebuilds: false }

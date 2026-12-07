@@ -3,7 +3,7 @@
 // files the plain lines (`tried:`, `why:`, `conclusion:`) beside the points; the board keeps them apart and never counts
 // them; the page draws the Summary from them, the older checks from their counts. Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -19,6 +19,7 @@ import { checkLinesWarning } from '../src/work/recapWords.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { queueFor } from './queueFor.mjs'
 import { checkedBy, ticks } from './qaKit.mjs'
+import { testDir } from './tempDir.mjs'
 
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public')
 const script = await readFile(join(PUBLIC, 'board.js'), 'utf8')
@@ -72,7 +73,7 @@ test('the tries of a chain: the first step and each fix, oldest first, each with
 })
 
 test('the work store gives a step its tries and its standard, and "checked" files the plain lines without counting them', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'task-window-'))
+  const dir = await testDir('task-window-')
   const at = new Date(2026, 9, 26, 12, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Lava', '- [ ] B1 Moving lava on a painted map', ''].join('\n'), { now: at }), undefined, { now: at })
   const ctx = { dir, now: at + 60_000, prefix: '', roleOf: chat => ({ Partner: 'advisor', Keeper: 'main', Painter: 'worker', Checker: 'worker' })[chat] ?? null, freeChats: new Set(['Painter']), chats: ['Partner', 'Keeper', 'Painter', 'Checker'] }
@@ -338,7 +339,7 @@ test('the guard names the first step of the chain whose failed check was the new
 })
 
 test('a failed check\'s plain lines are checked when it is filed: missing, or with file names, ids or counts, it is taken, and the answer and the History line say so', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'task-window-'))
+  const dir = await testDir('task-window-')
   const at = new Date(2026, 9, 26, 12, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Lava', '- [ ] B1 Moving lava on a painted map', '- [ ] B2 Warm benches', '- [ ] B3 Soft rugs', ''].join('\n'), { now: at }), undefined, { now: at })
   const ctx = { dir, now: at + 60_000, prefix: '', roleOf: chat => ({ Partner: 'advisor', Keeper: 'main', Painter: 'worker', Checker: 'worker' })[chat] ?? null, freeChats: new Set(['Painter']), chats: ['Partner', 'Keeper', 'Painter', 'Checker'] }

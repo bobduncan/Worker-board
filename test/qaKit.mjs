@@ -3,7 +3,7 @@
 // result check; and the way a worker takes the QA task and files the check. Made-up samples only.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -14,6 +14,7 @@ import { openQaTaskOf } from '../src/work/qaTask.mjs'
 import { owedPoints } from '../src/work/resultCheck.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { queueFor } from './queueFor.mjs'
+import { testDir } from './tempDir.mjs'
 
 export const NOW = new Date(2026, 9, 27, 9, 0).getTime()
 export const ROLES = { Keeper: 'main', Lamplighter: 'worker', Checker: 'worker', Spare: 'worker', Partner: 'advisor' }
@@ -24,7 +25,7 @@ export const LAMP = { action: 'new', title: 'Light the garden lamps', activity: 
 
 /** A store folder and the calls of each chat (and the board's own) on it. `more` joins the ctx of every call. */
 export async function fresh(more = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'work-qa-'))
+  const dir = await testDir('work-qa-')
   await writeStore(dir, migrateBacklog(BACKLOG, { now: NOW }), undefined, { now: NOW })
   const ctx = { dir, now: NOW + 60_000, prefix: '', roleOf: chat => ROLES[chat] ?? null, freeChats: new Set(['Lamplighter', 'Checker', 'Spare']), ...more }
   const as = chat => body => workApi({ chat, ...body }, ctx)

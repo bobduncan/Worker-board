@@ -2,7 +2,6 @@
 // reference folder), and a refined step that makes a thing of a named kind carries its Standard line: the kind, the
 // reference picture, the target score. The board knows no kind of its own. Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -16,6 +15,7 @@ import { parseItem, valueOf } from '../src/work/item.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { kindsNamed, noneForLook, parseStandard, standardOf } from '../src/work/standard.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const LOOK = [{ kind: 'creature', done: 'docs/done/creature.md', reference: 'art/creatures', look: true }, { kind: 'level', done: 'docs/done/level.md', reference: 'art/levels', look: true }]
 const KINDS = [
@@ -68,7 +68,7 @@ const BACKLOG = '# Backlog\n\n## World work\n- [ ] B1 Render three forest levels
 const ROLES = { Main: 'main', Board: 'worker', Advisor: 'advisor' }
 
 async function fresh(kinds = KINDS) {
-  const dir = await mkdtemp(join(tmpdir(), 'kinds-'))
+  const dir = await testDir('kinds-')
   await writeStore(dir, migrateBacklog(BACKLOG, { now: NOW }), undefined, { now: NOW })
   const ctx = { dir, now: NOW + 60_000, prefix: '', roleOf: chat => ROLES[chat] ?? null, freeChats: new Set(['Board']), kinds }
   const as = chat => body => workApi({ chat, ...body }, ctx)
@@ -215,7 +215,7 @@ test('a chat whose work tool has no "standard" yet gives it as a line of "what" 
 test('the review: a reference picture of a kind opens on the board; nothing else beside it does', async () => {
   const { findPicture, shownRoots } = await import('../src/pictures.mjs')
   const { mkdir, writeFile } = await import('node:fs/promises')
-  const project = await mkdtemp(join(tmpdir(), 'kinds-pictures-'))
+  const project = await testDir('kinds-pictures-')
   await mkdir(join(project, 'game', 'art', 'creatures'), { recursive: true })
   await writeFile(join(project, 'game', 'art', 'creatures', 'wolf.png'), 'png')
   await writeFile(join(project, 'game', 'secret.png'), 'png')

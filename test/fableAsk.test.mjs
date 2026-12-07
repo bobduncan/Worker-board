@@ -6,7 +6,7 @@
 // max. An ask filed before B752 still reads: answered A it gave Fable for that evaluation only, open it is taken back.
 // Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -23,6 +23,7 @@ import { workApi } from '../src/work/api.mjs'
 import { modelIds } from '../src/work/effort.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -90,7 +91,7 @@ const mapOf = fs => parseGoals(Buffer.from(fs.files[FILE], 'latin1').toString('u
 /** A work store of its own, the goal map beside it, and the board's ask filed through the work API as the board. */
 async function board(text = MAP) {
   const fs = fakeFs({ [FILE]: latin(text) })
-  const dir = await mkdtemp(join(tmpdir(), 'fable-'))
+  const dir = await testDir('fable-')
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Benches', '- [ ] B20 Paint the benches', ''].join('\n'), { now: NOW }), undefined, { now: NOW })
   const clock = { now: NOW + 60_000 }
   const ctx = as => ({ dir, now: clock.now, prefix: '', as, roleOf: () => null, freeChats: new Set(), hasGoal: id => mapOf(fs).byId.has(id) })

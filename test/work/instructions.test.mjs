@@ -2,7 +2,7 @@
 // until its chat closes it; a turn of that chat that ends with it still open marks it missed. Made-up samples only.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -12,6 +12,7 @@ import { valueOf } from '../../src/work/item.mjs'
 import { instructionsOf } from '../../src/work/lists.mjs'
 import { migrateBacklog } from '../../src/work/migrate.mjs'
 import { readStore, writeStore } from '../../src/work/store.mjs'
+import { testDir } from '../tempDir.mjs'
 
 const NOW = new Date(2026, 9, 17, 11, 5, 20).getTime()
 const SEC = 1000
@@ -19,7 +20,7 @@ const BACKLOG = ['# Backlog', '', '## Board work', '- [ ] B1 Draw the strip (for
 const ROLES = { Main: 'main', Board: 'worker' }
 
 async function fresh() {
-  const dir = await mkdtemp(join(tmpdir(), 'work-instructions-'))
+  const dir = await testDir('work-instructions-')
   await writeStore(dir, migrateBacklog(BACKLOG, { now: NOW }), undefined, { now: NOW })
   const ctx = at => ({ dir, now: at, prefix: 'Team - ', roleOf: chat => ROLES[chat] ?? null })
   const as = chat => (body, at = NOW) => workApi({ chat, ...body }, ctx(at))
