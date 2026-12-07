@@ -207,6 +207,9 @@ test('each text one character over its limit is refused with its length; exactly
   const notText = await refused(nothing, { what: ['Standard: none (made-up)', ...WHAT, 42] }, 400, /^Not text: what entry 5\. Nothing changed\.$/)
   assert.doesNotMatch(notText.why, /Too long|left out/)
   await refused(nothing, { what: ['Effort: low: small', at(301), ...WHAT] }, 400, /what entry 2 \("w+\.\.\."\) has 301 of at most 300/)
+  // A field line is the field's: its length counts as the standard's, never as a what entry's.
+  const field = await refused(nothing, { what: [`Standard: none (${at(300)})`, ...WHAT] }, 400, /^Too long: standard has 307 of at most 300 characters\. Nothing changed\.$/)
+  assert.doesNotMatch(field.why, /what entry/)
   const s = await fresh()
   try {
     ok(await s.partner({ ...ROUND, id: 'B7', summary: at(600), picture: at(200), what: [at(300)], standard: `none (${at(293)})` }))
@@ -250,6 +253,19 @@ test('an old question that cannot be withdrawn is named with its way out; the st
     assert.equal(readyHold(await itemOf(s.dir, 'B7'), { store: await readStore(s.dir) }), 'waits for the answer to Q1')
     assert.match(done.result.text, /^B7: refined, round 2 ready \(3 lines\) · held: waits for the answer to Q1\n/)
     assert.doesNotMatch(done.result.text, /Withdrawn:/)
+  } finally {
+    await remove(s.dir)
+  }
+})
+
+test('two old questions that cannot be withdrawn: one withdraw command each', async () => {
+  const s = await fresh()
+  try {
+    ok(await s.partner({ ...ROUND, id: 'B7', questions: ['Warm or cold light?', 'Tall or short posts?'] }))
+    const real = await import('node:fs/promises')
+    const failing = { ...real, rename: (from, to) => (/Q\d+\.md$/.test(String(to)) ? Promise.reject(Object.assign(new Error('EPERM'), { code: 'EPERM' })) : real.rename(from, to)) }
+    const done = ok(await s.as('Partner', { fs: failing })({ ...ROUND, id: 'B7', what: WHAT }))
+    assert.match(done.result.text, /Still open: Q1, Q2: the board gives the step to nobody while they are open; withdraw each: work withdraw Q1 why="replaced by round 2"; work withdraw Q2 why="replaced by round 2"\./)
   } finally {
     await remove(s.dir)
   }
