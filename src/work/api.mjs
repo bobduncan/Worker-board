@@ -21,7 +21,7 @@ import { isPlacedBefore } from './handOut.mjs'
 import { backStepsOf, handedBackOf } from '../clearOwed.mjs'
 import { logBranchName } from '../landing.mjs'
 import { waitBegin } from '../callTrace.mjs'
-import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
+import { blockersOpen, CLEARED, overlapsIn, readyHold, touchesOf, waitIds, waitWords } from './guards.mjs'
 import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, LINE_ENDS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
@@ -43,7 +43,7 @@ import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
 import { isReport, isReportOrAsked, isSideNameOf, sideName, writerName } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
-import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
+import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
 import { appendHistory, nextId, oneRead, putBack, readActivitiesText, readItemFile, readStore, removeItem, writeActivities, writeItem } from './store.mjs'
 import { openNaming, renamedItem } from './names.mjs'
@@ -4388,7 +4388,7 @@ async function make(call, w) {
     problem: null,
   }), w, of === '' ? 'made' : `made, the next try of ${of}`)
   // B856: a step made with a picture (not from a how, whose block holds its own) keeps it as its Picture, shown in its window.
-  const picture = body.what === undefined ? line(body.picture, 200) : ''
+  const picture = body.what === undefined ? line(body.picture, ROUND_LIMITS.picture) : ''
   if (picture !== '') item.sections.set('Picture', [withId(picture)])
   if (priority.fix) item = ordered(markedFix(item, w))
   if (standard !== null) item.sections.set('Standard', [standard.line])
@@ -5043,12 +5043,12 @@ const withMark = item => {
 function howBlock(body, goal, w, standard = null, effort = null, model = null) {
   if (w.role !== 'advisor') return refuse(403, 'Only the partner makes a step refined at once, from the how the person agreed.')
   if (goal === '') return refuse(400, 'A step from the agreed how names its goal in "goal" (G17).')
-  const summary = line(body.summary, 600)
+  const summary = line(body.summary, ROUND_LIMITS.summary)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, ROUND_LIMITS.what, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
-  const picture = line(body.picture, 200)
-  const size = line(body.size, 40).replace(/^about\s+/i, '')
+  const picture = line(body.picture, ROUND_LIMITS.picture)
+  const size = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
   const unsized = sizeProblem(size)
   if (unsized !== null) return refuse(400, unsized)
   const block = [
@@ -5100,7 +5100,8 @@ function checkerWords(item, w) {
 
 /**
  * The Advisor's refine: the block in today's form (round, summary, picture, goal, size, questions); Refined: open. B468:
- * with its effort, given now or in an earlier round; model per step: and its model.
+ * with its effort, given now or in an earlier round; model per step: and its model. B1692: with `what` (and no questions) it is
+ * also made ready (`readyOnto`), in the same save: Refined: ready, or nothing written. Its answer is short (`standsWords`).
  */
 async function refine(call, w) {
   // B1692: the one call is this round as `refine` writes it without `what`, then its ready form as `refined` writes it with
@@ -5112,13 +5113,13 @@ async function refine(call, w) {
   if (!found.ok) return found
   const reported = refineRefused(found.item, w)
   if (reported !== null) return reported
-  const summary = line(body.summary, 600)
+  const summary = line(body.summary, ROUND_LIMITS.summary)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const picture = line(body.picture, 200)
+  const picture = line(body.picture, ROUND_LIMITS.picture)
   const goal = line(body.goal, 20)
   if (goal !== '' && !/^G\d+$/.test(goal)) return refuse(400, 'A goal is named by its id (G17).')
-  const size = line(body.size, 40).replace(/^about\s+/i, '')
-  const questions = lines(body.questions, 600, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
+  const size = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
+  const questions = lines(body.questions, ROUND_LIMITS.questions, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
   // B462: each question is an ask, so it leads with an ask's short title.
   const long = questions.findIndex(one => refineQuestionProblem(one) !== null)
   if (long >= 0) return refuse(400, `Question ${long + 1} ${refineQuestionProblem(questions[long])}`)
@@ -5126,6 +5127,8 @@ async function refine(call, w) {
     if (questions.length > 0) return refuse(400, 'A round with questions is not ready: leave out "what" (or the questions). Nothing changed.')
     // The Advisor's addition: a ready step may go to a worker within seconds, so a text over its limit is refused, never cut.
     const cuts = [...cutsOf(call, body, ['summary', 'picture', 'size']), ...cutsOf(call, ready, ['standard', 'what'])]
+    const notText = cuts.filter(one => / is not text /.test(one)).map(one => one.replace(/ is not text and was left out$/, ''))
+    if (notText.length > 0) return refuse(400, `Not text: ${notText.join(', ')}. Nothing changed.`)
     if (cuts.length > 0) return refuse(400, `Too long: ${cuts.join('; ')}. Nothing changed.`)
     const words = rowWordsBlock(found.item, w)
     if (words !== '') return refuse(409, `${body.id} goes in two calls (refine, then refined), so you read the person's earlier words first. Nothing changed.${words}`)
@@ -5197,7 +5200,7 @@ async function refine(call, w) {
     ...(withdrawn.length === 0 ? [] : [`Withdrawn: ${withdrawn.join(', ')} (replaced by round ${round}).`]),
     ...stillOpenLines(stillOpen, round),
   ]
-  return changed(next, `${standsWords(next, w, cutsOf(call, body, isWhole ? [] : ['summary', 'picture', 'size', 'standard', 'questions']), more)}${rowWordsBlock(next, w)}`, { asks: asked })
+  return changed(next, `${standsWords(next, w, cutsOf(call, body, isWhole ? [] : ['summary', 'picture', 'size', 'standard', 'questions']), more, withdrawn)}${rowWordsBlock(next, w)}`, { asks: asked })
 }
 
 /** B299: the open asks of a step's refine (`Via: refine`), oldest first. */
@@ -5297,7 +5300,7 @@ function readyOnto(found, body, w, waiting) {
   // B299: a refine is ready only once the person answered its questions. B309: every ask under the step counts, also
   // one its worker filed.
   if (waiting.length > 0) return refuse(409, `${id}: ${waiting.map(one => `${valueOf(one, 'Id')} ("${valueOf(one, 'Title')}")`).join(', ')} ${waiting.length === 1 ? 'is' : 'are'} still open: the person answers first.`)
-  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, ROUND_LIMITS.what, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   // B354: a step that names a kind of work of the settings is ready only with its standard (given now, or before).
   const given = body.standard === undefined ? null : parseStandard(body.standard, w.kinds)
@@ -5335,7 +5338,7 @@ function readyOnto(found, body, w, waiting) {
   }
   // B832: a step ready for a worker carries a size the board reads as minutes (its Size line, kept from the round).
   // A "size" given now replaces the one of the round.
-  const givenSize = line(body.size, 40).replace(/^about\s+/i, '')
+  const givenSize = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
   if (givenSize !== '') {
     const at = kept.findIndex(one => /^\s*Size:/.test(one))
     const written = `${indent}Size: about ${givenSize}`
@@ -5368,7 +5371,7 @@ function readyOnto(found, body, w, waiting) {
 }
 
 /** B1692: the board's limits of the texts of a refine round (`line` and `lines` cut at them). */
-const ROUND_LIMITS = { summary: 600, picture: 200, size: 40, standard: 300, what: 300, questions: 600 }
+const ROUND_LIMITS = { summary: 600, picture: 200, size: 40, standard: STANDARD_CHARS, what: 300, questions: 600 }
 
 /**
  * B1692: what a call's texts lose to the board's limits, one line each: a text over its limit (its length), and a list entry that is
@@ -5378,10 +5381,17 @@ function cutsOf(call, body, names) {
   const out = []
   for (const name of names) {
     if (name === 'what' || name === 'questions') {
-      const raw = Array.isArray(call[name]) ? call[name] : []
-      raw.forEach((one, at) => { if (typeof one !== 'string' && one !== undefined && one !== null) out.push(`${name} entry ${at + 1} is no text and was left out`) })
-      lines(body[name], Infinity, { perEntry: true }).forEach((one, at) => {
-        if (one.length > ROUND_LIMITS[name]) out.push(`${name} line ${at + 1} has ${one.length} of at most ${ROUND_LIMITS[name]} characters`)
+      // Each entry by its number as sent (a list's place, or a text's line); an entry read as the standard, effort or model is the
+      // field's (its length is checked as that field's), and a blank one is left out quietly, as `lines` does.
+      const raw = Array.isArray(call[name]) ? call[name] : typeof call[name] === 'string' ? call[name].split(LINE_ENDS) : []
+      raw.forEach((one, at) => {
+        if (typeof one !== 'string') {
+          if (one !== undefined && one !== null) out.push(`${name} entry ${at + 1} is not text and was left out`)
+          return
+        }
+        const words = lines([one], Infinity, { perEntry: true })[0]
+        if (words === undefined || isFieldLine(call, one)) return
+        if (words.length > ROUND_LIMITS[name]) out.push(`${name} entry ${at + 1} ("${line(words, 30)}...") has ${words.length} of at most ${ROUND_LIMITS[name]} characters`)
       })
     } else {
       const length = line(body[name], Infinity).length
@@ -5389,6 +5399,15 @@ function cutsOf(call, body, names) {
     }
   }
   return out
+}
+
+/** B1692: the patterns withStandard, withEffort and withModel read a field from a line of `what` (and `questions`) by. */
+const FIELD_LINES = { standard: /^(?:[-*]\s+)?Standard:\s*\S/i, effort: /^(?:[-*]\s+)?Effort:\s*\S/i, model: /^(?:[-*]\s+)?Model:\s*(?:sonnet|opus)(?![\w-])/i }
+/** B1692: whether `entry` is the line the board reads a field from: the first that matches it, while the call gives no such field. */
+function isFieldLine(call, entry) {
+  return Object.entries(FIELD_LINES).some(([key, pattern]) => call[key] === undefined && pattern.test(entry.trim())
+    && ['what', 'questions'].map(name => (Array.isArray(call[name]) ? call[name] : typeof call[name] === 'string' ? call[name].split(LINE_ENDS) : [])
+      .find(one => typeof one === 'string' && pattern.test(one.trim()))).find(one => one !== undefined) === entry)
 }
 
 /** B1692: a line of `what` or `questions` that the board read as the step's standard, effort or model (withStandard, withEffort, withModel). */
@@ -5404,13 +5423,25 @@ function readAsLines(call, body) {
 const raisedLines = raised => (raised === null || raised === undefined ? [] : [`Effort raised by the goal guard: ${line(raised, 160)}.`])
 
 /** B1692: the old questions a new round could not withdraw: the step goes to nobody while one is open, so each is named with its way out. */
-const stillOpenLines = (ids, round) => (ids.length === 0 ? [] : [`Still open: ${ids.join(', ')}: the board gives the step to nobody while ${ids.length === 1 ? 'it is' : 'they are'} open; withdraw ${ids.length === 1 ? 'it' : 'each'} with work withdraw ${ids[0]} why="replaced by round ${round}".`])
+const stillOpenLines = (ids, round) => (ids.length === 0 ? [] : [`Still open: ${ids.join(', ')}: the board gives the step to nobody while ${ids.length === 1 ? 'it is' : 'they are'} open; withdraw ${ids.length === 1 ? 'it' : 'each'}: ${ids.map(id => `work withdraw ${id} why="replaced by round ${round}"`).join('; ')}.`])
 
-/** The short answer of refine, refined and unblock: where the step stands, what still holds it, what was cut. Never the record. */
-function standsWords(item, w, cuts = [], more = []) {
+/**
+ * B1692: the short answer of refine, refined and unblock: where the step stands, what holds it, what was cut. Never the record.
+ * What holds a ready step is the hand-out's own rule (guards.mjs `readyHold`: open blockers, words to clear, a blocking ask, a refine
+ * question open or not folded in), read on a store with this step as it is now and `closed` (the asks this call withdrew, which the
+ * call's snapshot still lists open) closed; an open round's holds are the same rule's blockers and words. `Waits on` (a holder's wait
+ * on a chat, which holds no hand-out) from its field.
+ */
+function standsWords(item, w, cuts = [], more = [], closed = []) {
   const round = roundOf(item)
   const isReady = valueOf(item, 'Refined') === 'ready'
-  const holds = [['Blocked by', 'blocked by'], ['Waits for', 'waits for'], ['Waits on', 'waits on']].flatMap(([key, word]) => (valueOf(item, key) === null ? [] : [`${word} ${valueOf(item, key)}`]))
+  const items = new Map(w.store.items)
+  items.set(valueOf(item, 'Id'), item)
+  for (const id of closed) if (items.has(id)) items.set(id, put(copy(items.get(id)), 'State', 'withdrawn'))
+  const ctx = { store: { items } }
+  const open = blockersOpen(item, ctx)
+  const hold = isReady ? readyHold(item, ctx) : [...(open.length === 0 ? [] : [`blocked by ${open.join(', ')}`]), ...(waitWords(item) === null ? [] : [`waits for: ${waitWords(item)}`])].join('; ') || null
+  const holds = [...(hold === null ? [] : [hold]), ...(valueOf(item, 'Waits on') === null ? [] : [`waits on ${valueOf(item, 'Waits on')}`])]
   const what = (item.sections.get('What we build') ?? []).length
   return [
     `${valueOf(item, 'Id')}: ${stateOf(item)}${round === 0 ? '' : `, round ${round} ${isReady ? `ready (${what} lines)` : 'open'}`}${holds.length === 0 ? '' : ` · held: ${holds.join('; ')}`}`,

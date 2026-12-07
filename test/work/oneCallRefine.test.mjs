@@ -10,6 +10,7 @@ import test from 'node:test'
 
 import { recapVerdictsOf } from '../../src/recaps.mjs'
 import { workApi } from '../../src/work/api.mjs'
+import { readyHold } from '../../src/work/guards.mjs'
 import { valueOf } from '../../src/work/item.mjs'
 import { migrateBacklog } from '../../src/work/migrate.mjs'
 import { requestKeeper } from '../../src/work/requests.mjs'
@@ -182,6 +183,8 @@ test('an open decision of an agreed how: its mark goes with the new round, so bo
   assert.equal(oneCall.status, 409)
   assert.match(oneCall.why, /Q60/)
   assert.equal(second.status, 409)
+  // The one call writes nothing: no new round, Q60 still open (refused() compares every file).
+  await refused(how, { id: 'B13' }, 409, /Q60 \("Brass or iron\?"\) is still open/)
 })
 
 test('refused too: what with questions, a what of a Standard line only, and the person\'s earlier words (shown)', async () => {
@@ -197,13 +200,21 @@ test('each text one character over its limit is refused with its length; exactly
   const texts = [['summary', 600], ['picture', 200], ['size', 40], ['what', 300]]
   for (const [name, limit] of texts) {
     const over = name === 'what' ? { what: [at(limit + 1)] } : name === 'size' ? { size: `${at(limit - 3)} 1 h` } : { [name]: at(limit + 1) }
-    await refused(nothing, over, 400, new RegExp(`${name}(?: line 1)? has ${limit + 1} of at most ${limit}`))
+    await refused(nothing, over, 400, new RegExp(`${name}(?: entry 1 \\("w+\\.\\.\\."\\))? has ${limit + 1} of at most ${limit}`))
   }
   await refused(nothing, { standard: `none (${at(300)})` }, 400, /standard has 307 of at most 300/)
+  // An entry that is no text is refused as such, by its number as sent (never as too long).
+  const notText = await refused(nothing, { what: ['Standard: none (made-up)', ...WHAT, 42] }, 400, /^Not text: what entry 5\. Nothing changed\.$/)
+  assert.doesNotMatch(notText.why, /Too long|left out/)
+  await refused(nothing, { what: ['Effort: low: small', at(301), ...WHAT] }, 400, /what entry 2 \("w+\.\.\."\) has 301 of at most 300/)
   const s = await fresh()
   try {
     ok(await s.partner({ ...ROUND, id: 'B7', summary: at(600), picture: at(200), what: [at(300)], standard: `none (${at(293)})` }))
     ok(await s.partner({ ...ROUND, id: 'B8', size: `1 h ${at(36)}`, what: WHAT }))
+    // Each text at its limit is saved whole, never cut.
+    const b7 = await fileOf(s.dir, 'B7')
+    for (const whole of [`Summary: ${at(600)}\n`, `Picture: ${at(200)}\n`, `- ${at(300)}\n`, `Standard: none (${at(293)})\n`]) assert.ok(b7.includes(whole), whole.slice(0, 20))
+    assert.ok((await fileOf(s.dir, 'B8')).includes(`Size: about 1 h ${at(36)}\n`))
   } finally {
     await remove(s.dir)
   }
@@ -234,7 +245,10 @@ test('an old question that cannot be withdrawn is named with its way out; the st
     const done = ok(await s.as('Partner', { fs: failing })({ ...ROUND, id: 'B7', what: WHAT }))
     assert.equal(valueOf(await itemOf(s.dir, 'B7'), 'Refined'), 'ready')
     assert.equal(valueOf(await itemOf(s.dir, 'Q1'), 'State'), 'open')
-    assert.match(done.result.text, /Still open: Q1: the board gives the step to nobody while it is open; withdraw it with work withdraw Q1 why="replaced by round 2"\./)
+    assert.match(done.result.text, /Still open: Q1: the board gives the step to nobody while it is open; withdraw it: work withdraw Q1 why="replaced by round 2"\./)
+    // The hand-out's own rule holds it, and the answer's first line says so.
+    assert.equal(readyHold(await itemOf(s.dir, 'B7'), { store: await readStore(s.dir) }), 'waits for the answer to Q1')
+    assert.match(done.result.text, /^B7: refined, round 2 ready \(3 lines\) · held: waits for the answer to Q1\n/)
     assert.doesNotMatch(done.result.text, /Withdrawn:/)
   } finally {
     await remove(s.dir)
@@ -300,10 +314,10 @@ test('short answers name what holds the step, what was cut, an entry left out an
     ok(await s.person({ action: 'answer', id: 'Q1', text: 'warm' }))
     const ready = ok(await s.partner({ action: 'refined', id: 'B7', what: ['w'.repeat(301), 42, 'Model: opus: careful', 'Standard: none (made-up)'] }))
     assert.equal(ready.result.text, [
-      'B7: refined, round 1 ready (1 lines) · held: blocked by B8',
+      'B7: refined, round 1 ready (1 lines) · held: blocked by B8 (new)',
       'A line of what was read as the standard: none (made-up).',
       'A line of what was read as the model: opus: careful.',
-      'Cut off: what entry 2 is no text and was left out; what line 1 has 301 of at most 300 characters.',
+      `Cut off: what entry 1 ("${'w'.repeat(30)}...") has 301 of at most 300 characters; what entry 2 is not text and was left out.`,
     ].join('\n'))
     const empty = ok(await s.partner({ ...ROUND, id: 'B7', what: '' }))
     assert.match(empty.result.text, /^B7: refined, round 2 open · held: blocked by B8\n"what" was empty: the round stays open\.$/)
@@ -323,5 +337,36 @@ test('refine and refined (two calls) still end with the person\'s earlier words'
     assert.match(ok(await s.partner({ action: 'refined', id: 'B9', what: WHAT })).result.text, /the light is far too white/)
   } finally {
     await remove(s.dir)
+  }
+})
+
+/** A blocking ask under B7 filed by Main (a give-back or put-down keeps such asks under a ready step). */
+const BLOCKING = ['Id: Q50', 'Kind: ask', 'Title: Thin or thick?', 'State: open', 'Owner: Keeper', 'Of: B7', 'Asks: do', 'Blocking: yes', 'Since: 2026-12-07 17:00', '', '## Text', '  Thin or thick?', ''].join('\n')
+
+test('held is the hand-out\'s own rule: a blocking ask holds a ready step in Main\'s unblock; the one call refuses it; a dropped blocker is not named', async () => {
+  const s = await fresh()
+  try {
+    ok(await s.partner({ ...ROUND, id: 'B7', what: ['an old lamp'] }))
+    ok(await s.keeper({ action: 'block', id: 'B7', on: 'B8' }))
+    await writeFile(join(s.dir, 'Q50.md'), BLOCKING)
+    assert.equal(ok(await s.keeper({ action: 'unblock', id: 'B7', on: 'B8' })).result.text, 'B7: refined, round 1 ready (1 lines) · held: waits for the answer to Q50\nNo longer blocked by B8.')
+    assert.equal(readyHold(await itemOf(s.dir, 'B7'), { store: await readStore(s.dir) }), 'waits for the answer to Q50')
+  } finally {
+    await remove(s.dir)
+  }
+  await refused(async t => {
+    ok(await t.partner({ ...ROUND, id: 'B7', what: ['an old lamp'] }))
+    await writeFile(join(t.dir, 'Q50.md'), BLOCKING)
+  }, {}, 409, /Q50 \("Thin or thick\?"\) is still open/)
+  // A Blocked by that names a dropped step holds nothing, so the answer names no hold (the field alone would say "blocked by B8").
+  const d = await fresh()
+  try {
+    ok(await d.partner({ ...ROUND, id: 'B7', what: ['an old lamp'] }))
+    await byHand(d.dir, 'B8', text => text.replace('State: new', 'State: dropped'))
+    await byHand(d.dir, 'B7', text => text.replace('Refined: ready', 'Refined: ready\nBlocked by: B8 and B9'))
+    assert.equal(ok(await d.partner({ ...ROUND, id: 'B7', what: WHAT })).result.text, 'B7: refined, round 2 ready (3 lines) · held: blocked by B9 (new)')
+    assert.equal(ok(await d.keeper({ action: 'unblock', id: 'B7', on: 'B9' })).result.text, 'B7: refined, round 2 ready (3 lines)\nNo longer blocked by B9.')
+  } finally {
+    await remove(d.dir)
   }
 })

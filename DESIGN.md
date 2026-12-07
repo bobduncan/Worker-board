@@ -653,7 +653,8 @@ named in the answer with its way out (the step goes to nobody while it is open).
 would be, with questions, with a text over its limit (`ROUND_LIMITS`, `cutsOf`: the two calls still cut and say so), and for a step
 with the person's earlier words (shown, so they are read; it goes in two calls). An empty `what` is no `what`: the round stays open,
 and the answer says so. `refine`, `refined` and `unblock` answer in a few lines (`standsWords`): `B<id>: <state>, round <n> ready
-(<n> lines) · held: <what holds it>`, then a line each for a cut, an entry left out, a line read as a field, an effort the goal guard
+(<n> lines) · held: <what holds it>` (for a ready step the hand-out's own rule, `readyHold`, with the questions this call withdrew
+closed; for an open round that rule's blockers and words; a holder's `Waits on` from its field), then a line each for a cut, an entry left out, a line read as a field, an effort the goal guard
 raised, the questions asked, withdrawn or still open; refine and refined end with the person's earlier words, unblock says what it
 cleared or that it cleared nothing. Only the text changed: id, changed and asks stay (the mod shows the text; the sync check reads
 ok and why). What failing looks like: a round from one call left open though it had lines; an answer that says "ready" with a

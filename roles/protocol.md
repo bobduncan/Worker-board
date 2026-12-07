@@ -54,7 +54,8 @@ read only for what the store does not hold.
 
 The work stands in one record per item, written only by the board. A chat works it with the Workers mod's `work`
 tool; the board checks every call against the flow file and refuses, in one line, what the flow does not allow. The
-tool answers with the record: work from it, not from a message.
+tool answers with the record: work from it, not from a message. B1692: refine, refined and unblock answer in a few lines instead
+(the step's state, round and what holds it); read the record with `work list` or the item's file.
 
 - **An item** is `<work>/<id>.md`: a head of `Key: value` lines up to the first blank line (`Id`, `Kind`, `Title`,
   `State`, `Owner`, `Pinned`, `Activity`, `Goal`, `Blocked by`, `Waits for`, `Since`, `Estimate`, `Branch`,
