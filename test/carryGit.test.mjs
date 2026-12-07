@@ -2,6 +2,10 @@
 // is 5,600+ files: staged by their roots (`git add -A -- home board ...`), never one by one on the command line (Windows caps it at
 // 32 KB, so a save of the live store failed at `git add` before; 5,000 literal pathspecs over stdin took git past 20 s). The one default data folder meets a final dry run, a practice save, a final save and a
 // practice save again: every switch finds or makes its branch. Git runs with a temp global config; nothing reaches a real remote.
+// F141 (2026-12-07, chat 2; F88's kind): the cases check the real faults, never the PC's speed. On a busy PC (a game, Defender, the
+// gate's git- and file-heavy files at once) the 5,200-file case's git add went past the product's 124.02 s and the case past 240 s, while
+// it passed alone in 45-136 s. So that case gets 600 s, and every git call here gets LOAD times the limit the product gives it: a git
+// that hangs still fails, a slow one does not. The product's limits themselves are held by the last case, with a runner that only records.
 
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -10,10 +14,12 @@ import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { commitAndPush, ensureDataClone, gitRunner, line, lines, peekDataClone, rootsOfPaths } from '../src/carry/git.mjs'
+import { LOCAL_MS, commitAndPush, ensureDataClone, gitRunner, line, lines, peekDataClone, rootsOfPaths } from '../src/carry/git.mjs'
 import { DATA_BRANCH, PRACTICE_BRANCH } from '../src/carry/save.mjs'
 
 const LONG = { timeout: 240_000 }
+const BIG = { timeout: 600_000 }
+const LOAD = 3
 const MANY = 5200
 
 async function world(root) {
@@ -22,13 +28,15 @@ async function world(root) {
   // As this PC: a global ignore that names a file of the set (the data clone must not follow it).
   await writeFile(join(home, 'ignore'), '**/.claude/settings.local.json\n')
   await writeFile(join(home, 'gitconfig'), `[user]\n\tname = Tester\n\temail = t@example.test\n[init]\n\tdefaultBranch = main\n[core]\n\texcludesFile = ${join(home, 'ignore').replace(/\\/g, '/')}\n`)
-  const git = gitRunner({ env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), HOME: home, USERPROFILE: home } })
+  const real = gitRunner({ env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: join(home, 'gitconfig'), HOME: home, USERPROFILE: home } })
+  // F141: the product's limit of each call (gitRunner's own 20 s when it gives none), LOAD times.
+  const git = (cwd, args, options = {}) => real(cwd, args, { ...options, timeoutMs: (options.timeoutMs ?? LOCAL_MS) * LOAD })
   const remote = join(root, 'remote.git')
   assert.equal((await git(root, ['init', '-q', '--bare', remote])).code, 0)
   return { git, remote }
 }
 
-test('a set of 5,200 files (about 160 KB of paths) is staged, committed and pushed in one save, and its removal too: by the roots, never path by path on the command line', LONG, async t => {
+test('a set of 5,200 files (about 160 KB of paths) is staged, committed and pushed in one save, and its removal too: by the roots, never path by path on the command line', BIG, async t => {
   const root = await mkdtemp(join(tmpdir(), 'carry-git-'))
   t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
   const { git, remote } = await world(root)
@@ -90,4 +98,22 @@ test('the one default folder in the plan\'s order: a dry run looks and makes not
   const peekedFinal = await peekDataClone({ git, dir, branch: DATA_BRANCH })
   assert.equal(peekedFinal.onBranch, true)
   assert.ok(peekedFinal.head)
+})
+
+test('F141: the product\'s own limits stay: git add gets 20 s and 20 ms per path of the set and its removals (5,201 paths: 124.02 s), a push 60 s and 1 s per 100 KB', async () => {
+  const calls = []
+  const record = async (cwd, args, options = {}) => {
+    calls.push({ verb: args[0], args, timeoutMs: options.timeoutMs })
+    return { code: 0, out: args[0] === 'diff' ? 'home/a\n' : args[0] === 'rev-parse' ? 'c0ffee\n' : '', err: '' }
+  }
+  const paths = Array.from({ length: MANY }, (_, n) => `home/.claude/work/B${1000 + n}-a-step-with-a-longer-name.md`)
+  await commitAndPush({ git: record, dir: 'data', branch: DATA_BRANCH, paths: [...paths, 'saved.json'], message: 'Board data: save', bytes: 250_000 })
+  const add = calls.find(one => one.verb === 'add')
+  assert.deepEqual(add.args, ['add', '-A', '--', 'home', 'saved.json'])
+  assert.equal(add.timeoutMs, 124_020)
+  assert.equal(calls.find(one => one.verb === 'push').timeoutMs, 63_000)
+  calls.length = 0
+  await commitAndPush({ git: record, dir: 'data', branch: DATA_BRANCH, paths: ['home/a'], removed: ['home/b', 'board/c'], message: 'Board data: save' })
+  assert.equal(calls.find(one => one.verb === 'add').timeoutMs, 20_060, 'the removals count as paths too')
+  assert.equal(calls.find(one => one.verb === 'push').timeoutMs, 60_000)
 })
