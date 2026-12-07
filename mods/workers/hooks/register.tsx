@@ -2782,9 +2782,12 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
     await readGapInTime($, isIdle())
     // Asked again after each wait: a turn may have begun while the rows or the list of agents were read.
     if (!isIdle()) return
-    // B1696: the app's own records of the workflows on the list, waited for KEPT_READ_MS at most; asked again after it.
-    await lookAtRecordsInTime($)
-    if (!isIdle()) return
+    // B1696: the app's own records of the workflows on the list, waited for KEPT_READ_MS at most; asked again after it. With no
+    // workflow that has a run, the ping waits for nothing more than before.
+    if (recordTasks().length > 0) {
+      await lookAtRecordsInTime($)
+      if (!isIdle()) return
+    } else recordsRead.clear()
     const running = await backgroundNow($, { isPing: true })
     if (isIdle()) await setReport($, 'idle', running)
   } catch {
@@ -3102,10 +3105,6 @@ function settleRecordEnds(now: number): void {
 
 /** The look at the ping, waited for KEPT_READ_MS at most: a late one still counts, and no second one starts beside it. */
 async function lookAtRecordsInTime($: EngineInterface): Promise<void> {
-  if (recordTasks().length === 0) {
-    recordsRead.clear()
-    return
-  }
   const now = await $.clock.now()
   stayAwake(now)
   settleRecordEnds(now)
