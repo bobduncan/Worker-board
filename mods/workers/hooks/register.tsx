@@ -2969,7 +2969,8 @@ const backgroundIds = new Set<string>()
 const helperIds = new Set<string>()
 /**
  * B1648: the helpers that a limit of ours took off the list with no end heard (`dropBackground`): they may still run, so the report
- * says nothing of helpers (`agents`) until the end's note, a TaskStop (`stoppedTask`), a /clear or a new process. Never a command or
+ * says nothing of helpers (`agents`) until the end's note, a TaskStop (`stoppedTask`), its run's record or a resume of its run
+ * (B1696, `lookAtRecords`, `keepRun`), a /clear or a new process. Never a command or
  * a Monitor.
  */
 const droppedHelpers = new Set<string>()
@@ -3559,7 +3560,8 @@ function stayAwake(now: number): void {
     if (ends !== undefined) backgroundEnds.set(id, ends + slept)
   }
   // B1696: the wait after a record's end does not count while the PC sleeps either.
-  for (const one of recordEnds.values()) one.at += slept
+  // Never past now (as `takenAt`): a look in flight over the sleep may have set it from a clock read after the sleep already.
+  for (const one of recordEnds.values()) one.at = Math.min(one.at + slept, now)
 }
 
 /** A turn may run that this copy knows nothing of: until `until`, and for as long as something is still open then (`endDoubt`). */
@@ -3661,6 +3663,8 @@ async function beginAnew($: EngineInterface, isHere: boolean, isUnsure: boolean,
 
 /** Everything the copy before kept goes on in this one, but for what this copy saw itself before the host's answer (`early`). */
 async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promise<void> {
+  // B1696: the runs of the workflows this copy heard start before the answer (the record's are not taken yet).
+  const heardRuns = [...helperRuns]
   // The same process, so the same run; the numbers go on above the old copy's, so a late report of its never counts as newer.
   reportRun = kept.run
   reportSeq += kept.seq
@@ -3693,8 +3697,10 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
     droppedHelpers.add(id)
     isGapDue = true
   }
-  // B1696: their runs, for the ones that go on; the time of a reading of a record starts again in this copy.
+  // B1696: their runs, for the ones that go on; the time of a reading of a record starts again in this copy. A workflow this copy
+  // heard start before the answer with the run of one of them was its resume: that one ends (`keepRun`).
   for (const { task, run } of kept.runs) if ((backgroundIds.has(task) && helperIds.has(task)) || droppedHelpers.has(task)) helperRuns.set(task, run)
+  for (const [task, run] of heardRuns) keepRun(task, run)
   if (!early.clear) {
     // B1647: the calls that ran at this load, and at one before whose result is not read yet (with the end time they had).
     // One that began in this copy before the host's answer is its own. The time they had is for those of a load before alone.

@@ -5704,8 +5704,9 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   came into a running turn as an attachment (as both of 2026-11-23), so after a load such an end is not seen. The task
   then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
   - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
-    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
-    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, its run's record (B1696), a
+    resume of its run, a /clear or a new process. A load does not end this: the record keeps the dropped ids (`dropped`), also
+    with no task left, and the run of each workflow (`runs`, B1696); an end that was
     heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
     counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
     **A damaged record loses the marks and the dropped ids:** that start is not sure for 10 minutes. After that, `agents` may
@@ -5714,7 +5715,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
     "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
     come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
     A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
-    when the workflow ended unheard long ago.
+    when the workflow ended unheard long ago (since B1696 its run's record is such an end, when the app wrote one).
 - **A host that refuses or is late decides nothing** (B1645: but for the process's mark alone, refused for a minute: then it
   goes on with none). No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
@@ -5748,8 +5749,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
   still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
   still changes files. Without this the chat would say that nothing runs, or `agents` false beside a new command, and Safe
-  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation or
-  a TaskStop (`clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
+  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation,
+  a TaskStop, its run's record (looked for in the new session's folder too) or a resume of its run (B1696; `clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
   before a late host answer does the same for the workflows in the record. The dropped ones go. Two it does not keep:
   one whose call ran at the load and is not read yet, and one that only an unsure start's look at the rows would have found.
   Until a late answer comes, the chat says after that /clear that nothing runs.
@@ -6337,7 +6338,8 @@ timers. Now each chat says it (principle 3, know don't guess).
   - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
     clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
     API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
-    (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
+    (`startsHelper`, `helperIds`), until its end's note, a TaskStop, its run's record or a resume of its run (B1696, below),
+    also over a /clear. Without that, `agents` would be false beside a
     command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
   - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
     over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
