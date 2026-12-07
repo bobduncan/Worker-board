@@ -102,6 +102,9 @@ export function recordOf(item, wait) {
 /** Who wrote the record (`recordOf`), or null. */
 export const recordWriterOf = (item, wait) => recordOf(item, wait)?.who ?? null
 
+/** F143: a step's Branch that names no branch (no line, empty, `-`, `none`): the one test for put-down and for a branch recorded late. */
+export const isNoBranch = branch => typeof branch !== 'string' || branch.trim() === '' || branch.trim() === '-' || branch.trim().toLowerCase() === 'none'
+
 /**
  * F74: whether the board puts the step `who` holds down now: `{ ok: true, wait, branch, commit }`, or `{ ok: false, why, wait }` with why
  * 'none' (no record), 'chat' (chat 1's re-check of 2026-11-27: ONLY a "Blocked by <step>" wait is put down; a wait on a chat keeps its
@@ -114,7 +117,7 @@ export function putDownCheck(item, items, { who, prefix = '', landing = null } =
   if (wait === null) return { ok: false, why: 'none', wait: null }
   if (wait.kind !== 'blocked' || waitsOnOf(item) !== null) return { ok: false, why: 'chat', wait }
   const branch = valueOf(item, 'Branch')
-  const hasBranch = typeof branch === 'string' && branch !== '' && branch !== '-' && branch.toLowerCase() !== 'none'
+  const hasBranch = !isNoBranch(branch)
   if (hasBranch && typeof landing === 'string' && landing !== '' && logBranchName(branch) !== '' && logBranchName(branch) === logBranchName(landing)) return { ok: false, why: 'landing', wait }
   const record = recordOf(item, wait)
   if (record === null || plain(record.who, prefix) !== plain(who, prefix)) return { ok: false, why: 'other', wait }

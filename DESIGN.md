@@ -495,7 +495,7 @@ One helper, `setRefine` (src/work/resultCheck.mjs), now writes a round's section
 `refineByAdvice`): the points are replaced only by a round that has its own, so the last agreed ones stay in the file until
 `refined`. An open round has no points of its own (`hasKeptPoints`: its block names no "What we build:"), so the kept ones
 are never shown or used as its: not as What we build in the step's window (`itemOfStep`) or in the record a chat reads
-(`work next`, `take` and every answer, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged
+(`work next`, `take` and every answer but refine's, refined's and unblock's, B1692, `recordOf`), not as its "Tried before:" (`hasTriedBefore`). What was built is judged
 by them all the same: a check task's points, a fix's points and the report's record (below, "Done only after a check",
 item 11). So whoever is judged by them sees them (chat 1's review; `keptPointsOf`): while nobody holds the step (new,
 refined, queued) they are left out; from its take on, reported and done too, the record and the window show them under
@@ -640,6 +640,26 @@ its "In progress" chip and filter and the warning before a step is closed no lon
 Tests: `test/refineBack.test.mjs` (the two cases, every way back by its real call, every way an ask closes, the key, the cap),
 `test/refineBackBoard.test.mjs` (restarts, failed reads and writes, a missing partner and pauses, on the board's real loop),
 `test/work/owedLine.test.mjs` and `test/work/goliveLine.test.mjs` (the line's calls and its runner).
+
+**One call makes a round ready, and three answers are short (B1692).** The Advisor made a step ready with two calls, and each
+answered with the step's whole record (refined's with every point twice), as did unblock: about 19,500 characters a round
+since 2026-11-28, read again by its chat at every turn; and a board restart between them left 2 of 107 rounds half done (B1648's
+round open 39 s; B1607's new lines under its old summary). Now `refine` with `what` and no questions writes the round and its
+ready form in ONE save: `refined`'s rule is `readyOnto` (src/work/api.mjs), which changes an item and saves nothing; `refined` uses
+it on the stored step, the one call on the item with its new round (so a how's mark, gone with the new round, no longer hides that
+how's open decision). The file is the same, byte for byte, as `refine` without `what` then `refined` with it (the same History
+lines). The step's own old questions do not stop it and are withdrawn after the save, never before; one that cannot be withdrawn is
+named in the answer with its way out (the step goes to nobody while it is open). It is refused, writing nothing, when either call
+would be, with questions, with a text over its limit (`ROUND_LIMITS`, `cutsOf`: the two calls still cut and say so), and for a step
+with the person's earlier words (shown, so they are read; it goes in two calls). An empty `what` is no `what`: the round stays open,
+and the answer says so. `refine`, `refined` and `unblock` answer in a few lines (`standsWords`): `B<id>: <state>, round <n> ready
+(<n> lines) · held: <what holds it>` (for a ready step the hand-out's own rule, `readyHold`, with the questions this call withdrew
+closed; for an open round that rule's blockers and words; a holder's `Waits on` from its field), then a line each for a cut, an entry left out, a line read as a field, an effort the goal guard
+raised, the questions asked, withdrawn or still open; refine and refined end with the person's earlier words, unblock says what it
+cleared or that it cleared nothing. Only the text changed: id, changed and asks stay (the mod shows the text; the sync check reads
+ok and why). What failing looks like: a round from one call left open though it had lines; an answer that says "ready" with a
+question of the step still open and unnamed; a step's record (its "## " sections, its what lines) in one of the three answers.
+Tests: `test/work/oneCallRefine.test.mjs`.
 
 **No word for a round that was only just written (B1691).** The Advisor writes a round with two calls, `refine` and `refined`,
 usually 10 to 20 seconds apart. A look between them found the round open and sent a word for it, and so did a look up to 6
