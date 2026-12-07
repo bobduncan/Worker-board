@@ -27,8 +27,11 @@ export function kindsNamed(text, kinds) {
  * A step's standard as given (`standard` of the work tool): `{ ok: true, kind, line }`, the kind as the settings write
  * it (null for none), or `{ ok: false, why }`. With no kinds in the settings any kind's name is taken as written.
  */
+/** B1692: the most characters of a Standard line (the one call refuses a longer one: api.mjs ROUND_LIMITS). */
+export const STANDARD_CHARS = 300
+
 export function parseStandard(value, kinds) {
-  const words = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+  const words = String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, STANDARD_CHARS)
   if (words === '') return { ok: false, why: 'Give the standard: "<kind> · <reference picture> · target <score>", or "none (<why>)".' }
   if (/^none\b/i.test(words)) {
     const why = words.match(/^none\s*\((.+)\)$/i)?.[1].trim() ?? ''

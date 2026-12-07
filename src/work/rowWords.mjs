@@ -81,7 +81,8 @@ export function rowWordsOf(id, items, recapRows = [], { includeOwn = false } = {
 const joined = list => (list.length < 2 ? list.join('') : `${list.slice(0, -1).join(', ')} and ${list.at(-1)}`)
 
 /**
- * The block `work next`, `take`, a Quality Assurance task and a refine show below the step: the header, then the person's words newest
+ * The block `work next`, `take`, a Quality Assurance task and a refine show below the step (B1692: below refine's and refined's short
+ * answer; the one call, `refine` with `what`, is refused for a step that has such words, with this block, so they are read first): the header, then the person's words newest
  * first, as many lines as fit in `budget` characters (the header not counted; at least one), each cut at `chars`; the rest as one line
  * naming the files that hold them. '' for null.
  */
