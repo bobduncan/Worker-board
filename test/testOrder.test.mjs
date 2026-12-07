@@ -151,7 +151,7 @@ test('the go-live\'s order, read where the main checkout keeps its data: the swi
   const read = (files) => (file) => files[file.replace(/\\/g, '/')] ?? files[file] ?? null
   const git = () => `${main}/.git\n`
   const on = orderHere({ files, git, read: read(disk('{ "longestFirst": true }')) })
-  assert.deepEqual(on, { files: ['test/big.test.mjs', 'test/a.test.mjs'], ordered: true, lines: [`go-live check: the longest files first, by the times of ${log}`] })
+  assert.deepEqual(on, { files: ['test/big.test.mjs', 'test/a.test.mjs'], ordered: true, times: new Map([['test/big.test.mjs', 50], ['test/a.test.mjs', 1]]), lines: [`go-live check: the longest files first, by the times of ${log}`] })
   assert.deepEqual(orderHere({ files, git, read: read(disk('{ "longestFirst": false }')) }), { files, ordered: false, lines: ['go-live check: today\'s order (switched off in config.json ("longestFirst": false))'] })
   assert.deepEqual(orderHere({ files, git, read: read({}) }), { files, ordered: false, lines: ['go-live check: today\'s order (config.json could not be read)'] })
   assert.deepEqual(orderHere({ files, git: () => null, read: read(disk('{ "longestFirst": true }')) }), { files, ordered: false, lines: ['go-live check: today\'s order (git could not tell where the main checkout is)'] })
