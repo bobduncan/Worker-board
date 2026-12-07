@@ -6377,7 +6377,8 @@ timers. Now each chat says it (principle 3, know don't guess).
     in). That reading stands if the file changes, a /clear comes or a limit drops the task; a new copy starts the wait again.
     It looks in two folders: the start's session, and the chat's session now (after a /clear the app writes there). One look
     at a time, waited for a second at most (`KEPT_READ_MS`); a late answer counts only for a task still on a list with the
-    same run. A workflow that starts with the run of one on the list ends that one at once, live and in the rows: the app
+    same run. A workflow that starts with the run of one on the list ends that one at once, live and in the rows,
+    also a task a late host answer restores, when this copy heard its resume before the answer (`goOnFrom`): the app
     resumes only a run that has exited, and a refused resume starts nothing. Over a load the record keeps each run (`runs`);
     one from before 0.46.0 has none and its tasks stay as they were. Not in it: commands and Monitors stopped in the app (no such
     record; with `agents` false they hold no Safe), subagents. If a later app changes the record, nothing ends by it: the chat

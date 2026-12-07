@@ -3782,6 +3782,12 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
       call('Workflow', {}, { ...flow, taskId: 'wbad1', error: 'SyntaxError' }), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'No run has the task_id wbad2', isError: true }] },
     ] as never).open).toEqual([{ id: 'w2wzispue', mostMs: null, isHelper: true }, { id: 'w67fppi8o', mostMs: null, isHelper: true }])
     expect(backgroundIn([call('Workflow', {}, flow), call('TaskStop', { task_id: 'w2wzispue' }, 'stopped')] as never)).toEqual({ open: [], ended: ['w2wzispue'] })
+    // B1696 (chat 1's review, 1): the real pair of 2026-11-29 and 30: waqj2uyqu, then its resume wb3h0eo4a with the same run.
+    const DIR = 'C:\\Users\\me\\.claude\\projects\\C--Web-p\\4f57b1d6-eab9-4111-985f-6d23532e1251\\subagents\\workflows\\wf_78bf54e0-669'
+    const launch = (taskId: string): unknown => ({ status: 'async_launched', taskId, taskType: 'local_workflow', workflowName: 'judges', runId: 'wf_78bf54e0-669', summary: 'Judges', transcriptDir: DIR, scriptPath: 'C:\\s.js' })
+    const run = { id: 'wf_78bf54e0-669', project: 'C:\\Users\\me\\.claude\\projects\\C--Web-p', session: '4f57b1d6-eab9-4111-985f-6d23532e1251' }
+    expect(backgroundIn([call('Workflow', {}, launch('waqj2uyqu')), call('Workflow', {}, launch('wb3h0eo4a'))] as never))
+      .toEqual({ open: [{ id: 'wb3h0eo4a', mostMs: null, isHelper: true, run }], ended: ['waqj2uyqu'] })
   })
 
   test('the rows name the call of each task, and the calls that may start one and still run', () => {
