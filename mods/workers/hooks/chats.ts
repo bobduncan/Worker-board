@@ -193,11 +193,23 @@ export function roleOrOwner(answer: unknown, list: ChatList | null, chat: { name
   return roleFrom(answer) ?? (isOwnerChat(list, chat, lastRole) ? 'owner' : null)
 }
 
-/** The name and role a chat's title gives it in the list; null for a chat that is none of the project's. */
+/**
+ * B1645 (fix 10): a chat's name holds no colon. The board's History lines are "<who>: <what>". Since B1682 it writes "Maps: 2" there
+ * as "Maps 2" (DESIGN.md, "A name is never the board's words"), so a listed "Maps: 2" no longer matches its own lines where a reader
+ * compares the writer with a chat's name, and a bare colon ("Maps:2") still stops readers at the first ":" (DESIGN.md, "A chat's
+ * name holds no colon"). Both joins refuse such a name and write nothing: the chat tool's join says
+ * why, a title with one gives no name (`nameFromTitle`). A colon is never replaced: the mod also takes the name from the title
+ * (`joinByTitle`), so a changed name would never match it. A chat on the list whose title gets one later keeps its old name. What
+ * failing would look like: a chat's moves are missing from the board's History, its step times and its incidents.
+ */
+export const NAME_COLON_WHY = 'A chat\'s name holds no ":" (the board\'s History lines are "<who>: <what>", so its lines would be read wrongly): nothing was changed. Choose a name without a colon.'
+export const isNameOk = (name: string): boolean => !name.includes(':')
+
+/** The name and role a chat's title gives it in the list; null for a chat that is none of the project's, or a name with a colon. */
 export function nameFromTitle(title: string, list: ChatList): { name: string; role: ChatRole } | null {
   if (!title.toLowerCase().startsWith(list.prefix.toLowerCase())) return null
   const name = title.slice(list.prefix.length).trim()
-  if (name === '') return null
+  if (name === '' || !isNameOk(name)) return null
 
   return { name, role: name.toLowerCase() === list.main.toLowerCase() ? 'main' : 'worker' }
 }
