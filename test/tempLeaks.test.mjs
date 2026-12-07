@@ -40,15 +40,26 @@ export function removes(text) {
   return removal && when
 }
 
+/** The leaking files no KEEPS line excuses, and the KEEPS lines whose file no longer leaks (the list only shrinks). */
+export function judge(leaking, keeps) {
+  return { unexcused: leaking.filter(file => !keeps.has(file)), passing: [...keeps.keys()].filter(file => !leaking.includes(file)) }
+}
+
 test('every test file that makes a folder with mkdtemp also removes it (F142)', () => {
   const files = testFiles().filter(file => file !== 'tempLeaks.test.mjs' && file !== 'tempDir.mjs')
   const makers = files.filter(file => makesFolder(readFileSync(join(TEST, file), 'utf8')))
   assert.ok(makers.length > 100, `the reader finds the files that make folders (${makers.length})`)
   const leaking = makers.filter(file => !removes(readFileSync(join(TEST, file), 'utf8')))
-  const unexcused = leaking.filter(file => !KEEPS.has(file))
+  const { unexcused, passing } = judge(leaking, KEEPS)
   assert.deepEqual(unexcused, [], `these test files make a folder with mkdtemp and never remove it: use testDir(prefix) or tempDir(t, prefix) from test/tempDir.mjs`)
-  const passing = [...KEEPS.keys()].filter(file => !leaking.includes(file))
   assert.deepEqual(passing, [], 'these KEEPS files remove their folders now: take them off the list')
+})
+
+test('the KEEPS list excuses only its own files, and a file on it that no longer leaks must come off', () => {
+  const keeps = new Map([['kit.mjs', 'why']])
+  assert.deepEqual(judge(['kit.mjs'], keeps), { unexcused: [], passing: [] })
+  assert.deepEqual(judge(['kit.mjs', 'new.test.mjs'], keeps), { unexcused: ['new.test.mjs'], passing: [] })
+  assert.deepEqual(judge([], keeps), { unexcused: [], passing: ['kit.mjs'] })
 })
 
 test('the reader: a folder made and removed in a hook or a finally passes; made alone, or removed in the test body only, fails', () => {
