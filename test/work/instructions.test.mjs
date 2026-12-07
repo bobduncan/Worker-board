@@ -3,8 +3,6 @@
 
 import assert from 'node:assert/strict'
 import { rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { workApi } from '../../src/work/api.mjs'

@@ -26,6 +26,8 @@ export async function tempDir(t, prefix = 'board-test-') {
  * F142: a new folder for a helper that has no test's `t` (a store helper such as `fresh()`). node:test's after(), called while a
  * test runs, belongs to that test and runs when it ends, also when it fails; called outside a test, it belongs to the file. A
  * folder Windows still holds after the retries is left behind, never a failed test.
+ * Never call it in before/beforeEach: the folder belongs to that hook and goes as soon as the hook ends. There, call tempDir(t)
+ * inside the test, or make one folder at the top of the file and remove it in a file-level after (test/tempLeaks.test.mjs pins it).
  */
 export async function testDir(prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix))

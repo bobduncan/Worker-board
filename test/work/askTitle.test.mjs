@@ -4,8 +4,6 @@
 // title and the rest as context. Made-up samples only.
 
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { TITLE_WORDS, askTitleOf, titleProblem } from '../../src/work/askWords.mjs'

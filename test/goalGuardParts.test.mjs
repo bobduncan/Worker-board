@@ -3,8 +3,6 @@
 // steps it names and every fix made from them; a goal without parts, or a step in no part, counts per chain. B752: each
 // step's checks here pass one point more each time (real progress), so a part trips at its third. Made-up names only.
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { focusMove, guardGoal } from '../src/focus.mjs'

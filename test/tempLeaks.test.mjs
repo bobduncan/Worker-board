@@ -1,9 +1,12 @@
 // F142 (2026-12-07): test folders that were never removed. Temp held 109k entries, 74k of them folders the board's tests made
 // (kinds-, fable-, work-ask-title-, ...): a store helper made a folder per test with mkdtemp and nothing removed it.
-// 1. Every test file that makes a folder with mkdtemp also removes one: an after hook, a finally, or the helpers of
-//    test/tempDir.mjs (tempDir(t, prefix), testDir(prefix)). It is a floor, not a proof per folder: the proof is the count per
-//    prefix in Temp before and after a gate (.claude/overview/briefs/f142-temp-leak.md).
-// 2. testDir() removes its folder when the test ends, also when it fails, and keeps it with KEEP_TEST_TEMP=1.
+// 1. Every folder a test file makes with mkdtemp is removed: the name it is kept under is named in an after hook or a finally
+//    (after, afterEach, t.after, finally, .finally), and a call kept under no name has a removing hook of its own. The
+//    helpers of test/tempDir.mjs (tempDir(t, prefix), testDir(prefix)) remove theirs; a call to them excuses no raw mkdtemp.
+//    It is a floor read from the code: the proof is the count per prefix before and after a run
+//    (.claude/overview/briefs/f142-temp-leak.md).
+// 2. testDir() removes its folder when the test that called it ends, also when it fails, and keeps it with KEEP_TEST_TEMP=1;
+//    never call it in before/beforeEach (the folder goes when that hook ends).
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -11,12 +14,13 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { closeOf, codeOf, stringsOf } from './boardStarts.mjs'
 
 const TEST = dirname(fileURLToPath(import.meta.url))
 
-/** Files that make a folder and have no removal today, with why. The list only shrinks: a file here that passes fails this test. */
+/** Files whose folders this reader cannot see removed, with how many raw mkdtemp calls that is and why. Only shrinks: more fails, fewer fails too. */
 const KEEPS = new Map([
-  ['supervisor/sleepBoard.mjs', 'a board kit: the close() it hands its caller removes the folder, and clearOld() removes those a stopped run left'],
+  ['supervisor/sleepBoard.mjs', { calls: 1, why: 'a board kit: the close() it hands its caller removes the folder, and clearOld() removes those a stopped run left' }],
 ])
 
 /** Every .mjs file under test/, as a path from test/ with forward slashes. */
@@ -29,89 +33,194 @@ function testFiles(dir = TEST) {
   })
 }
 
-/** True when the text makes a folder of its own with mkdtemp or mkdtempSync (a word in a comment or a string does not count). */
-export const makesFolder = text => /\bmkdtemp(?:Sync)?\s*\(/.test(text)
-
-/** True when the text removes what it makes: tempDir/testDir, or a removal (rm, rmSync, rmdir, removeDir) in a hook or a finally. */
-export function removes(text) {
-  if (/\b(?:tempDir|testDir)\s*\(/.test(text)) return true
-  const removal = /\b(?:rm|rmSync|rmdir|rmdirSync|removeDir)\s*\(/.test(text)
-  const when = /\b(?:after|afterEach)\s*\(|\bt\.after\s*\(|\bfinally\s*\{|\.finally\s*\(/.test(text)
-  return removal && when
+/** The code of a file without its comments and with the inside of every string blanked (same length): a word there is no call. */
+export function bareOf(text) {
+  const code = codeOf(text).split('')
+  for (const [from, to] of stringsOf(code.join(''))) for (let at = from + 1; at < to - 1; at++) if (code[at] !== '\n') code[at] = ' '
+  return code.join('')
 }
 
-/** The leaking files no KEEPS line excuses, and the KEEPS lines whose file no longer leaks (the list only shrinks). */
-export function judge(leaking, keeps) {
-  return { unexcused: leaking.filter(file => !keeps.has(file)), passing: [...keeps.keys()].filter(file => !leaking.includes(file)) }
+const HOOKS = /\b(?:after|afterEach)\s*\(|\.after\s*\(|\bfinally\s*\{|\.finally\s*\(/g
+const BEFORE = /\b(?:before|beforeEach)\s*\(/g
+const MAKE = /\bmkdtemp(?:Sync)?\s*\(/g
+const REMOVAL = /\b(?:rm|rmSync|rmdir|rmdirSync|removeDir|cleanUp|cleanup|remove\w*)\s*\(/
+
+/** The spans [from, to) of the calls or blocks the pattern opens, from the opening word to the closing bracket. */
+const spansOf = (code, pattern) => [...code.matchAll(pattern)].map(found => [found.index, closeOf(code, found.index + found[0].length)])
+
+/** The name the folder made at `at` is kept under: `dir` of `const dir = await mkdtemp(`, `root` of `root = realpathSync.native(mkdtempSync(`, `dirs` of `dirs.push(await mkdtemp(`; null for none. */
+export function nameAt(code, at) {
+  const line = code.slice(code.lastIndexOf('\n', at - 1) + 1, at)
+  const pushed = /([\w$]+(?:\.[\w$]+)*)\.push\([^=;]*$/.exec(line)
+  if (pushed) return pushed[1]
+  const assigned = /([\w$]+(?:\.[\w$]+)*)\s*=(?![=>])[^=;]*$/.exec(line)
+  return assigned ? assigned[1] : null
 }
 
-test('every test file that makes a folder with mkdtemp also removes it (F142)', () => {
+/** True when the hook names the folder: as itself (`dir`), or as the same key of what a helper returned (`store.dir`, `board.folder`). */
+const named = (name, text) => new RegExp(`(?<![\\w$])${name.replace(/[.$]/g, '\\$&')}(?![\\w$])`).test(text)
+
+/** The removers a helper hands out for a folder: `close` of `close: () => rm(dir, …)`, `const close = () => …`, `g.close = () => …`. */
+function removersOf(code, name) {
+  return [...code.matchAll(/([\w$]+)\s*[:=]\s*(?:async\s*)?\(\s*\)\s*=>/g)].filter(found => {
+    const end = code.indexOf('\n', found.index)
+    const body = code.slice(found.index + found[0].length, end === -1 ? code.length : end)
+    return REMOVAL.test(body) && named(name, body)
+  }).map(found => found[1])
+}
+
+/** How a file's raw mkdtemp folders are removed: `leaks` the calls this reader sees removed nowhere; `inBefore` the testDir calls in before/beforeEach. */
+export function leaksOf(text) {
+  const code = bareOf(text)
+  const hooks = spansOf(code, HOOKS).map(([from, to]) => code.slice(from, to))
+  const made = [...code.matchAll(MAKE)].map(found => ({ name: nameAt(code, found.index), args: code.slice(found.index, closeOf(code, found.index + found[0].length)) }))
+  const names = made.map(one => one.name).filter(name => name !== null)
+  // A folder made inside another one of this file goes with it (`mkdtemp(join(scratch, 'try-'))`).
+  const calls = made.filter(one => !names.some(name => name !== one.name && named(name, one.args))).map(one => one.name)
+  // A call kept under a name: removed when a hook names it, or calls a remover a helper made for it (`finally { await one.close() }`).
+  // A call kept under none: one removing hook each, beyond those a name uses.
+  const byName = calls.filter(name => name !== null)
+  const removed = name => hooks.some(hook => named(name, hook) || removersOf(code, name).some(remover => new RegExp(`(?<![\\w$])${remover.replace(/\$/g, '\\$')}\\s*\\(`).test(hook)))
+  const lostByName = byName.filter(name => !removed(name)).length
+  const spare = hooks.filter(hook => REMOVAL.test(hook) && !byName.some(name => named(name, hook))).length
+  const lostUnnamed = Math.max(0, calls.filter(name => name === null).length - spare)
+  const inBefore = spansOf(code, BEFORE).filter(([from, to]) => /\btestDir\s*\(/.test(code.slice(from, to))).length
+  return { calls: calls.length, leaks: lostByName + lostUnnamed, inBefore }
+}
+
+/** The files whose leaks no KEEPS line excuses, and the KEEPS lines whose count is now too high (the list only shrinks). */
+export function judge(leaks, keeps) {
+  return {
+    unexcused: [...leaks].filter(([file, n]) => n > (keeps.get(file)?.calls ?? 0)).map(([file, n]) => `${file} (${n})`),
+    passing: [...keeps].filter(([file, keep]) => (leaks.get(file) ?? 0) < keep.calls).map(([file]) => file),
+  }
+}
+
+const read = file => readFileSync(join(TEST, file), 'utf8')
+
+test('every folder a test file makes with mkdtemp is removed in an after hook or a finally, and testDir is never called in before (F142)', () => {
   const files = testFiles().filter(file => file !== 'tempLeaks.test.mjs' && file !== 'tempDir.mjs')
-  const makers = files.filter(file => makesFolder(readFileSync(join(TEST, file), 'utf8')))
-  assert.ok(makers.length > 100, `the reader finds the files that make folders (${makers.length})`)
-  const leaking = makers.filter(file => !removes(readFileSync(join(TEST, file), 'utf8')))
-  const { unexcused, passing } = judge(leaking, KEEPS)
-  assert.deepEqual(unexcused, [], `these test files make a folder with mkdtemp and never remove it: use testDir(prefix) or tempDir(t, prefix) from test/tempDir.mjs`)
-  assert.deepEqual(passing, [], 'these KEEPS files remove their folders now: take them off the list')
+  const found = files.map(file => [file, leaksOf(read(file))])
+  assert.ok(found.filter(([, one]) => one.calls > 0).length > 100, 'the reader finds the files that make folders')
+  const { unexcused, passing } = judge(new Map(found.filter(([, one]) => one.leaks > 0).map(([file, one]) => [file, one.leaks])), KEEPS)
+  assert.deepEqual(unexcused, [], 'these test files make a folder with mkdtemp that no after hook or finally removes: use testDir(prefix) or tempDir(t, prefix) from test/tempDir.mjs, or remove it in t.after')
+  assert.deepEqual(passing, [], 'these KEEPS lines count more calls than the file leaks now: lower the count, or take the line off')
+  const inBefore = found.filter(([, one]) => one.inBefore > 0).map(([file]) => file)
+  assert.deepEqual(inBefore, [], 'testDir() in before/beforeEach removes the folder as soon as that hook ends: call tempDir(t) inside the test, or make one folder at the top of the file and remove it in a file-level after')
 })
 
-test('the KEEPS list excuses only its own files, and a file on it that no longer leaks must come off', () => {
-  const keeps = new Map([['kit.mjs', 'why']])
-  assert.deepEqual(judge(['kit.mjs'], keeps), { unexcused: [], passing: [] })
-  assert.deepEqual(judge(['kit.mjs', 'new.test.mjs'], keeps), { unexcused: ['new.test.mjs'], passing: [] })
-  assert.deepEqual(judge([], keeps), { unexcused: [], passing: ['kit.mjs'] })
+test('the reader: each raw mkdtemp call needs its own removal; a testDir or tempDir call elsewhere excuses none', () => {
+  const one = text => leaksOf(text).leaks
+  assert.equal(one("const dir = await mkdtemp(join(tmpdir(), 'kinds-'))\nawait writeStore(dir)"), 1)
+  assert.equal(one("const dir = await mkdtemp(p)\nawait rm(dir, { recursive: true })"), 1, 'a removal at the end of the body is skipped by a failure')
+  assert.equal(one("const dir = await mkdtemp(p)\ntry { await go(dir) } finally { await rm(dir, { recursive: true }) }"), 0)
+  assert.equal(one("const dir = await mkdtemp(p)\nt.after(() => rmSync(dir, { recursive: true }))"), 0)
+  assert.equal(one("const root = realpathSync.native(mkdtempSync(p))\nafter(() => removeDir(root))"), 0)
+  assert.equal(one("const dirs = []\ndirs.push(await mkdtemp(p))\ndirs.push(await mkdtemp(q))\nafter(() => Promise.all(dirs.map(removeDir)))"), 0)
+  assert.equal(one("let dir\nbefore(async () => { dir = await mkdtemp(p) })\nafter(() => rm(dir, { recursive: true }))"), 0)
+  assert.equal(one("const dir = await mkdtemp(p)\nconst pictures = await testDir('kinds-pictures-')"), 1, 'testDir elsewhere excuses no raw call')
+  assert.equal(one("const a = await mkdtemp(p)\nt.after(() => rm(a))\nconst b = await mkdtemp(q)"), 1, 'one removed, one not')
+  assert.equal(one("go(await mkdtemp(p))\nt.after(() => rm(x))"), 0, 'a call kept under no name: a removing hook of its own')
+  assert.equal(one("go(await mkdtemp(p))\ngo(await mkdtemp(q))\nt.after(() => rm(x))"), 1, 'two such calls need two')
+  assert.equal(one("// const dir = await mkdtemp(p)\nconst text = 'mkdtemp(x)'"), 0, 'a comment or a string makes no folder')
+  assert.equal(one("const store = await fresh()\ntry { go() } finally { await rm(store.dir) }\nasync function fresh() { const dir = await mkdtemp(p); return { dir } }"), 0, 'the same key of what a helper returned')
+  assert.equal(one("const scratch = await mkdtemp(p)\nafter(() => rm(scratch))\nconst copy = await mkdtemp(join(scratch, 'try-'))"), 0, 'a folder inside another goes with it')
+  assert.equal(one("const copy = await mkdtemp(join(scratch, 'try-'))"), 1, 'inside a folder this file does not make: its own')
+  assert.equal(one("async function fresh() { const dir = await mkdtemp(p)\n  return { dir, close: () => rm(dir, { recursive: true }) } }\ntry { go() } finally { await one.close() }"), 0, 'a remover the helper hands out, called in a finally')
+  assert.equal(one("async function fresh() { const dir = await mkdtemp(p)\n  return { dir, close: () => rm(dir, { recursive: true }) } }\ntry { go() } finally { await one.stop() }"), 1, 'a remover nobody calls in a hook')
+  assert.equal(leaksOf("before(async () => { dir = await testDir('x-') })").inBefore, 1)
+  assert.equal(leaksOf("test('t', async () => { const dir = await testDir('x-') })").inBefore, 0)
 })
 
-test('the reader: a folder made and removed in a hook or a finally passes; made alone, or removed in the test body only, fails', () => {
-  assert.equal(makesFolder("const dir = await mkdtemp(join(tmpdir(), 'kinds-'))"), true)
-  assert.equal(makesFolder("const dir = mkdtempSync(join(tmpdir(), 'kinds-'))"), true)
-  assert.equal(makesFolder("const dir = await testDir('kinds-')"), false)
-  assert.equal(removes("const dir = await mkdtemp(p)\nawait writeStore(dir)"), false)
-  assert.equal(removes("const dir = await mkdtemp(p)\nawait rm(dir, { recursive: true })"), false, 'a removal at the end of the body is skipped by a failure')
-  assert.equal(removes("const dir = await mkdtemp(p)\ntry { await go(dir) } finally { await rm(dir, { recursive: true }) }"), true)
-  assert.equal(removes("const dir = await mkdtemp(p)\nt.after(() => rmSync(dir, { recursive: true }))"), true)
-  assert.equal(removes("const root = mkdtempSync(p)\nafter(() => removeDir(root))"), true)
-  assert.equal(removes("const dir = await testDir('kinds-')"), true)
-  assert.equal(removes("const dir = await tempDir(t, 'kinds-')"), true)
+test('the reader on real files: deleting waitsOnReview\'s t.after, or kinds\' fresh() back to mkdtemp beside its testDir, is a leak', () => {
+  const waits = read('waitsOnReview.test.mjs')
+  const gone = waits.replace('  t.after(() => cleanUp(data))\n', '')
+  assert.notEqual(gone, waits, 'the hook is where the review found it')
+  assert.equal(leaksOf(waits).leaks, 0)
+  assert.equal(leaksOf(gone).leaks, 1)
+  const kinds = read('kinds.test.mjs')
+  const back = kinds.replace("const dir = await testDir('kinds-')", "const dir = await mkdtemp(join(tmpdir(), 'kinds-'))")
+  assert.notEqual(back, kinds, 'fresh() is where it was')
+  assert.match(back, /testDir\('kinds-pictures-'\)/, 'the other testDir stays')
+  assert.equal(leaksOf(back).leaks, 1)
 })
 
-/** Runs a test file that makes one folder with testDir() and writes its path to `told`; returns { status, dir }. */
-function runOne(body, env = {}) {
+test('the KEEPS list excuses its own files up to their count, and a line whose file leaks less must come down', () => {
+  const keeps = new Map([['kit.mjs', { calls: 1, why: 'why' }]])
+  assert.deepEqual(judge(new Map([['kit.mjs', 1]]), keeps), { unexcused: [], passing: [] })
+  assert.deepEqual(judge(new Map([['kit.mjs', 2]]), keeps), { unexcused: ['kit.mjs (2)'], passing: [] })
+  assert.deepEqual(judge(new Map([['kit.mjs', 1], ['new.test.mjs', 1]]), keeps), { unexcused: ['new.test.mjs (1)'], passing: [] })
+  assert.deepEqual(judge(new Map(), keeps), { unexcused: [], passing: ['kit.mjs'] })
+})
+
+/** Runs one test file in a node --test of its own; TOLD in its lines is a file it may write. Returns { status, told }. */
+function child(lines, env = {}) {
   const root = mkdtempSync(join(tmpdir(), 'temp-leaks-'))
   try {
-    const told = join(root, 'dir.txt')
+    const told = join(root, 'told.txt')
     const file = join(root, 'one.test.mjs')
     const helper = pathToFileURL(join(TEST, 'tempDir.mjs')).href
     writeFileSync(file, [
-      "import test from 'node:test'",
-      "import { writeFileSync } from 'node:fs'",
-      `import { testDir } from ${JSON.stringify(helper)}`,
-      'const fresh = async () => ({ dir: await testDir(\'temp-leaks-one-\') })',
-      `test('one', async () => { const { dir } = await fresh(); writeFileSync(${JSON.stringify(told)}, dir); writeFileSync(dir + '/store.md', 'x'); ${body} })`,
+      "import test, { before } from 'node:test'",
+      "import { existsSync, readFileSync, writeFileSync } from 'node:fs'",
+      `import { tempDir, testDir } from ${JSON.stringify(helper)}`,
+      `const TOLD = ${JSON.stringify(told)}`,
+      ...lines,
       '',
     ].join('\n'))
     // A run of its own: not a child of this run's test runner (NODE_TEST_CONTEXT), and KEEP_TEST_TEMP only when the case sets it.
-    const env2 = { ...process.env, NODE_TEST_CONTEXT: undefined, KEEP_TEST_TEMP: undefined, ...env }
-    const run = spawnSync(process.execPath, ['--test', file], { encoding: 'utf8', windowsHide: true, timeout: 60_000, env: env2 })
-    assert.ok(existsSync(told), `the one test ran: ${run.stdout}${run.stderr}`.slice(0, 2000))
-    return { status: run.status, dir: readFileSync(told, 'utf8') }
+    const run = spawnSync(process.execPath, ['--test', file], { encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...process.env, NODE_TEST_CONTEXT: undefined, KEEP_TEST_TEMP: undefined, ...env } })
+    assert.ok(existsSync(told), `the test ran: ${run.stdout}${run.stderr}`.slice(0, 2000))
+    return { status: run.status, told: readFileSync(told, 'utf8') }
   } finally {
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 }
 
+const fresh = "const fresh = async () => ({ dir: await testDir('temp-leaks-one-') })"
+const gone = dir => { try { return !existsSync(dir) } finally { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } }
+
 test('testDir() removes its folder when the test ends, also when it fails, and keeps it with KEEP_TEST_TEMP=1', () => {
-  const passed = runOne('')
+  const body = end => [fresh, `test('one', async () => { const { dir } = await fresh(); writeFileSync(TOLD, dir); writeFileSync(dir + '/store.md', 'x'); ${end} })`]
+  const passed = child(body(''))
   assert.equal(passed.status, 0)
-  assert.equal(existsSync(passed.dir), false, 'removed after a passing test')
-  const failed = runOne("throw new Error('boom')")
+  assert.equal(gone(passed.told), true, 'removed after a passing test')
+  const failed = child(body("throw new Error('boom')"))
   assert.equal(failed.status, 1)
-  assert.equal(existsSync(failed.dir), false, 'removed after a failing test')
-  const kept = runOne('', { KEEP_TEST_TEMP: '1' })
+  assert.equal(gone(failed.told), true, 'removed after a failing test')
+  const kept = child(body(''), { KEEP_TEST_TEMP: '1' })
   assert.equal(kept.status, 0)
-  try {
-    assert.equal(existsSync(kept.dir), true, 'kept with KEEP_TEST_TEMP=1')
-  } finally {
-    rmSync(kept.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-  }
+  assert.equal(gone(kept.told), false, 'kept with KEEP_TEST_TEMP=1')
+})
+
+test('testDir() removes the folder when the test that made it ends, before the next test starts', () => {
+  const run = child([fresh,
+    "let first = null",
+    "test('one', async () => { first = (await fresh()).dir })",
+    "test('two', () => { writeFileSync(TOLD, `${first} ${existsSync(first)}`) })"])
+  assert.equal(run.status, 0)
+  const [dir, there] = run.told.split(' ')
+  assert.equal(there, 'false', 'the second test sees the first one\'s folder gone')
+  gone(dir)
+})
+
+test('testDir() in before() belongs to that hook: the folder is gone before the tests run (so never call it there)', () => {
+  const run = child([
+    "let dir = null",
+    "before(async () => { dir = await testDir('temp-leaks-before-') })",
+    "test('one', () => { writeFileSync(TOLD, `${dir} ${existsSync(dir)}`) })"])
+  assert.equal(run.status, 0)
+  const [dir, there] = run.told.split(' ')
+  assert.equal(there, 'false')
+  gone(dir)
+})
+
+test('tempDir(t) removes its folder when the test ends, and keeps it with KEEP_TEST_TEMP=1', () => {
+  const body = ["test('one', async t => { const dir = await tempDir(t, 'temp-leaks-t-'); writeFileSync(TOLD, dir) })"]
+  const removed = child(body)
+  assert.equal(removed.status, 0)
+  assert.equal(gone(removed.told), true)
+  const kept = child(body, { KEEP_TEST_TEMP: '1' })
+  assert.equal(kept.status, 0)
+  assert.equal(gone(kept.told), false)
 })

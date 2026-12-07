@@ -1,8 +1,6 @@
 // Focus 2, the review's findings: the partner's steps from an agreed how are refined when made (no second round from
 // the board's refine gate), and a decide ask the partner files on one does not hold it back. Made-up names only.
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { isRefined } from '../src/backlog.mjs'

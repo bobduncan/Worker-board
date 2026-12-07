@@ -1,6 +1,4 @@
 // Focus 3, the review's findings: the store and the chats the tests of each finding share. Made-up names only.
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 import { parseBacklog, refinedOf } from '../src/backlog.mjs'
 import { stepLine, stepNotes } from '../src/work/adapter.mjs'

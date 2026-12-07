@@ -4,8 +4,6 @@
 
 import assert from 'node:assert/strict'
 import { rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 
 import { workApi } from '../src/work/api.mjs'
 import { valueOf } from '../src/work/item.mjs'

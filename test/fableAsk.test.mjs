@@ -7,7 +7,6 @@
 // Made-up names only.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'

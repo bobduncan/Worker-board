@@ -6,7 +6,6 @@ import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import * as files from 'node:fs/promises'
 import { mkdir, rename, rm, rmdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 

@@ -2,7 +2,6 @@
 // reference folder), and a refined step that makes a thing of a named kind carries its Standard line: the kind, the
 // reference picture, the target score. The board knows no kind of its own. Made-up names only.
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 

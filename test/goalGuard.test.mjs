@@ -6,8 +6,6 @@
 // it brings the person 2 or 3 other ways to pick, unless the board approves its advised way by itself (off at first,
 // Q130). No model question (test/fableAsk.test.mjs). Made-up names only.
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { evaluationsAgain, evaluationsRunning, focusMove, guardGoal } from '../src/focus.mjs'

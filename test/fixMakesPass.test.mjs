@@ -2,8 +2,6 @@
 // ("Makes pass: ..."), and its own check ticks those lines too: three fails of 2026-10-24 were builds true to the words
 // of their fail and short of the step's intent. Made-up names only.
 import assert from 'node:assert/strict'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { workApi } from '../src/work/api.mjs'
