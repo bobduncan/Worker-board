@@ -13,6 +13,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { readJsonForWait } from './readForWait.mjs'
 import { createBoard } from '../server.mjs'
 import { foldOutbox } from '../src/store.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -229,7 +230,7 @@ test('two board processes on one project: each line goes out once, and the other
   await until(async () => stat(join(logs, 'left.txt')).then(() => true, () => false), 'the log the holder left, finished by the one that took over')
   assert.match(await readFile(join(logs, 'left.txt'), 'utf8'), /The shield is in\./)
   // Its own first look (once a minute): it writes when it last ran.
-  await until(async () => JSON.parse(await readFile(join(board, 'data', 'alive.json'), 'utf8').catch(() => '{}')).at > endedAt, 'the first look of the one that took over', 40_000)
+  await until(async () => ((await readJsonForWait(join(board, 'data', 'alive.json')))?.at ?? 0) > endedAt, 'the first look of the one that took over', 40_000)
   await until(async () => (await sent(isRefineOf('B16'))).length > 0, 'the refine of B16', 10_000)
   await wait(6_000)
   assert.equal((await sent(isLineOf('B15'))).length, 1, 'the line of B15 went out once')

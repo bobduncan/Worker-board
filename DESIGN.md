@@ -3807,6 +3807,11 @@ automatically create follow up steps".
    without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
    app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
    is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
+   B1670: the refusal says what a board without a partner does (`"advisor": ""` in its settings, then restart the board: the settings are read
+   once, when it starts), and the words for "no partner to take this" come from src/partnerWhy.mjs (public/board.js keeps one copy,
+   `noPartnerWhy`, test/partnerWhy.test.mjs compares them): the settings name a partner whose chat is only missing ("Your partner's chat is
+   not in the app's list now.", the state's `hasPartner` true) or name none ("No partner chat is on the board: the setting advisor names none.").
+   Failing would look like a board with a missing partner chat saying that the setting names none.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the
@@ -10937,6 +10942,13 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     fix may be live, so this red shows that it did not hold). A step that gave no verdict never stands for a red (`covers` in
     src/redStep.mjs). A day without a verdict files none while any step of the daily check is open. What such a step stands for is done
     (`covered`) and files none once the step closes; a later result does.
+  - B1670 (remark of the one-check review): a red step in review or done that names the file and each failed case also says a red from
+    BEFORE its fix went live: the red's go-live (its landings line's `at`) is earlier than the newest landed line of the step's Branch
+    (`newestLanded`, `liveOf`; src/redStep.mjs `filesOfOpenSteps`' `live`). The go-live's time counts, not the report's: a red between the
+    go-live and the report shows the fix did not hold, so it files its step. A refused or rolled back go-live is no landing; a step with
+    no Branch, one whose Branch never landed and a dropped step say none. Failing would look like: a red of 09:00 whose fix went live at
+    09:08 getting a second "Daily check" step once the first is in review. (The first look a minute after the start, from 2026-12-01, already
+    ends the other cause: a red that waited for a first look ten minutes after a go-live's restart.) Tests: test/goliveDaily.test.mjs.
   - Tests: test/goliveDaily.test.mjs (also the real commands, the real work API with a store of its own, and the board's start of the
     pass) and test/landScriptFull.test.mjs (the real script: red, stalled, late, own, after a refusal, before a failing mod check).
 - **Limits** (land.ps1, minutes awake, from a run's own slot): 20 for the main run (`gateMinutes`), 20 for all reruns together

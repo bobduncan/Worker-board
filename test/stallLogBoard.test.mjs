@@ -17,6 +17,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { readJsonForWait } from './readForWait.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -121,7 +122,7 @@ test('a state rebuild that holds the loop 2.6 s is a stall in data/stalls.json n
   const stallsFile = join(board, 'data', 'stalls.json')
   let logged = []
   await until(async () => {
-    logged = await readFile(stallsFile, 'utf8').then(text => JSON.parse(text).stalls, () => [])
+    logged = (await readJsonForWait(stallsFile))?.stalls ?? []
     return logged.some(one => one.kind === 'loop' && one.jobs.includes('state rebuild'))
   }, 'a stall of the loop naming the state rebuild in data/stalls.json')
   const stall = logged.find(one => one.kind === 'loop' && one.jobs.includes('state rebuild'))

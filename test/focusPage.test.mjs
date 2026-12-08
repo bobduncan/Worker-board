@@ -269,6 +269,9 @@ const CAN = { canWrite: true, whyNot: null }
 
 test('Focus 2: the moves work on a board that writes, with a partner; each button says what it does or why not', () => {
   assert.deepEqual(page.focusCan({ advisor: null, goalsEdit: { canWrite: true } }), { canWrite: false, whyNot: 'No partner chat is on the board: the setting advisor names none.' })
+  // B1670: a partner the settings name, whose chat is only missing from the list, says so; one the settings do not name says that.
+  assert.equal(page.focusCan({ advisor: null, hasPartner: true, goalsEdit: { canWrite: true } }).whyNot, 'Your partner\'s chat is not in the app\'s list now.')
+  assert.equal(page.focusCan({ advisor: null, hasPartner: false, goalsEdit: { canWrite: true } }).whyNot, 'No partner chat is on the board: the setting advisor names none.')
   assert.deepEqual(page.focusCan({ advisor: { name: 'Partner' }, goalsEdit: { canWrite: false, whyNot: 'This board only shows. Change the map there.' } }), { canWrite: false, whyNot: 'This board only shows. Change the map there.' })
   assert.deepEqual(page.focusCan({ advisor: { name: 'Partner' }, goalsEdit: { canWrite: true, whyNot: null } }), CAN)
   const vibe = page.focusView(stateOf(map()), goalsOf(map()), CAN)
