@@ -8,6 +8,7 @@
 // server action `landed-waits` applies it (src/work/api.mjs): it clears the `Waits on` field with one History line and words the
 // owner once. Once per landing by construction: the clear removes the wait, and a wait recorded later is newer than the line.
 
+import { branchKey } from '../branchKey.mjs'
 import { valueOf } from './item.mjs'
 import { plainName } from './names.mjs'
 import { hourMinute, waitsOnOf } from './waitsOn.mjs'
@@ -26,14 +27,11 @@ const UNDONE = new Set(['rolled-back', 'rollback-failed'])
 
 const lower = text => String(text ?? '').trim().toLowerCase()
 /** The step's branch: its Branch field (not "none"), else null. */
-const branchOf = step => {
-  const branch = valueOf(step, 'Branch')
-  return branch === null || branch === undefined || ['', '-', 'none'].includes(lower(branch)) ? null : String(branch).trim()
-}
+const branchOf = step => branchKey(valueOf(step, 'Branch'))
 /** Whether a landed line's branch is the step's: its Branch, or (none named) a branch named after the step ("b1236-..."). */
 const isStepsBranch = (line, step) => {
   const branch = branchOf(step)
-  if (branch !== null) return lower(line.branch) === lower(branch)
+  if (branch !== null) return branchKey(line.branch) === branch
   const id = lower(valueOf(step, 'Id'))
   return id !== '' && lower(line.branch).startsWith(`${id}-`)
 }

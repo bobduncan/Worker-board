@@ -16,6 +16,7 @@ import { latestTurnStart } from '../chatReport.mjs'
 import { afterPause, checkpointOf } from './pause.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { assetProgressAt, assetWaitOf } from './assetWait.mjs'
+import { branchKey } from '../branchKey.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { stamp } from './migrate.mjs'
 import { boardMoveOf } from './reportLines.mjs'
@@ -231,9 +232,9 @@ const WAIT_MARK = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+[^:]{1,80}: (?:n
 const waitMarksOf = item => historyOf(item).map(line => WAIT_MARK.exec(line)).filter(Boolean).map(hit => sinceMs(hit[1])).filter(finite)
 /** P1: when a landing of the step's branch landed (`landings`, data/landings.jsonl): the holder's progress too (the release itself). */
 const landedAtOf = (item, landings) => {
-  const branch = String(valueOf(item, 'Branch') ?? '').trim().toLowerCase()
-  if (branch === '' || branch === 'none' || branch === '-') return -Infinity
-  return Math.max(-Infinity, ...(Array.isArray(landings) ? landings : []).filter(one => one?.result === 'landed' && String(one.branch ?? '').trim().toLowerCase() === branch && finite(one.at)).map(one => one.at))
+  const branch = branchKey(valueOf(item, 'Branch'))
+  if (branch === null) return -Infinity
+  return Math.max(-Infinity, ...(Array.isArray(landings) ? landings : []).filter(one => one?.result === 'landed' && branchKey(one.branch) === branch && finite(one.at)).map(one => one.at))
 }
 
 /** When the step's History says the board asked holder `name` to go on since `from` (its take), oldest first. */

@@ -3,8 +3,9 @@
 // a limit of its own (land.ps1 Invoke-DailyRun). It never refuses a go-live (the core review of 2026-11-30: in the main run a slow or
 // hanging one refused good changes). What it found stands in that go-live's landings line (`daily`). src/goliveDailySteps.mjs files
 // its fix step. A go-live that changes the go-live code has the file in its main run, where it counts like any other (`own`).
-// Node's own modules only, and the two files beside it: land.ps1 copies them aside (tools/landing.mjs reads them).
+// Node's own modules only, and the three files beside it (goliveFiles, testEvents, branchKey): land.ps1 copies them aside (tools/landing.mjs reads them).
 
+import { branchKey } from './branchKey.mjs'
 import { LAND_TEST, landTestWhy } from './goliveFiles.mjs'
 import { WHOLE_WHY, ownFailures, readRun } from './testEvents.mjs'
 
@@ -104,10 +105,31 @@ export const caseLine = parts => `'${[parts].flat().join(' > ').replace(/\s+/g, 
 const RED_TITLE = /^(?:Daily check: \S+ failed$|Also fails on main: )/
 /**
  * Which open steps already say a red (src/redStep.mjs `covers`): a red step of either kind that names its file and each of its failed
- * cases (`names`, as caseLine writes them), so one fault gets one step. One in review never does: its fix may be live, and then this
- * red shows that it did not hold. The daily run and the tests that also fail on main (src/goliveExcused.mjs) go by this rule.
+ * cases (`names`, as caseLine writes them), so one fault gets one step. One in review never does, except for a red from before its fix
+ * went live (`live`, B1670: its Branch landed after the red); a red after that shows that the fix did not hold. The daily run and the tests that also fail on main (src/goliveExcused.mjs) go by this rule.
  */
-export const redCovers = names => ({ title: RED_TITLE, names, closed: ['review'] })
+export const redCovers = (names, live = null) => ({ title: RED_TITLE, names, closed: ['review'], ...(live === null ? {} : { live }) })
+
+/**
+ * B1670, remark 3: when each Branch last went live: a Map of branch to the time (ms) of the newest landings line of it that landed
+ * (a refused or rolled back go-live changed nothing); the branch by its key (src/branchKey.mjs). PURE.
+ */
+export function newestLanded(text) {
+  const landed = new Map()
+  for (const one of landingsOf(text)) {
+    const branch = branchKey(one.branch)
+    if (one.result !== 'landed' || branch === null) continue
+    const at = Date.parse(one.at)
+    if (Number.isFinite(at) && !(landed.get(branch) >= at)) landed.set(branch, at)
+  }
+  return landed
+}
+/**
+ * The `live` of redCovers for the red of the landings line `one`: a red step in review or done also covers it when the step's Branch
+ * landed after it (its fix was live by then, and this red came from before). The newest landing counts, not the oldest, and the report's
+ * time not at all: a red between the go-live and the report shows that the fix did not hold.
+ */
+export const liveOf = (landed, one) => ({ landed, at: Date.parse(one.at) })
 /** A go-live in the words of a step, from its landings line. */
 export const goliveOf = one => `the go-live of ${one.branch} (${String(one.head ?? '').slice(0, 8)}) at ${one.at}`
 
@@ -119,6 +141,7 @@ export const goliveOf = one => `the go-live of ${one.branch} (${String(one.head 
  */
 export function dailyOwed(text, now = Date.now()) {
   const lines = dailyLines(text).filter(one => now - Date.parse(one.at) < OWED_MS)
+  const landed = newestLanded(text)
   const of = goliveOf
   const owed = lines.filter(one => one.daily.result === 'red' && one.daily.own !== true).map((one) => {
     const cases = (Array.isArray(one.daily.cases) ? one.daily.cases : []).map(caseLine)
@@ -126,7 +149,7 @@ export function dailyOwed(text, now = Date.now()) {
     const whole = (Array.isArray(one.daily.whole) ? one.daily.whole : []).filter(why => typeof why === 'string')
     const hooks = (Array.isArray(one.daily.hooks) ? one.daily.hooks : []).filter(hook => typeof hook === 'string')
     return {
-      key: `red ${one.daily.day}`, files: [LAND_TEST], covers: redCovers([...cases, ...whole]),
+      key: `red ${one.daily.day}`, files: [LAND_TEST], covers: redCovers([...cases, ...whole], liveOf(landed, one)),
       step: () => ({
         title: `Daily check: ${LAND_TEST} failed`,
         text: [
