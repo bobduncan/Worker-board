@@ -21,6 +21,8 @@ const TEST = dirname(fileURLToPath(import.meta.url))
 /** Files whose folders this reader cannot see removed, with how many raw mkdtemp calls that is and why. Only shrinks: more fails, fewer fails too. */
 const KEEPS = new Map([
   ['supervisor/sleepBoard.mjs', { calls: 1, why: 'a board kit: the close() it hands its caller removes the folder, and clearOld() removes those a stopped run left' }],
+  ['work/worktrees.test.mjs', { calls: 1, why: 'world() makes the folder and every test removes it with done(w) in its finally; a text reader cannot follow w to root (F149 counts it per file at run time)' }],
+  ['work/worktreeSweep.test.mjs', { calls: 1, why: 'the same world()/done(w) pair as worktrees.test.mjs' }],
 ])
 
 /** Every .mjs file under test/, as a path from test/ with forward slashes. */
@@ -43,7 +45,9 @@ export function bareOf(text) {
 const HOOKS = /\b(?:after|afterEach)\s*\(|\.after\s*\(|\bfinally\s*\{|\.finally\s*\(/g
 const BEFORE = /\b(?:before|beforeEach)\s*\(/g
 const MAKE = /\bmkdtemp(?:Sync)?\s*\(/g
-const REMOVAL = /\b(?:rm|rmSync|rmdir|rmdirSync|removeDir|cleanUp|cleanup|remove\w*)\s*\(/
+// A call that removes something; the listener removers (removeListener, removeAllListeners, removeEventListener) remove no folder.
+// A remover passed on as a value counts too (`dirs.map(removeDir)`).
+const REMOVAL = /\b(?:rm|rmSync|rmdir|rmdirSync|removeDir|cleanUp|cleanup|remove(?!(?:All)?Listeners?\b|EventListener\b)\w*)\s*\(|\b(?:removeDir|cleanUp|cleanup)\s*[),]/
 
 /** The spans [from, to) of the calls or blocks the pattern opens, from the opening word to the closing bracket. */
 const spansOf = (code, pattern) => [...code.matchAll(pattern)].map(found => [found.index, closeOf(code, found.index + found[0].length)])
@@ -60,6 +64,9 @@ export function nameAt(code, at) {
 /** True when the hook names the folder: as itself (`dir`), or as the same key of what a helper returned (`store.dir`, `board.folder`). */
 const named = (name, text) => new RegExp(`(?<![\\w$])${name.replace(/[.$]/g, '\\$&')}(?![\\w$])`).test(text)
 
+/** A pattern for a call of the function `name` (`close(`, `one.close(`), never of a longer name. */
+const callOf = name => new RegExp(`(?<![\\w$])${name.replace(/\$/g, '\\$')}\\s*\\(`)
+
 /** The removers a helper hands out for a folder: `close` of `close: () => rm(dir, …)`, `const close = () => …`, `g.close = () => …`. */
 function removersOf(code, name) {
   return [...code.matchAll(/([\w$]+)\s*[:=]\s*(?:async\s*)?\(\s*\)\s*=>/g)].filter(found => {
@@ -73,19 +80,44 @@ function removersOf(code, name) {
 export function leaksOf(text) {
   const code = bareOf(text)
   const hooks = spansOf(code, HOOKS).map(([from, to]) => code.slice(from, to))
-  const made = [...code.matchAll(MAKE)].map(found => ({ name: nameAt(code, found.index), args: code.slice(found.index, closeOf(code, found.index + found[0].length)) }))
+  const made = [...code.matchAll(MAKE)].map(found => ({
+    name: nameAt(code, found.index),
+    pushed: /\.push\([^=;]*$/.test(code.slice(code.lastIndexOf('\n', found.index - 1) + 1, found.index)),
+    args: code.slice(found.index, closeOf(code, found.index + found[0].length)),
+  }))
   const names = made.map(one => one.name).filter(name => name !== null)
   // A folder made inside another one of this file goes with it (`mkdtemp(join(scratch, 'try-'))`).
-  const calls = made.filter(one => !names.some(name => name !== one.name && named(name, one.args))).map(one => one.name)
-  // A call kept under a name: removed when a hook names it, or calls a remover a helper made for it (`finally { await one.close() }`).
-  // A call kept under none: one removing hook each, beyond those a name uses.
-  const byName = calls.filter(name => name !== null)
-  const removed = name => hooks.some(hook => named(name, hook) || removersOf(code, name).some(remover => new RegExp(`(?<![\\w$])${remover.replace(/\$/g, '\\$')}\\s*\\(`).test(hook)))
-  const lostByName = byName.filter(name => !removed(name)).length
-  const spare = hooks.filter(hook => REMOVAL.test(hook) && !byName.some(name => named(name, hook))).length
-  const lostUnnamed = Math.max(0, calls.filter(name => name === null).length - spare)
+  const calls = made.filter(one => !names.some(name => name !== one.name && named(name, one.args)))
+  // Each hook removes once. A name needs a removing hook per call kept under it (a list that calls push into needs one): a hook
+  // that names it and removes something, or that calls a remover a helper made for it (`finally { await one.close() }`). A hook
+  // that only names the folder (`after(() => console.log(dir))`) removes nothing. A call kept under no name: a removing hook of
+  // its own among those left.
+  // A removal is REMOVAL, or a call of a remover this file defines (`const done = dir => rm(dir, …)`, `finally { await done(dir) }`).
+  const own = [...code.matchAll(/(?:const|let|var)\s+([\w$]+)\s*=\s*(?:async\s*)?(?:\([^()]*\)|[\w$]+)\s*=>([^\n]*)/g)].filter(found => REMOVAL.test(found[2])).map(found => callOf(found[1]))
+  const removal = hook => REMOVAL.test(hook) || own.some(call => call.test(hook))
+  // A hook removes each name once (one finally may remove `dir` and `scratch`); a call kept under no name takes a hook no name used.
+  const used = new Set()
+  const take = (key, removes) => {
+    const at = hooks.findIndex((hook, index) => !used.has(`${index} ${key}`) && !used.has(`${index} `) && removes(hook))
+    if (at === -1) return false
+    used.add(`${at} ${key}`)
+    return true
+  }
+  let lost = 0
+  for (const name of new Set(calls.map(one => one.name).filter(name => name !== null))) {
+    const under = calls.filter(one => one.name === name)
+    const needs = under.some(one => one.pushed) ? 1 : under.length
+    const removers = removersOf(code, name).map(callOf)
+    const removes = hook => (named(name, hook) && removal(hook)) || removers.some(remover => remover.test(hook))
+    for (let one = 0; one < needs; one++) if (!take(name, removes)) lost++
+  }
+  for (const one of calls.filter(call => call.name === null)) {
+    const at = hooks.findIndex((hook, index) => ![...used].some(key => key.startsWith(`${index} `)) && removal(hook))
+    if (at === -1) lost++
+    else used.add(`${at} `)
+  }
   const inBefore = spansOf(code, BEFORE).filter(([from, to]) => /\btestDir\s*\(/.test(code.slice(from, to))).length
-  return { calls: calls.length, leaks: lostByName + lostUnnamed, inBefore }
+  return { calls: calls.length, leaks: lost, inBefore }
 }
 
 /** The files whose leaks no KEEPS line excuses, and the KEEPS lines whose count is now too high (the list only shrinks). */
@@ -128,6 +160,11 @@ test('the reader: each raw mkdtemp call needs its own removal; a testDir or temp
   assert.equal(one("const copy = await mkdtemp(join(scratch, 'try-'))"), 1, 'inside a folder this file does not make: its own')
   assert.equal(one("async function fresh() { const dir = await mkdtemp(p)\n  return { dir, close: () => rm(dir, { recursive: true }) } }\ntry { go() } finally { await one.close() }"), 0, 'a remover the helper hands out, called in a finally')
   assert.equal(one("async function fresh() { const dir = await mkdtemp(p)\n  return { dir, close: () => rm(dir, { recursive: true }) } }\ntry { go() } finally { await one.stop() }"), 1, 'a remover nobody calls in a hook')
+  assert.equal(one("const dir = await mkdtemp(p)\nconst dir2 = 1\nfunction b() { const dir = mkdtempSync(q) }\nt.after(() => rm(dir))"), 1, 'the same name twice with one removing hook')
+  assert.equal(one("const dir = await mkdtemp(p)\nt.after(() => console.log(dir))"), 1, 'a hook that only names the folder removes nothing')
+  assert.equal(one("const dir = await mkdtemp(p)\nt.after(() => emitter.removeListener('x', dir))\nafter(() => bus.removeAllListeners(dir))\nfinally { el.removeEventListener('x', dir) }"), 1, 'a listener remover removes no folder')
+  assert.equal(one("const dir = await mkdtemp(p)\nconst done = dir => rm(dir, { recursive: true })\ntry { go(dir) } finally { await done(dir) }"), 0, 'a remover the file defines, called in a finally')
+  assert.equal(one("const dir = await mkdtemp(p)\nconst scratch = await mkdtemp(q)\ntry { go() } finally { for (const one of [dir, scratch]) await rm(one) }"), 0, 'one finally may remove two names')
   assert.equal(leaksOf("before(async () => { dir = await testDir('x-') })").inBefore, 1)
   assert.equal(leaksOf("test('t', async () => { const dir = await testDir('x-') })").inBefore, 0)
 })
@@ -197,10 +234,10 @@ test('testDir() removes the folder when the test that made it ends, before the n
   const run = child([fresh,
     "let first = null",
     "test('one', async () => { first = (await fresh()).dir })",
-    "test('two', () => { writeFileSync(TOLD, `${first} ${existsSync(first)}`) })"])
+    "test('two', () => { writeFileSync(TOLD, JSON.stringify([first, existsSync(first)])) })"])
   assert.equal(run.status, 0)
-  const [dir, there] = run.told.split(' ')
-  assert.equal(there, 'false', 'the second test sees the first one\'s folder gone')
+  const [dir, there] = JSON.parse(run.told)
+  assert.equal(there, false, 'the second test sees the first one\'s folder gone')
   gone(dir)
 })
 
@@ -208,10 +245,10 @@ test('testDir() in before() belongs to that hook: the folder is gone before the 
   const run = child([
     "let dir = null",
     "before(async () => { dir = await testDir('temp-leaks-before-') })",
-    "test('one', () => { writeFileSync(TOLD, `${dir} ${existsSync(dir)}`) })"])
+    "test('one', () => { writeFileSync(TOLD, JSON.stringify([dir, existsSync(dir)])) })"])
   assert.equal(run.status, 0)
-  const [dir, there] = run.told.split(' ')
-  assert.equal(there, 'false')
+  const [dir, there] = JSON.parse(run.told)
+  assert.equal(there, false)
   gone(dir)
 })
 
