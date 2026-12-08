@@ -12698,14 +12698,17 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
   file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
   of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
-  thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date and its band (10th to 90th percentile in the gates).
-  The run logs go to one fixed folder in Temp (sleep-bound-logs), emptied at the start. The guard (test/sleepBound.test.mjs, in the guard
-  set) checks every entry whole, each file there (sleepPool.mjs goneOf), at most 40.
+  thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date, time (`measuredAt`) and its band (10th to 90th
+  percentile in the gates). An old entry stays only while its file is in today's strict set; one that left it is dropped, with the line
+  `left the strict set: dropped <file>` (it could never be measured again; chat 1, 2026-12-08). The run logs go to one fixed folder in Temp
+  (sleep-bound-logs), emptied at the start. The guard (test/sleepBound.test.mjs, in the guard set) checks every entry whole, each file there
+  (sleepPool.mjs goneOf), at most 40.
 - **The plan** (src/sleepPool.mjs sleepPlan, in the gate's lines): K = min(4, floor(slots / 3)), from the run's own slots (tools/test.mjs
   slotsOf): Full 4, a lane of 8 gives 2, Low 0. A run outside the queue's fence (no HEAVY_RUN_CORES: no fence, or a failed one) gets none:
   `sleep pool: none (the run is unfenced)`. A listed file runs in the CPU slots when its content changed since it was measured; when any
-  landed gate since its `measured` day had it over its band's top x 1.25 (the drift check, sticky: the highest such time, until a new
-  measurement); or when the sleep slots could not end it by the CPU pool's expected end (its files placed on its slots by the newest gate's
+  gate that landed after its measurement (the landing's `at` later than the entry's `measuredAt`, so a re-measure the same day as an
+  over-band gate clears it) had it over its band's top x 1.25 (the drift check, sticky: the highest such time, until a new measurement); or
+  when the sleep slots could not end it by the CPU pool's expected end (its files placed on its slots by the newest gate's
   times), so a longer list never makes a gate slower. The line: `sleep pool: K at once, N files (list of <date>); back in the 12: changed:
   …; <file> (S s over L) over band since <date>: needs a measurement; no room …`.
 - **The run** (tools/orderedRun.mjs mergedRuns): only a go-live's ordered main run, through `--sleep-concurrency=K` and `--sleep-file=` words.
