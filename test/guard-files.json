@@ -15,6 +15,7 @@
     "test/windowsHide.test.mjs",
     "test/stepStatus.test.mjs",
     "test/partnerJob.test.mjs",
-    "test/work/failedWorkLine.test.mjs"
+    "test/work/failedWorkLine.test.mjs",
+    "test/sleepBound.test.mjs"
   ]
 }

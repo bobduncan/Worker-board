@@ -100,7 +100,8 @@ export function gateOrder({ files, all = files, landings, readLog, orderOf = lon
   const here = new Set(all.map(keyOf))
   const gone = [...found.times.keys()].filter((file) => !here.has(keyOf(file)))
   const named = gone.length === 0 ? [] : [`go-live check: ${gone.length === 1 ? '1 file of those times is' : `${gone.length} files of those times are`} gone, skipped: ${gone.join(', ')}`]
-  return { files: order, ordered: true, lines: [`go-live check: the longest files first, by the times of ${found.log}${first}`, ...named] }
+  // The sleep pool (src/sleepPool.mjs sleepPlan) reads the same times: its drift check and the CPU pool's expected end.
+  return { files: order, ordered: true, times: found.times, lines: [`go-live check: the longest files first, by the times of ${found.log}${first}`, ...named] }
 }
 
 /**

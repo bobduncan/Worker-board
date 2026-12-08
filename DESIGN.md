@@ -3807,6 +3807,11 @@ automatically create follow up steps".
    without a Done when is refused (B354). B1634: while the named partner's chat is missing from the
    app's list, the tick (its second click too) is refused (409: its chat is not in the app's list now) and the goal stays as it
    is. Only on a board whose settings name no partner the Goals part ticks at once, as before.
+   B1670: the refusal says what a board without a partner does (`"advisor": ""` in its settings, then restart the board: the settings are read
+   once, when it starts), and the words for "no partner to take this" come from src/partnerWhy.mjs (public/board.js keeps one copy,
+   `noPartnerWhy`, test/partnerWhy.test.mjs compares them): the settings name a partner whose chat is only missing ("Your partner's chat is
+   not in the app's list now.", the state's `hasPartner` true) or name none ("No partner chat is on the board: the setting advisor names none.").
+   Failing would look like a board with a missing partner chat saying that the setting names none.
 2. The partner's helper re-checks it and the partner files `work checked G<n>` (src/work/api.mjs `goalCheck`): every
    Done when point and goal definition line pass, fail or ask, the evidence picture, the score. The board writes `Rechecked
    (<date time>, <who>): <passed|failed|waits for you> · <n> of <m> points pass · gap: ... · evidence <path>` under the
@@ -10938,6 +10943,13 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
     fix may be live, so this red shows that it did not hold). A step that gave no verdict never stands for a red (`covers` in
     src/redStep.mjs). A day without a verdict files none while any step of the daily check is open. What such a step stands for is done
     (`covered`) and files none once the step closes; a later result does.
+  - B1670 (remark of the one-check review): a red step in review or done that names the file and each failed case also says a red from
+    BEFORE its fix went live: the red's go-live (its landings line's `at`) is earlier than the newest landed line of the step's Branch
+    (`newestLanded`, `liveOf`; src/redStep.mjs `filesOfOpenSteps`' `live`). The go-live's time counts, not the report's: a red between the
+    go-live and the report shows the fix did not hold, so it files its step. A refused or rolled back go-live is no landing; a step with
+    no Branch, one whose Branch never landed and a dropped step say none. Failing would look like: a red of 09:00 whose fix went live at
+    09:08 getting a second "Daily check" step once the first is in review. (The first look a minute after the start, from 2026-12-01, already
+    ends the other cause: a red that waited for a first look ten minutes after a go-live's restart.) Tests: test/goliveDaily.test.mjs.
   - Tests: test/goliveDaily.test.mjs (also the real commands, the real work API with a store of its own, and the board's start of the
     pass) and test/landScriptFull.test.mjs (the real script: red, stalled, late, own, after a refusal, before a failing mod check).
 - **Limits** (land.ps1, minutes awake, from a run's own slot): 20 for the main run (`gateMinutes`), 20 for all reruns together
@@ -12694,3 +12706,43 @@ children of a test board during a gate; a real board's /api/cpu answering 409; b
 test/testRun.test.mjs (files at once, the switch given), test/testApps.test.mjs (the switch's one place, never on a real board),
 test/testBoardsFenced.test.mjs (the fence, the script, a real WMI start, a real quiet board), test/fencePriority.test.mjs,
 test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).
+
+## The sleep pool: tests that mostly wait get places of their own (2026-12-07, chat 2; S6's second part, brief .claude/overview/briefs/sleep-pool.md)
+
+A go-live's main run gives its files min(12, the fence's threads) slots. Some files hold a slot a minute or two while they mostly wait on a
+real board's clock. Those a measurement found sleep-bound run in K extra slots of their own beside the CPU slots. Every file still runs, none
+is shortened, and each pool keeps the longest-first order. (Chat 1's review round of 2026-12-07: .claude/plans/review-sleep-pool-2026-12-07.md.)
+- **The list** (test/sleep-bound.json): written only by `tools/sleepBound.mjs measure`, which runs alone in the queue as a `measure-` job.
+  It measures the strict set: the brief's rule re-run on the newest 60 landed gates at the start (75% or more of a file's time does not grow
+  with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
+  file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
+  file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
+  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date and its band (10th to 90th percentile in the gates).
+  The run logs go to one fixed folder in Temp (sleep-bound-logs), emptied at the start. The guard (test/sleepBound.test.mjs, in the guard
+  set) checks every entry whole, each file there (sleepPool.mjs goneOf), at most 40.
+- **The plan** (src/sleepPool.mjs sleepPlan, in the gate's lines): K = min(4, floor(slots / 3)), from the run's own slots (tools/test.mjs
+  slotsOf): Full 4, a lane of 8 gives 2, Low 0. A run outside the queue's fence (no HEAVY_RUN_CORES: no fence, or a failed one) gets none:
+  `sleep pool: none (the run is unfenced)`. A listed file runs in the CPU slots when its content changed since it was measured; when any
+  landed gate since its `measured` day had it over its band's top x 1.25 (the drift check, sticky: the highest such time, until a new
+  measurement); or when the sleep slots could not end it by the CPU pool's expected end (its files placed on its slots by the newest gate's
+  times), so a longer list never makes a gate slower. The line: `sleep pool: K at once, N files (list of <date>); back in the 12: changed:
+  …; <file> (S s over L) over band since <date>: needs a measurement; no room …`.
+- **The run** (tools/orderedRun.mjs mergedRuns): only a go-live's ordered main run, through `--sleep-concurrency=K` and `--sleep-file=` words.
+  node's run() twice, merged into the one stream the reporters read. One queue per pool and an owner: once a pool's test:start passes, only
+  its events pass until its next pass or fail (or its stream's end), as node's spec reporter checks each pass or fail against the newest
+  start; a describe holds no pool. Each run's own end (its plan, summary lines and summary) is held, and one plan, a line of when each pool
+  ended, the summed summary lines and one summary (green only when both are) close it; a summary that is no success sets code 1, so a pooled
+  run whose only failure is a timed-out case (`fail 0`, `cancelled 1`) is red. The open-files reporter is given both pools' files, so a sleep
+  file that never starts is named and red. The stall watchdog and the file times are as before. Two lines after the run: the spec's
+  `ℹ sleep pool ended at S s, CPU pool at C s`, and after the file times, in every ordered main run, pool or none, `sleep pool: CPU files at
+  1.00x their median` (over the newest 10 landed gates; `(over 1.15 while the sleep pool ran)` only with a pool, so the gates without one
+  are the baseline).
+- **Getting back in** always takes a new measurement. **Not in it:** the broad set; K to 0 by itself after slow gates; the daily run
+  measuring stale entries (the brief's proposal: for chat 1 to decide).
+
+Failing looks like: a gate with two `ℹ tests` lines, two failing-test recaps or an ERR_INTERNAL_ASSERTION of the spec reporter; a file
+missing from the file times; a sleep pool in a Low or unfenced gate; a listed file in the sleep pool after its content changed or once over
+its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
+against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
+test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.

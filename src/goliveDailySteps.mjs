@@ -10,7 +10,7 @@ import { fileRedSteps } from './redStep.mjs'
 
 /**
  * The first look comes this long after the board starts, and then one every DAILY_LOOK_MS. Each go-live restarts the board, and a step
- * in review covers nothing (redCovers). So a red must be looked at while its step is still open, also in a row of go-lives (the core
+ * in review covers nothing (redCovers), except a red from before its fix went live (`live`, B1670). So a red must be looked at while its step is still open, also in a row of go-lives (the core
  * review: with a first look after ten minutes, one fault got a second step once its fix was live). A look reads one small file, and the
  * store only when something new is owed.
  */

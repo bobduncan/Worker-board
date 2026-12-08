@@ -7572,6 +7572,8 @@ function focusPageView(state, ui) {
     goals: state.goals ?? null,
     brainstorms: state.brainstorms ?? null,
     advisor: (state.advisor ?? null) === null ? null : { ...runnerOf(state.advisor), effort: state.advisor.effort ?? null },
+    // B1670: which words say why the buttons are off (noPartnerWhy).
+    hasPartner: state.hasPartner ?? null,
     goalsEdit: { canWrite: state.goalsEdit?.canWrite ?? null, whyNot: state.goalsEdit?.whyNot ?? null },
     workers: { main: state.workers?.main ?? null },
     partnerAnswers: state.partnerAnswers ?? null,
@@ -16249,7 +16251,7 @@ $('change-goal-form').addEventListener('submit', async event => {
   const words = $('change-goal-words').value.trim()
   if (changeGoalUi.busy || goal === null) return
   if (words === '') return changeGoalSay('Say what should change, in your words.', true)
-  if (advisor === null) return changeGoalSay('No partner chat is on the board: the setting advisor names none.', true)
+  if (advisor === null) return changeGoalSay(noPartnerWhy(board), true)
   const node = goalById(board?.goals ?? { nodes: [] }, goal)
   changeGoalUi.busy = true
   $('change-goal-start').disabled = true
@@ -16685,11 +16687,19 @@ function focusTimeLeft(minutes) {
 }
 
 /**
+ * B1670: why there is no partner to take a word: the settings name one whose chat is only missing from the list (`hasPartner`, B1634),
+ * or they name none. A copy of src/partnerWhy.mjs (the page imports no server code); test/partnerWhy.test.mjs compares the two.
+ */
+function noPartnerWhy(state) {
+  return state?.hasPartner === true ? "Your partner's chat is not in the app's list now." : 'No partner chat is on the board: the setting advisor names none.'
+}
+
+/**
  * Focus 2: whether the person may make the Focus page's moves: on a board that writes the goal map, with a partner on
  * it (the chat the setting advisor names); else why not, in one line.
  */
 function focusCan(state) {
-  if ((state?.advisor ?? null) === null) return { canWrite: false, whyNot: 'No partner chat is on the board: the setting advisor names none.' }
+  if ((state?.advisor ?? null) === null) return { canWrite: false, whyNot: noPartnerWhy(state) }
   if (state?.goalsEdit?.canWrite !== true) return { canWrite: false, whyNot: state?.goalsEdit?.whyNot ?? 'This board only shows.' }
   return { canWrite: true, whyNot: null }
 }
@@ -18714,7 +18724,7 @@ const visionUi = { page: null, at: 0, picked: {}, change: null, marks: {}, confi
 function visionData(state) {
   return [state.plan ?? null, visionCan(state), state.goalsEdit?.canWrite === true, state.goalsEdit?.whyNot ?? null, state.focus?.id ?? null, state.focus?.stage ?? null, visionUi.page, visionUi.at, visionUi.picked, visionUi.change, visionUi.marks, visionUi.confirms.join(','), visionUi.standardConfirms.join(','), visionUi.open.join(','), visionUi.gallery, visionUi.busy, visionUi.note, visionUi.startKind, visionUi.startSent, visionUi.startAgain, state.planStart ?? null, visionUi.strategy, visionUi.changingStrategy, visionUi.onlyChanges,
     // P4c: the lines of the Vision words (the server's, by word), with the minute while one shows, and the partner's name.
-    visionWaitKeys(state), state.advisor?.name ?? null]
+    visionWaitKeys(state), state.advisor?.name ?? null, state.hasPartner ?? null]
 }
 function redrawVision() {
   if (board !== null && board !== undefined) once('vision', visionData(board), () => drawVision(board))
@@ -18779,7 +18789,7 @@ function drawVision(state) {
   const can = visionCan(state)
   visionDecides = state.goalsEdit?.canWrite === true
   // Why the buttons are off: a copy or the demo only shows; without a partner chat nobody takes the words.
-  const off = state.goalsEdit?.whyNot ?? ((state.advisor ?? null) === null ? 'No partner chat is on the board: the setting advisor names none.' : 'This board only shows.')
+  const off = state.goalsEdit?.whyNot ?? ((state.advisor ?? null) === null ? noPartnerWhy(state) : 'This board only shows.')
   const main = el('main', 'vision')
   const top = el('header', 'vision-top')
   const title = el('div', 'vision-title')

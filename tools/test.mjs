@@ -62,8 +62,7 @@ export const MOST_AT_ONCE = 12
  * one, half the PC's `cores` (B351, 2026-11-11). PURE.
  */
 export function threadsOf(env, cores) {
-  const fence = Number(env?.HEAVY_RUN_CORES)
-  return Number.isInteger(fence) && fence >= 1 ? fence : halfTheCores(cores)
+  return fencedRun(env) ? Number(env.HEAVY_RUN_CORES) : halfTheCores(cores)
 }
 /**
  * Test-slots (chat 1, 2026-11-30): how many test files go at once: the run's threads (threadsOf), at most MOST_AT_ONCE, shared out over the
@@ -74,6 +73,11 @@ export function filesAtOnce(threads, atOnce) {
   const runs = Number(atOnce)
   return Math.max(1, Math.floor(Math.min(MOST_AT_ONCE, threads) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
 }
+
+/** A run's slots, its --test-concurrency: filesAtOnce of the run's threads and its runs at once (the sleep pool's K comes from it too). */
+export const slotsOf = (env, cores) => filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)
+/** Whether the run is inside the queue's fence: the queue gives HEAVY_RUN_CORES only to a fenced run (threadsOf's test too). PURE. */
+export const fencedRun = (env) => Number.isInteger(Number(env?.HEAVY_RUN_CORES)) && Number(env?.HEAVY_RUN_CORES) >= 1
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
@@ -371,6 +375,11 @@ export function runTests({
   ordered = false,
   // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
   remove = rmSync,
+  // The sleep pool (src/sleepPool.mjs): an ordered run's sleep files, run beside `files` at `sleepAt` at once (tools/orderedRun.mjs), and
+  // the line after the file times (`sleepLine(times)`, times as fileTimes gives them). None elsewhere.
+  sleep = [],
+  sleepAt = 0,
+  sleepLine = null,
   // S12: where its temporary folders go, and the TMP and TEMP of what it starts (src/heavyRoot.mjs, the one rule); the queue's lock stays this PC's
   // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
   temp = heavyRoot(cwd),
@@ -403,12 +412,16 @@ export function runTests({
   }
   // What an earlier run of the same name left.
   if (eventsFile !== null) keep(() => ['.open', '.open.new'].forEach(end => rmSync(`${eventsFile}${end}`, { force: true })))
+  // The sleep pool only through the ordered runner; anywhere else its files run with the rest, so none is ever left out.
+  const pooled = ordered && sleep.length > 0 && sleepAt >= 1
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
-    '--test', `--test-concurrency=${filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
+    '--test', `--test-concurrency=${slotsOf(env, cores)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
+    ...(pooled ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
     ...files,
+    ...(pooled ? [] : sleep),
   ]
   // B1789: the boards of this run keep their app folders in a folder of its own in the run's temp (S12: .heavy, else Temp), never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
@@ -481,7 +494,9 @@ export function runTests({
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
-        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        const times = fileTimes(readFileSync(events, 'utf8'), cwd)
+        out.write(`\n${timeLines(times, changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        if (sleepLine !== null) out.write(`${sleepLine(times)}\n`)
       } catch {
         // no reporter's lines: no times
       }
@@ -557,7 +572,13 @@ if (direct) {
     // Loaded here, as the guards' list is: the copies of this tool that only read a stopped run (landScriptFull.test.mjs) need no more files.
     const { orderHere } = await import('../src/testOrder.mjs')
     const order = orderHere({ files: picked.files, all, git })
-    for (const line of [...picked.lines, ...order.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    runTests({ files: order.files, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
+    // The sleep pool: only an ordered main run inside the queue's fence has one, its K from the same slots as the run's (filesAtOnce); Low's 2
+    // give none. Every ordered main run says the CPU files' slowdown after its file times (the gates without a pool are the baseline).
+    const { mediansHere, sleepPlanHere, slowdownLine } = await import('../src/sleepPool.mjs')
+    const slots = slotsOf(process.env, os.cpus().length)
+    const pool = order.ordered ? sleepPlanHere({ files: order.files, times: order.times, slots, fenced: fencedRun(process.env), git }) : { cpu: order.files, sleep: [], k: 0, lines: [] }
+    for (const line of [...picked.lines, ...order.lines, ...pool.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
+    const sleepLine = order.ordered ? (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) }) : null
+    runTests({ files: pool.cpu, sleep: pool.sleep, sleepAt: pool.k, sleepLine, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
   } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
 }
