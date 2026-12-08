@@ -3450,7 +3450,8 @@ describe('B1648: the report says whether a helper runs', () => {
       const { hold, free } = holdOf()
       w.statHold = hold
       // The ping whose look waits still reports, within KEPT_READ_MS of the look's start.
-      while (looked(w).length === 0) await clock.advance(100)
+      for (let at = 0; at < 100 && looked(w).length === 0; at++) await clock.advance(100)
+      expect(looked(w)).toEqual([`stat ${pathOf('units')}`])
       const atLook = w.reports.length
       await clock.advance(1_500)
       await rest()
