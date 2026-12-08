@@ -1,0 +1,170 @@
+// F148: the board holds the PC awake on its own while work is in flight (a landing, a test run that holds a slot, a ticket in the queue
+// or its settle room), by a keeper pair of its own (-Name work), and lets it sleep 15 minutes after the last work ended. The scripts
+// are never run here: only their text and made-up listings.
+
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { isBoardPair, isOtherPair, isPairNamed, keepers, WORK_PAIR_NAME } from '../src/away.mjs'
+import { WORK_QUIET_MS, workAwake, workInFlight } from '../src/workAwake.mjs'
+
+const T0 = 6_000_000
+const MIN = 60_000
+const guardLine = name => `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-12-08 18:00" -Name ${name}`
+const keeperLine = name => `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake.ps1" -Until 2026-12-08T18:00 -Name ${name}`
+const proc = (pid, commandLine) => ({ pid, name: 'powershell.exe', commandLine })
+const WORK_PAIR = [proc(51, guardLine('work')), proc(52, keeperLine('work'))]
+const AWAY_PAIR = [proc(41, guardLine('away')), proc(42, keeperLine('away'))]
+const PERSON_PAIR = [proc(7, guardLine('golive')), proc(8, keeperLine('golive'))]
+
+/** A fake PC: one clock, the start scripts each pair ran, the stop files written and taken back. */
+function pc() {
+  const clock = { now: T0 }
+  const starts = []
+  const stops = []
+  const removed = []
+  const pairOf = name => keepers({
+    dir: 'K:\\keep', name, now: () => clock.now, exists: () => true,
+    run: async script => { starts.push(script); return '0 4321' },
+    writeStop: async path => { stops.push(path) },
+    removeStop: async path => { removed.push(path) },
+  })
+  const listing = (...pairs) => ({ list: pairs.flat(), takenAt: clock.now })
+  return { clock, starts, stops, removed, pairOf, listing }
+}
+
+/** The work pair on a fake PC, with work in flight while `work.busy`. */
+function worked() {
+  const fake = pc()
+  const work = { busy: false }
+  const lines = []
+  const made = workAwake({ pair: fake.pairOf(WORK_PAIR_NAME), inFlight: () => work.busy, now: () => fake.clock.now, log: line => lines.push(line) })
+  return { ...fake, work, made, lines }
+}
+
+test('work in flight: the landing lock, a run that holds a slot, a ticket in the queue or its settle room; never a run that waits for an idle PC', () => {
+  assert.equal(workInFlight({ landing: true }), true, 'a landing')
+  assert.equal(workInFlight({ queue: [{ state: 'running', label: 'gate' }] }), true, 'a held lock')
+  assert.equal(workInFlight({ queue: [{ state: 'waiting', label: 'yield:x' }] }), true, 'a ticket')
+  assert.equal(workInFlight({ queue: [{ state: 'waiting', settles: true }] }), true, 'the settle room')
+  assert.equal(workInFlight({ queue: [{ state: 'waiting', idle: true }] }), false, 'waits for an idle PC')
+  assert.equal(workInFlight({ landing: false, queue: [] }), false)
+  assert.equal(workInFlight(), false)
+})
+
+test('the work pair is the board\'s own, never Away\'s and never a chat\'s; Away\'s pair is never the work pair', () => {
+  const isWork = isPairNamed(WORK_PAIR_NAME)
+  for (const one of WORK_PAIR) {
+    assert.equal(isWork(one), true)
+    assert.equal(isBoardPair(one), false, 'not Away\'s pair')
+    assert.equal(isOtherPair(one), false, 'not a chat\'s pair')
+  }
+  for (const one of AWAY_PAIR) assert.equal(isWork(one), false)
+  for (const one of PERSON_PAIR) assert.equal(isWork(one), false)
+  for (const name of ['workx', '"work2"']) assert.equal(isWork(proc(1, guardLine(name))), false, name)
+})
+
+for (const [why, busy] of [['a landing lock', () => workInFlight({ landing: true })], ['a held test lock', () => workInFlight({ queue: [{ state: 'running' }] })], ['a ticket', () => workInFlight({ queue: [{ state: 'waiting' }] })]]) {
+  test(`work in flight (${why}): the pair is wanted and started once, named work, its own stop file removed first; no double start`, async () => {
+    const fake = pc()
+    const made = workAwake({ pair: fake.pairOf(WORK_PAIR_NAME), inFlight: busy, now: () => fake.clock.now })
+    assert.equal(made.wanted(), true)
+    await made.hear(fake.listing())
+    assert.equal(fake.starts.length, 1)
+    assert.match(fake.starts[0], /-Name work'/)
+    assert.match(fake.starts[0], /stay-awake-work\.stop/)
+    assert.doesNotMatch(fake.starts[0], /stay-awake-away\.stop|-Name away/)
+    fake.clock.now += 30_000
+    await made.hear(fake.listing())
+    assert.equal(fake.starts.length, 1, 'no second start within 2 minutes')
+    fake.clock.now += 3 * MIN
+    await made.hear(fake.listing(WORK_PAIR))
+    assert.equal(fake.starts.length, 1, 'a listed pair needs no start')
+  })
+}
+
+test('without work the pair is never wanted and never started', async () => {
+  const { made, starts, stops, listing, clock } = worked()
+  await made.hear(listing())
+  clock.now += 20 * MIN
+  await made.hear(listing())
+  assert.equal(starts.length, 0)
+  assert.equal(stops.length, 0)
+  assert.equal(made.isOn(), false)
+})
+
+test('the pair stops by its own stop file 15 minutes after the last work ended, not before; then the PC may sleep', async () => {
+  const { made, work, starts, stops, listing, clock, lines } = worked()
+  work.busy = true
+  await made.hear(listing())
+  assert.equal(starts.length, 1)
+  clock.now += 10 * MIN
+  await made.hear(listing(WORK_PAIR))
+  work.busy = false
+  clock.now += WORK_QUIET_MS - 1
+  assert.equal(made.wanted(), true)
+  await made.hear(listing(WORK_PAIR))
+  assert.deepEqual(stops, [], 'still in the quiet minutes')
+  clock.now += 1
+  await made.hear(listing(WORK_PAIR))
+  assert.deepEqual([...new Set(stops)], ['K:\\keep\\stay-awake-work.stop'])
+  assert.equal(made.wanted(), true, 'a listing is wanted until the pair is gone')
+  await made.hear(listing())
+  assert.equal(made.wanted(), false)
+  assert.equal(starts.length, 1)
+  assert.equal(lines.length, 2, 'one line at the start of the wish, one at its end')
+})
+
+test('work that comes back in the quiet minutes keeps the pair; a pair that ended while work goes on is started again', async () => {
+  const { made, work, starts, stops, listing, clock } = worked()
+  work.busy = true
+  await made.hear(listing())
+  work.busy = false
+  clock.now += 10 * MIN
+  await made.hear(listing(WORK_PAIR))
+  work.busy = true
+  clock.now += 10 * MIN
+  await made.hear(listing(WORK_PAIR))
+  assert.deepEqual(stops, [])
+  clock.now += 3 * MIN
+  await made.hear(listing())
+  assert.equal(starts.length, 2, 'the renewal')
+})
+
+test('Away on and work in flight together: each pair is started and stopped on its own; Away off never stops the work pair, the end of work never stops Away\'s', async () => {
+  const fake = pc()
+  const work = { busy: true }
+  const away = fake.pairOf('away')
+  const made = workAwake({ pair: fake.pairOf(WORK_PAIR_NAME), inFlight: () => work.busy, now: () => fake.clock.now })
+  const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
+  await away.sync(AWAY, fake.listing())
+  await made.hear(fake.listing())
+  assert.equal(fake.starts.length, 2)
+  assert.equal(fake.starts.filter(one => /-Name away'/.test(one)).length, 1)
+  assert.equal(fake.starts.filter(one => /-Name work'/.test(one)).length, 1)
+  fake.clock.now += 3 * MIN
+  // Each sees only its own pair: the other's in the listing is no reason to start or stop.
+  await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
+  await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
+  assert.equal(fake.starts.length, 2)
+  // Away off: only Away's stop file.
+  await away.sync(null, fake.listing(AWAY_PAIR, WORK_PAIR))
+  await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
+  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop'])
+  // Away on again, work ends: only the work pair's stop file.
+  fake.stops.length = 0
+  await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
+  work.busy = false
+  fake.clock.now += WORK_QUIET_MS
+  await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
+  await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
+  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-work.stop'])
+})
+
+test('a read of the work that throws counts as no work', async () => {
+  const fake = pc()
+  const made = workAwake({ pair: fake.pairOf(WORK_PAIR_NAME), inFlight: () => { throw new Error('gone') }, now: () => fake.clock.now })
+  assert.equal(made.wanted(), false)
+  await made.hear(fake.listing())
+  assert.equal(fake.starts.length, 0)
+})
