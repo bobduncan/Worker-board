@@ -5,8 +5,7 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
 import * as files from 'node:fs/promises'
-import { mkdir, mkdtemp, rename, rm, rmdir } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { mkdir, rename, rm, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -18,6 +17,7 @@ import { serverWake } from './serverWake.mjs'
 import { deliverWork, pullFor, sendOnce, sendWord } from '../src/work/deliver.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { readDeliveredFile, writeDelivered, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const MIN = 60_000
 const START = new Date(2026, 10, 30, 10, 0).getTime()
@@ -54,7 +54,7 @@ const locked = { ...files, open: (file, ...rest) => (String(file).includes('deli
  */
 async function play({ world, lock = [], blocked = [], throws = [], noNote = [], restarts = [], endsAt = null, looks = 15, before = [], keys = [] }) {
   const w = WORLDS[world]
-  const root = await mkdtemp(join(tmpdir(), 'sync-wake-'))
+  const root = await testDir('sync-wake-')
   const data = join(root, 'data')
   const dir = join(root, 'work')
   await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: START })
@@ -213,7 +213,7 @@ test('a word on file while delivered.json can\'t be written (B406): one word, wo
 })
 
 test('a record that can\'t be read after the word went is no failed send (the key is held)', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'send-read-'))
+  const root = await testDir('send-read-')
   const dir = join(root, 'work')
   await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: START })
   const memory = memoryStore()
@@ -263,7 +263,7 @@ test('a finding without a second message goes again at the next look, with its n
 })
 
 test('sendOnce\'s callers: a word that goes, one that went before, one that can\'t be written (null, never a throw)', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'send-word-'))
+  const root = await testDir('send-word-')
   const dir = join(root, 'work')
   await writeStore(dir, { items: new Map(), activities: [] }, undefined, { now: START })
   const memory = memoryStore()

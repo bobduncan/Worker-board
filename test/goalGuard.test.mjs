@@ -6,9 +6,6 @@
 // it brings the person 2 or 3 other ways to pick, unless the board approves its advised way by itself (off at first,
 // Q130). No model question (test/fableAsk.test.mjs). Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { evaluationsAgain, evaluationsRunning, focusMove, guardGoal } from '../src/focus.mjs'
@@ -20,6 +17,7 @@ import { queueFor } from './queueFor.mjs'
 import { checkedBy, ticks } from './qaKit.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const step = (id, goal, history, checked = [], more = {}) => ({
   head: new Map([['Id', id], ['Kind', 'step'], ['Title', `Step ${id}`], ['State', 'in progress'], ['Goal', goal], ...Object.entries(more)]),
@@ -372,7 +370,7 @@ test('B518: after the guard fires, a step of the goal is refined and made on eff
   const fs = fakeFs({ [FILE]: latin(TILES) })
   const base = { canWrite: true, goalsFile: FILE, historyDir: 'D:/Work/p/history', now: NOW, fs, partner: { name: 'Partner' }, job: 'j', items: TILE_ITEMS }
   const mapOf = () => parseGoals(Buffer.from(fs.files[FILE], 'latin1').toString('utf8'))
-  const dir = await mkdtemp(join(tmpdir(), 'guard-'))
+  const dir = await testDir('guard-')
   const at = new Date(2026, 9, 19, 12, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Tiles', '- [ ] B1 Redraw the tiles', '- [ ] B2 Sort the crates', ''].join('\n'), { now: at }), undefined, { now: at })
   const ctx = () => ({
@@ -423,7 +421,7 @@ test('B525: a step already on sonnet and medium keeps sonnet but is lifted to ef
   const fs = fakeFs({ [FILE]: latin(TILES) })
   const base = { canWrite: true, goalsFile: FILE, historyDir: 'D:/Work/p/history', now: NOW, fs, partner: { name: 'Partner' }, job: 'j', items: TILE_ITEMS }
   const mapOf = () => parseGoals(Buffer.from(fs.files[FILE], 'latin1').toString('utf8'))
-  const dir = await mkdtemp(join(tmpdir(), 'guard-'))
+  const dir = await testDir('guard-')
   const at = new Date(2026, 9, 19, 12, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Tiles', '- [ ] B1 Redraw the tiles', '- [ ] B2 Sort the crates', '- [ ] B3 Mop the floor', '- [ ] B4 Hang a lantern', ''].join('\n'), { now: at }), undefined, { now: at })
   const ctx = { dir, now: at + 60_000, prefix: '', roleOf: chat => ({ Partner: 'advisor', Keeper: 'main', Painter: 'worker', Checker: 'worker' })[chat] ?? null, freeChats: new Set(['Painter']), chats: ['Partner', 'Keeper', 'Painter', 'Checker'], evaluationOf: id => evaluationState(mapOf().byId.get(id)) }

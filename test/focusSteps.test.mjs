@@ -1,9 +1,6 @@
 // Focus 2, the review's findings: the partner's steps from an agreed how are refined when made (no second round from
 // the board's refine gate), and a decide ask the partner files on one does not hold it back. Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { isRefined } from '../src/backlog.mjs'
@@ -12,13 +9,14 @@ import { valueOf } from '../src/work/item.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { refineAsksOf } from '../src/work/stepAsks.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const NOW = new Date(2026, 9, 18, 15, 0).getTime()
 const BACKLOG = '# Backlog\n\n## Board work #focus\n- [ ] B1 Draw the strip\n'
 const ROLES = { Main: 'main', Board: 'worker', Advisor: 'advisor' }
 
 async function fresh() {
-  const dir = await mkdtemp(join(tmpdir(), 'focus-steps-'))
+  const dir = await testDir('focus-steps-')
   await writeStore(dir, migrateBacklog(BACKLOG, { now: NOW }), undefined, { now: NOW })
   const ctx = { dir, now: NOW + 60_000, prefix: 'Team - ', roleOf: chat => ROLES[chat] ?? null, freeChats: new Set(['Board']) }
   const as = chat => body => workApi({ chat, ...body }, ctx)
