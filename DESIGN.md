@@ -3155,7 +3155,7 @@ files until it has read them; its start never ends on it (the page would be down
    gained them, write its start's wakes.json, ideas.json or work-requests.json over the newer ones. Every gain now reads them,
    but the two kept in memory whole are read in place only when owed, or when the gain follows another process's hold
    (`loopGate`'s `onGained({ afterOther })`) and this process's copy is saved (`replacesOnGain`; the wake saver's `isSaved`: no
-   change waiting, the last save good). Round 2 (chat 1's review, 1): gains come every second while a file is owed, and after one
+   change waiting, the last save good; a failed save counts as a change, so the next change or flush writes it again). Round 2 (chat 1's review, 1): gains come every second while a file is owed, and after one
    failed lock check; a read of the file then would put back an older record over a wake verdict or idea not saved yet. The work
    calls' answers merge (memory wins), the clicks are read again only when the file changed, the journal waits for its writes.
 8. **Senders of `say`** (each fails while owed and sends again): the look's (the outbox pass, the resumes, the side words, the

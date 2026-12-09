@@ -987,13 +987,13 @@ export function wakesSaver({ file, record, waitMs = WAKES_SAVE_MS, write = write
   let timer = null
   let isDirty = false
   let writing = Promise.resolve()
-  /** B1721 round 2: the last write failed (no write is tried again until the next change). */
+  /** B1721 round 2: the last write failed; the record counts as changed, so the next change or flush writes it again. */
   let isFailed = false
   const save = () => {
     timer = null
     isDirty = false
     const text = textOfWakes(record)
-    writing = writing.then(() => write(file, text)).then(() => { isFailed = false; onSaved() }, error => { isFailed = true; onError(error) }).catch(() => {})
+    writing = writing.then(() => write(file, text)).then(() => { isFailed = false; onSaved() }, error => { isFailed = true; isDirty = true; onError(error) }).catch(() => {})
   }
   return {
     /** B1721 round 2: whether the file holds the record as it is: no change waits for its save, and the last save worked. */

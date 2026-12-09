@@ -30,8 +30,8 @@ const freePort = () => new Promise(done => {
   })
 })
 
-async function hold(files) {
-  const opens = files.map((file, n) => `$f${n}=[IO.File]::Open('${file}','Open','ReadWrite','None')`).join('; ')
+async function hold(files, share = 'None') {
+  const opens = files.map((file, n) => `$f${n}=[IO.File]::Open('${file}','Open','ReadWrite','${share}')`).join('; ')
   const child = spawn('powershell.exe', ['-NoProfile', '-Command', `${opens}; [Console]::Out.WriteLine('held'); [Console]::In.ReadLine() | Out-Null`], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
   await new Promise((done, fail) => {
     child.stdout.once('data', done)
@@ -93,7 +93,7 @@ function post(port, path, body, headers = {}) {
 const linesOf = async file => (await readFile(file, 'utf8').catch(() => '')).split('\n').filter(line => line.trim() !== '').map(line => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
 
 /** A board copy on a made-up project whose data files are those of a board that ran until an hour ago; `t` ends what it starts. */
-async function makeBoard(t) {
+async function makeBoard(t, more = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'board-start-read-'))
   const started = []
   let held = null
@@ -146,10 +146,11 @@ async function makeBoard(t) {
 `)
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'start-read', project, port, refreshSeconds: 5, morningRound: '00:00', weeklyRound: false, gamePort: 7400, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
-  const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' }
+  const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000', ...more }
   return {
     port, project, data, outbox, history, ideasFile, roundsFile, refineFile, wakesFile, journal, clicksFile,
     hold: async files => { held = await hold(files) },
+    holdFor: hold,
     free: async () => { await held?.free(); held = null },
     start: () => run(started, board, env, port),
   }
@@ -273,4 +274,39 @@ test('B1721 round 2: a board without the loops pays the owed read by its look, a
   await wait(4000)
   assert.equal((await toMain()).length, 1)
   assert.match((await toMain())[0].text, /outbox\.jsonl, EBUSY/)
+})
+
+test('B1721 round 2: a gain of its own (after a failed lock check) keeps a wake change not saved yet: the older file never replaces it', WINDOWS_ONLY, async t => {
+  const KEY = 'ab'.repeat(32)
+  const one = await makeBoard(t, { WORKER_BOARD_KEY: KEY })
+  await one.start()
+  await until(async () => readFile(join(one.project, '.claude', 'board.json'), 'utf8').then(() => true, () => false), 'the board runs the loops')
+  const report = run => fetch(`http://127.0.0.1:${one.port}/api/bridge/report`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': KEY }, body: JSON.stringify({ chat: 'Units', session: 'units-id', report: { state: 'idle', since: NOW - MIN, seq: run, run } }) })
+  const heardOnFile = async () => JSON.parse(await readFile(one.wakesFile, 'utf8').catch(() => '{}')).heardRunAt ?? null
+  // A report with a new run: the wake record notes when (heardRunAt), saved a moment later.
+  assert.equal((await report(1)).status, 200)
+  await until(async () => Number.isFinite(await heardOnFile()), 'the first heard run on file')
+  const first = await heardOnFile()
+  // Its saves fail from now (another program may read the file, not replace it), and a new run is heard: in memory only.
+  const wakesHeld = await one.holdFor([one.wakesFile], 'Read')
+  t.after(() => wakesHeld.free())
+  await wait(1100)
+  const secondAt = Date.now()
+  assert.equal((await report(2)).status, 200)
+  await wait(2500)
+  assert.equal(await heardOnFile(), first, 'the save failed: the file has the older record')
+  // One failed lock check (its heartbeat can't replace the lock), then a gain of its own.
+  const lockFile = join(one.project, '.claude', 'sync-loop.json')
+  const blip = async () => {
+    const lockHeld = await one.holdFor([lockFile], 'Read')
+    await wait(6000)
+    await lockHeld.free()
+    await wait(3000)
+  }
+  await blip()
+  // The file comes free; the next gain saves what it holds first: the newer heard run, never the file's older one put back.
+  await wakesHeld.free()
+  await blip()
+  await until(async () => (await heardOnFile()) !== first, 'the record saved again', 20_000)
+  assert.ok((await heardOnFile()) >= secondAt, 'the change made while the save failed survived the gain')
 })
