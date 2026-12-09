@@ -3125,7 +3125,11 @@ files until it has read them; its start never ends on it (the page would be down
    page's head, board-errors.log once); the start's console says so instead of naming another board; `/api/state`'s
    `board.unread` lists them. Once every file is read Main gets one line ("Note from the worker board: it could not read its
    messages (outbox.jsonl, EBUSY) from 17:20 to 17:31 (11 min). ... Please tell chat 1.") with the whole stretch: a file that
-   came free and was held again meanwhile (a virus scanner after the holder) stays in it, so Main never gets two.
+   came free and was held again meanwhile (a virus scanner after the holder) stays in it, so Main never gets two
+   (src/supervisor/loop.mjs `owedStretch`). Round 2 (chat 1's review): the stretch ends only once the line was made (a state that
+   can't be read fails the gain, and the next tries again); a board without the loops whose look pays the read notes the stretch
+   first, so its gain still says it. A clicks record that can't be read is owed and counts as none in the state, so the state
+   (and this reason) still shows; no click is settled while a file is owed.
 7. **The other files of the start, one list**: read by one function (server.mjs `readStartFiles`) at each gain,
    and as the start's owed read. Each that is there but can't be read is owed as the outbox is (the loops wait, the writes get
    the 409), and its memory is never replaced by none. The ones read only at first use (work-requests.json, clicks.jsonl,
@@ -3148,7 +3152,12 @@ files until it has read them; its start never ends on it (the page would be down
    | check.json, recaps.json, app-account.json, setup.json, cpu.json, plan-writes.json, the go-live line's, guard-waiting.json | not read at the start as the board's memory of sent words (each is read where it is used, or is the board's own settings) | not changed |
 
    A gain read only some of these again before: a process that served the page while another ran the loops could, once it
-   gained them, write its start's wakes.json, ideas.json or work-requests.json over the newer ones. Every gain now reads all.
+   gained them, write its start's wakes.json, ideas.json or work-requests.json over the newer ones. Every gain now reads them,
+   but the two kept in memory whole are read in place only when owed, or when the gain follows another process's hold
+   (`loopGate`'s `onGained({ afterOther })`) and this process's copy is saved (`replacesOnGain`; the wake saver's `isSaved`: no
+   change waiting, the last save good). Round 2 (chat 1's review, 1): gains come every second while a file is owed, and after one
+   failed lock check; a read of the file then would put back an older record over a wake verdict or idea not saved yet. The work
+   calls' answers merge (memory wins), the clicks are read again only when the file changed, the journal waits for its writes.
 8. **Senders of `say`** (each fails while owed and sends again): the look's (the outbox pass, the resumes, the side words, the
    wakes, the owner's start, the asks: they run only with the loops), the work store's lines (deliver.mjs, its next pass), the
    hand-over's restart word, say.mjs `sayStopWords`, the Supervisor's `tell` (its loop), the page's say and the retrospective
@@ -3164,7 +3173,9 @@ files until it has read them; its start never ends on it (the page would be down
    board before B1721 says no `unread` and counts as before; so this step's own go-live still runs the land.ps1 it finds in the
    main checkout (the script is read whole when it starts), and the new wait counts from the next go-live. A rollback whose
    board still can't read is a rollback that failed (exit 3, with the state): never a version that starts from an empty outbox,
-   as every version from B1721 on waits for its read.
+   as every version from B1721 on waits for its read. Round 2 (chat 1's review, 3): a board that already can't read its messages
+   is refused before anything changes (`Test-CanRead`, beside the keeper check, before the gate and again under the lock), never
+   landed and rolled back.
 10. **What failing would look like**: after a start the page has no words while the outbox has waiting ones, or an old line
    comes again; the page says it can't read its messages while the file is free; Main gets two lines for one stretch. Tests:
    test/startRead.test.mjs (the store with files held for real and with made-up errors, the tries, the gap line, the gate, each

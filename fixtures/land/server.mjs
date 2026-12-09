@@ -5,8 +5,8 @@
 // whose restart did not take. `--drop-after-move <seconds>` makes it stop answering for that long the first time its folder's head
 // has moved (a board between the stop and the start of its own self-update), then answer with the new commit. B1721: `--unread-once`
 // makes the first restart come back with the new commit but unable to read its messages (`board.unread` names outbox.jsonl, EBUSY),
-// as a board whose start found the file held; the next restart reads it.
-//   node server.mjs --port 4500 [--stale-once] [--unread-once] [--no-keeper] [--repo <folder>] [--drop-after-move <seconds>]
+// as a board whose start found the file held; the next restart reads it. `--unread-now`: it can't read them from its start on.
+//   node server.mjs --port 4500 [--stale-once] [--unread-once] [--unread-now] [--no-keeper] [--repo <folder>] [--drop-after-move <seconds>]
 //     (without --port: the number in data/port.txt, as start-board.mjs gives it; --no-keeper: a board started without its keeper
 //     says version.canRestart false and refuses /api/restart; --repo: the folder whose commit it reports, this folder's by default)
 import { execFileSync } from 'node:child_process'
@@ -27,7 +27,7 @@ const state = { commit: head(), since: Date.now() }
 let stale = process.argv.includes('--stale-once') ? 1 : 0
 let unreadLeft = process.argv.includes('--unread-once') ? 1 : 0
 /** B1721: the files the board could not read at its start, as the real board says them in /api/state's `board.unread`. */
-let unread = []
+let unread = process.argv.includes('--unread-now') ? [{ file: 'outbox.jsonl', code: 'EBUSY', since: Date.now() }] : []
 const dropAt = process.argv.indexOf('--drop-after-move')
 const DROP_MS = dropAt >= 0 ? Number(process.argv[dropAt + 1]) * 1000 : 0
 let dropUntil = 0

@@ -705,6 +705,42 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
 const OTHERS = Symbol('another process holds the claim')
 
 /**
+ * B1721 round 2 (chat 1's review, 1): whether a gain reads a kept file (the wake record, the ideas) again in place of what this
+ * process holds: only when the file was owed (never read: the memory has nothing of it), or when the gain follows another process's
+ * hold and this process's own copy is saved (`isSaved`: no change of its own waits or failed). A gain after one failed lock check is
+ * this process's own: its memory is the newest, and a read of the file would put back an older record. PURE.
+ */
+export const replacesOnGain = ({ isOwed, afterOther, isSaved = true }) => isOwed === true || (afterOther === true && isSaved === true)
+
+/**
+ * B1721: the stretch in which a start file was owed, for Main's one line once every file is read. `note(owed)` adds what is owed now
+ * (`[{ file, code, since }]`): the stretch starts at the first failure and keeps every file that failed in it, with its last code (a
+ * file may come free and be held again meanwhile). `end(tell)` hands the stretch, `{ since, files: [{ file, code }] }`, to `tell` and
+ * ends it only once `tell` worked (round 2, chat 1's review, 4: a line that could not be made is tried at the next gain); without a
+ * stretch it tells nothing. `open()`: whether one runs.
+ */
+export function owedStretch() {
+  let span = null
+  return {
+    note(owed) {
+      for (const one of owed) {
+        span ??= { since: one.since, files: new Map() }
+        span.since = Math.min(span.since, one.since)
+        span.files.set(one.file, one.code)
+      }
+    },
+    since: () => span?.since ?? null,
+    open: () => span !== null,
+    async end(tell) {
+      if (span === null) return false
+      await tell({ since: span.since, files: [...span.files].map(([file, code]) => ({ file, code })) })
+      span = null
+      return true
+    },
+  }
+}
+
+/**
  * B488: the lock for every loop of the board, not the list alone. `owner` is `loopOwner`'s check; the gate answers from
  * it at most once in `holdMs` (the loops ask at every run, the answer of a second ago stands), and a check that fails is
  * a no, told to `onFailed`. When this process gains the lock after it was refused it (another board process held it,
@@ -715,7 +751,8 @@ const OTHERS = Symbol('another process holds the claim')
  * Gives a function answering true while this process may run the loops.
  * B1721: `isOwed()`, true while the board's start could not read a file it needs (src/store.mjs `unread`): the start counts as a
  * failed gain, so `onGained` runs at the first yes too (`was` is null then) and the gate answers no until it works; the lock is held
- * meanwhile, as after a failed gain.
+ * meanwhile, as after a failed gain. B1721 round 2 (chat 1's review, 1): `onGained({ afterOther })`: true while the gain follows another
+ * process's hold (its no, until a gain after it worked): only then are the files that one wrote newer than this process's memory.
  */
 export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucceeded, isOwed = () => false }) {
   let last = null
@@ -723,6 +760,8 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   let was = null
   // B1708 (chat 1's review, R1): whether the last no was another process's (the check answered, and said no), not a failed or busy check.
   let other = false
+  /** B1721 round 2: another process held the loops since this process's last good gain. */
+  let afterOther = false
   const gate = () => {
     if (last !== null && now() - last.at < holdMs) return Promise.resolve(last.owns)
     asking ??= (async () => {
@@ -732,13 +771,15 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
         const answer = await owner()
         owns = answer === true
         other = answer === false
+        if (other) afterOther = true
         onSucceeded?.()
       } catch (error) {
         onFailed?.(error)
       }
       if (owns && (was === false || isOwed())) {
         try {
-          await onGained?.()
+          await onGained?.({ afterOther })
+          afterOther = false
         } catch (error) {
           onFailed?.(error)
           // B1717: the gain's reload is owed: until it works this process runs no loop and takes nothing (it answers no, and `was`

@@ -604,6 +604,17 @@ function Test-CanRestart {
   }
 }
 
+# B1721: a board that already can't read its messages (`board.unread`) would never count as back: refused before anything changes,
+# never landed and rolled back. One that does not answer or does not say is left to the restart's own wait.
+function Test-CanRead {
+  foreach ($board in $boards) {
+    $version = Get-BoardVersion $board.port
+    if ($null -ne $version -and $null -ne $version.unread -and $version.unread.Count -gt 0) {
+      Refuse "the board on $($board.port) can't read its messages ($($version.unread -join '; ')): it would not come back as good; land once it can"
+    }
+  }
+}
+
 # The preconditions that hold before the gate and again under the lock (`$AfterGate`: the words for what moved meanwhile).
 function Test-Ready([bool]$AfterGate) {
   $current = Invoke-Git $mainDir @('branch', '--show-current')
@@ -1802,6 +1813,7 @@ function Invoke-Run {
   Test-Ready $false
   Test-Debugger
   Test-CanRestart
+  Test-CanRead
   # 2. One landing at a time, whole (F39, 2026-11-21: two land.ps1 runs a minute apart each ran a gate, and one gate was wasted):
   # the lock is taken BEFORE the gate, so a second landing refuses at once, naming who lands what; the gate beats it every minute.
   New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
@@ -1816,6 +1828,7 @@ function Invoke-Run {
   Test-Ready $true
   Test-Debugger
   Test-CanRestart
+  Test-CanRead
   Update-LockBeat $true 'land'
 
   # 4. Land: fast-forward main to the gated head, push (never forced), bring the trial copy up.

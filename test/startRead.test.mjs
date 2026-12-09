@@ -16,7 +16,8 @@ import { clickLedger } from '../src/clicks.mjs'
 import { chatLogKeeper } from '../src/chatLogs.mjs'
 import { ideasFile } from '../src/ideas.mjs'
 import { START_READ_MS, UNREAD, fileStore, foldOutbox, readAtStart, unreadWhy } from '../src/store.mjs'
-import { loopGate } from '../src/supervisor/loop.mjs'
+import { loopGate, owedStretch, replacesOnGain } from '../src/supervisor/loop.mjs'
+import { emptyWakes, wakesSaver } from '../src/wake.mjs'
 import { requestKeeper } from '../src/work/requests.mjs'
 
 const HOUR = 3_600_000
@@ -281,4 +282,77 @@ test('B1721: the ideas not read: nothing is written over them; once read the per
   assert.deepEqual(ideas.all().map(idea => idea.id), ['i1'])
   await ideas.drop('i1', NOW)
   assert.equal(JSON.parse(await readFile(file, 'utf8')).ideas[0].droppedAt, NOW, 'written once read')
+})
+
+test('B1721 round 2: a gain reads the ideas and the wake record again only when owed, or after another process held the loops with this copy saved', () => {
+  // A gain while another start file is owed, or after one failed lock check, is this process's own: what it holds stands.
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: false, isSaved: false }), false, 'an unsaved change survives a gain of its own')
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: false, isSaved: true }), false, 'a saved one too: no read is needed')
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: true, isSaved: false }), false, "after another's hold, an unsaved or failed change of its own stands")
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: true, isSaved: true }), true, "after another's hold, its newer file is read")
+  assert.equal(replacesOnGain({ isOwed: true, afterOther: false, isSaved: false }), true, 'an owed file is read: nothing of it is held')
+})
+
+test("B1721 round 2: the gate tells a gain that follows another process's hold, until one such gain worked", async () => {
+  let at = 0
+  let answer = false
+  const told = []
+  let fails = 1
+  const gate = loopGate({
+    owner: async () => answer, now: () => at, holdMs: 1000,
+    onGained: async ({ afterOther }) => {
+      told.push(afterOther)
+      if (fails > 0) { fails -= 1; throw new Error('a file could not be read') }
+    },
+  })
+  assert.equal(await gate(), false, 'another holds the loops')
+  answer = true
+  at += 1000
+  assert.equal(await gate(), false, 'the gain fails once')
+  at += 1000
+  assert.equal(await gate(), true)
+  assert.deepEqual(told, [true, true], "both tries of the gain after another's hold are told so")
+  // A failed lock check of its own, then a gain: not after another's hold.
+  answer = null
+  at += 1000
+  assert.equal(await gate(), false)
+  answer = true
+  at += 1000
+  assert.equal(await gate(), true)
+  assert.deepEqual(told, [true, true, false])
+})
+
+test('B1721 round 2: the wake saver says whether the file holds the record: a change waiting or a failed save is not saved', async () => {
+  let failing = false
+  let pending = null
+  const saver = wakesSaver({ file: 'wakes.json', record: emptyWakes(), write: async () => { if (failing) throw new Error('held') }, setTimer: run => { pending = run; return 1 }, clearTimer: () => {} })
+  assert.equal(saver.isSaved(), true)
+  saver.changed()
+  assert.equal(saver.isSaved(), false, 'a change waits for its save')
+  await saver.flush()
+  assert.equal(saver.isSaved(), true)
+  failing = true
+  saver.changed()
+  await saver.flush()
+  assert.equal(saver.isSaved(), false, 'a failed save')
+  failing = false
+  saver.changed()
+  pending()
+  await saver.flush()
+  assert.equal(saver.isSaved(), true)
+})
+
+test("B1721 round 2: the owed stretch keeps its first time and every file, and ends only once Main's line was made", async () => {
+  const stretch = owedStretch()
+  assert.equal(await stretch.end(async () => assert.fail('no stretch: nothing to tell')), false)
+  stretch.note([{ file: 'outbox.jsonl', code: 'EBUSY', since: 100 }])
+  // The outbox comes free, a side file is held again later (a virus scanner after the holder): one stretch, from the first time.
+  stretch.note([{ file: 'rounds.json', code: 'EBUSY', since: 300 }])
+  assert.equal(stretch.since(), 100)
+  await assert.rejects(stretch.end(async () => { throw new Error('the state could not be read') }))
+  assert.equal(stretch.open(), true, 'a line that could not be made keeps the stretch')
+  const told = []
+  assert.equal(await stretch.end(async span => { told.push(span) }), true)
+  assert.deepEqual(told, [{ since: 100, files: [{ file: 'outbox.jsonl', code: 'EBUSY' }, { file: 'rounds.json', code: 'EBUSY' }] }])
+  assert.equal(await stretch.end(async () => assert.fail('said once')), false)
 })

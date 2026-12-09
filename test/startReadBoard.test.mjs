@@ -141,11 +141,14 @@ async function makeBoard(t) {
   await put(wakesFile, textOfWakes(emptyWakes()))
   const journal = join(data, 'chat-logs.json')
   await put(journal, JSON.stringify({ jobs: [], left: [], done: [] }))
+  const clicksFile = join(data, 'clicks.jsonl')
+  await put(clicksFile, `${JSON.stringify({ click: 'click-00000001', via: 'talk', word: 'told', at: NOW - 3 * HOUR })}
+`)
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'start-read', project, port, refreshSeconds: 5, morningRound: '00:00', weeklyRound: false, gamePort: 7400, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' }
   return {
-    port, project, data, outbox, history, ideasFile, roundsFile, refineFile, wakesFile, journal,
+    port, project, data, outbox, history, ideasFile, roundsFile, refineFile, wakesFile, journal, clicksFile,
     hold: async files => { held = await hold(files) },
     free: async () => { await held?.free(); held = null },
     start: () => run(started, board, env, port),
@@ -158,18 +161,24 @@ async function pageOf(port) {
   const token = page.match(/name="board-token" content="([0-9a-f]{64})"/)?.[1]
   assert.ok(token, 'the page answers with its token')
   const headers = { 'X-Board-Token': token }
-  return { headers, state: () => fetch(`http://127.0.0.1:${port}/api/state`, { headers }).then(res => res.json()) }
+  const state = async () => {
+    const res = await fetch(`http://127.0.0.1:${port}/api/state`, { headers })
+    // Round 2 (chat 1's review, 2): the state answers while a file is not read, so the page can say why.
+    assert.equal(res.status, 200, `the state answers: ${res.status}`)
+    return res.json()
+  }
+  return { headers, state }
 }
 
 const WINDOWS_ONLY = { timeout: 300_000, skip: process.platform !== 'win32' && 'holds files the Windows way' }
 
 test('B1721: a board whose outbox is free but whose other start files are held owes them too: its loops wait, its writes get the reason', WINDOWS_ONLY, async t => {
   const one = await makeBoard(t)
-  await one.hold([one.ideasFile, one.roundsFile, one.refineFile, one.wakesFile])
+  await one.hold([one.ideasFile, one.roundsFile, one.refineFile, one.wakesFile, one.clicksFile])
   await one.start()
   const { headers, state } = await pageOf(one.port)
   // At once, before any gain: each file is owed from the start (a start that read it as none would run its loops on that).
-  assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['ideas.json, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY'])
+  assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['clicks.jsonl, EBUSY', 'ideas.json, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY'])
   const said = await post(one.port, '/api/say', { to: 'Main', text: 'Hello' }, headers)
   assert.equal(said.status, 409)
   assert.match(said.text, /can't read its messages: .*rounds\.json, EBUSY/)
@@ -233,4 +242,35 @@ test('B1721: a board that starts while its messages and start files are held wai
   assert.deepEqual(words.filter(one => /^w\d$/.test(one.id)).map(one => one.state), ['waiting', 'waiting'], 'the waiting words wait, once each')
   // A word of the page goes now.
   assert.equal((await post(port, '/api/say', { to: 'Main', text: 'Hello' }, headers)).status, 200)
+})
+
+test('B1721 round 2: a board without the loops pays the owed read by its look, and once it gains them Main still gets the one line', WINDOWS_ONLY, async t => {
+  const one = await makeBoard(t)
+  // Another board process holds the loops: a live process named in a fresh lock (made up: a sleeper this test ends).
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true })
+  const lockFile = join(one.project, '.claude', 'sync-loop.json')
+  const beat = async () => writeFile(lockFile, JSON.stringify({ pid: other.pid, port: 1, at: Date.now() }))
+  await mkdir(dirname(lockFile), { recursive: true })
+  await beat()
+  const beating = setInterval(() => void beat().catch(() => {}), 1000)
+  t.after(() => {
+    clearInterval(beating)
+    other.kill()
+  })
+  await one.hold([one.outbox, one.history])
+  await one.start()
+  const { state } = await pageOf(one.port)
+  assert.deepEqual((await state()).board.unread.map(row => row.file).sort(), ['history.jsonl', 'outbox.jsonl'])
+  await one.free()
+  // Its look (a process without the loops reads what the other wrote) pays the owed read.
+  await until(async () => (await state()).board.unread.length === 0, 'the owed read, paid by the look', 30_000)
+  const toMain = async () => foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Main' && /could not read its messages/.test(word.text ?? ''))
+  assert.equal((await toMain()).length, 0, 'no line while it does not run the loops')
+  // The other ends: this one gains the loops, and Main gets its one line.
+  clearInterval(beating)
+  other.kill()
+  await until(async () => (await toMain()).length > 0, "Main's line once it runs the loops", 40_000)
+  await wait(4000)
+  assert.equal((await toMain()).length, 1)
+  assert.match((await toMain())[0].text, /outbox\.jsonl, EBUSY/)
 })
