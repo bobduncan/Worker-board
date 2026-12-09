@@ -46,8 +46,8 @@ function text(head, sections = {}) {
   return `${lines.join('\n')}\n`
 }
 /** B1081 as Worker 4 held it at 11:18: in progress, its branch pushed, its checkpoint "wait for its go"; `waits` adds the record. */
-const b1081 = ({ waits = null, history = [], owner = 'Worker 4', state = 'in progress', commit = '8522bc6c' } = {}) => text(
-  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), Since: stamp(at(10, 58)), Branch: BRANCH, Checkpoint: `${commit} · gate green, branch pushed; tell chat 1 done, wait for its go, then land · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
+const b1081 = ({ waits = null, blocked = null, history = [], owner = 'Worker 4', state = 'in progress', commit = '8522bc6c' } = {}) => text(
+  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), ...(blocked === null ? {} : { 'Blocked by': blocked }), Since: stamp(at(10, 58)), Branch: BRANCH, Checkpoint: `${commit} · gate green, branch pushed; tell chat 1 done, wait for its go, then land · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
   { History: [`- ${stamp(at(10, 58))} Worker 4: queued → taken`, `- ${stamp(at(10, 58))} Worker 4: taken → in progress`, `- ${stamp(WAIT_AT)} Worker 4: checkpoint 8522bc6c · gate green, branch pushed; tell chat 1 done, wait for its go, then land`, ...history] })
 
 /// The work API: the record. F74 (2026-11-27): these tests keep the step HELD (a checkpoint without a commit is not put down); the
@@ -339,7 +339,7 @@ test('F137: a renewed block renews the grace and keeps the since; work unblock l
   assert.equal((await cp(dir, 41)).ok, true)
 })
 
-test('F137: the landing wait survives a checkpoint with on; a step Blocked by a step and waiting on a chat keeps its wait', async t => {
+test('F137: the landing wait survives a checkpoint with on', async t => {
   const dir = await storeDir({ B1081: b1081({ commit: 'none', waits: `chat 1 · its go to land · ${stamp(WAIT_AT).slice(0, 16)}` }) })
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   const kept = await cp(dir, 30, { on: 'chat 1' })
@@ -347,4 +347,19 @@ test('F137: the landing wait survives a checkpoint with on; a step Blocked by a 
   assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
   assert.equal(waitsOnOf((await readStore(dir)).items.get('B1081')).since, WAIT_AT)
   assert.equal((await cp(dir, 31)).status, 409)
+})
+
+test('F137: a step Blocked by a step with its record, a pushed branch and a chat wait keeps both after an on= checkpoint: no put-down (F74), the wait untouched', async t => {
+  const blocker = text({ Id: 'B1079', Kind: 'step', Title: 'The blocker', State: 'review', Owner: 'Worker 5', Activity: 'Garden', Since: stamp(at(10, 0)), Branch: 'b1079-x' }, { History: [`- ${stamp(at(10, 0))} Worker 5: in progress → review`] })
+  const dir = await storeDir({ B1081: b1081({ blocked: 'B1079', waits: WAITS_ON, history: [`- ${stamp(WAIT_AT - MIN)} Worker 4: blocked by B1079`] }), B1079: blocker })
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  // The branch is on the remote: without the chat wait the board would put the step down in this very call.
+  const kept = await chat(dir, 'Worker 4', { action: 'step', id: 'B1081', commit: '8522bc6c', next: 'merge once B1079 landed', on: 'chat 1' }, WAIT_AT + 30 * MIN, { isPushed: async () => true })
+  assert.equal(kept.ok, true, kept.why)
+  assert.doesNotMatch(kept.result.text, /put B1081 down/)
+  const item = (await readStore(dir)).items.get('B1081')
+  assert.deepEqual([valueOf(item, 'State'), valueOf(item, 'Owner'), valueOf(item, 'Blocked by'), valueOf(item, 'Waits on'), valueOf(item, 'Put down')], ['in progress', 'Worker 4', 'B1079', WAITS_ON, null])
+  // Without on: refused, nothing changes, nothing is put down.
+  assert.equal((await chat(dir, 'Worker 4', { action: 'step', id: 'B1081', commit: '8522bc6c', next: 'again' }, WAIT_AT + 31 * MIN, { isPushed: async () => true })).status, 409)
+  assert.equal(await field(dir, 'B1081', 'State'), 'in progress')
 })
