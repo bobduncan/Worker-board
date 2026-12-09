@@ -6,7 +6,7 @@
 import { changesOf, followedOf, makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
-import { isHandedIn, isReport, wordsOf } from './reportLines.mjs'
+import { isHandedIn, isReport, saysOf, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
 export { agreedPoints, owedPoints } from './item.mjs'
@@ -629,8 +629,14 @@ export function noTriedBefore(item, items) {
 export const triedBeforeWanted = (id, tries) =>
   `${id} is another way after ${tries.length} tries (${tries.join(' → ')}): start its what with "Tried before: <each way, its score, why it fell short>" (roles/partner.md, Two rounds, then another way).`
 
-/** B667: a History line of a refine round written (as refineGate.mjs reads it): "refined, round 2", "refined is ready". */
-const ROUND_WRITTEN = /:\s+refined(?:, round \d+| is ready)\s*$/
+/**
+ * B667: a History line of a refine round written (as refineGate.mjs reads it): "refined, round 2", "refined is ready". B1714 (entry 25):
+ * its words (reportLines.mjs `wordsOf`) are exactly these, never a hold or a checkpoint that ends so ("held: ...: refined is ready"), which
+ * would hide that a fix was never refined (no "not refined yet", the rule open-fix silent). A "refined is ready" with more words after it
+ * ("(from the how of G60)") stays no round here, as before.
+ */
+const ROUND_WRITTEN = /^refined(?:, round \d+| is ready)$/
+const isRoundWritten = line => ROUND_WRITTEN.test(wordsOf(line).trimEnd())
 /**
  * B667 (B664's result check: an open fix the partner never refines had no follow-up, probed at +3 h and +2 d): a fix that
  * waits for the partner's refine: new, with no refine round written since it was made (a round with questions waits for
@@ -638,7 +644,7 @@ const ROUND_WRITTEN = /:\s+refined(?:, round \d+| is ready)\s*$/
  */
 export function unrefinedFixOf(item) {
   if (valueOf(item, 'State') !== 'new' || valueOf(item, 'Fix of') === null) return null
-  if (historyOf(item).some(one => ROUND_WRITTEN.test(one))) return null
+  if (historyOf(item).some(isRoundWritten)) return null
   const since = sinceMs(valueOf(item, 'Since'))
   return Number.isFinite(since) ? { since } : null
 }
@@ -767,8 +773,15 @@ export function backWordsOf(detail) {
 export const AGAIN_START = 'check run again by the board (faults gone)'
 export const AGAIN_FAILED = 'check run again by the board: failed'
 
-const isAgainStart = line => String(line).includes(` server: ${AGAIN_START}`)
-const isAgainFailed = line => String(line).includes(` server: ${AGAIN_FAILED}`)
+/**
+ * B1714 (entries 9 and 10 of logs/b1642-other-patterns.md): the board's own re-run lines, read here once for every reader (api.mjs
+ * `stuckChecks` and `check` through `endsRerun`, repair.mjs `faultsGone`, `backStandOf` below): by "server", their words exactly these or
+ * these and ": <why>" (reportLines.mjs `saysOf`), never a checkpoint or a hold that quotes them. Failing would look like: a quoted start
+ * holds a step on Checking (the board checks a step again that needs none), a quoted failure hides a pending re-run, or a failed check
+ * is written as a re-run's (no "back to you"); faults-gone leaves a step it should check again.
+ */
+export const isAgainStart = line => saysOf(line, AGAIN_START, 'server')
+export const isAgainFailed = line => saysOf(line, AGAIN_FAILED, 'server')
 
 /**
  * B1657 (chat 1's must 1 and its review findings 1, 3 and 6, 2026-12-05): THE one rule for a step its worker's report check sent back,

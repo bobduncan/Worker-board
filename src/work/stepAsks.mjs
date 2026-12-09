@@ -71,7 +71,11 @@ export function refineAsksOf(items, step) {
     // after Main had answered its do, and three steps waited behind it, with nothing to fold. A no ("No, merge it into B5 instead")
     // may change the work: that one still waits for the fold (the review).
     if (valueOf(ask, 'Asks') === 'do' && answerReading(words) !== 'no') return []
-    const said = history.findLastIndex(one => one.endsWith(`: ${id} answered`))
+    // B1714 (entry 26): the line's words (reportLines.mjs `wordsOf`) are exactly "<id> answered" (api.mjs writes them so), never a
+    // line that only ends so ("Main: no longer waits for: Q12 answered", a checkpoint "go on: Q12 answered"): such free words after the
+    // last round made an answer already folded in count as new, so a ready step was not handed out and the Advisor got a refine word
+    // for nothing.
+    const said = history.findLastIndex(one => wordsOf(one).trimEnd() === `${id} answered`)
     let isAfter
     if (said >= 0 && last >= 0) isAfter = said > last
     else {

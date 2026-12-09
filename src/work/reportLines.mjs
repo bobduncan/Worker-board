@@ -64,30 +64,73 @@ export function isSideNameOf(name, listed, prefix = '') {
  * arrow. B1642: the board's own words also end there, so free words that start with them are none.
  */
 const STATE_WORDS = '[\\p{L}-]+(?: [\\p{L}-]+){0,3}'
-const handIn = (states, { notFrom = null, also = ['reported again'] } = {}) => {
-  const move = `${notFrom === null ? '' : `(?!${notFrom} → )`}${STATE_WORDS} → (?:${states})`
-  return new RegExp(`^(?:${[move, ...also].join('|')})(?:$| \\()`, 'u')
+/** B1714: a move's words (`moveOf`): two state names with the arrow, then the end or " (" and its why. */
+const MOVE_WORDS = new RegExp(`^(${STATE_WORDS}) → (${STATE_WORDS})(?:$| \\((.*)$)`, 'u')
+
+/**
+ * B1714 (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md): who wrote a History line, as `wordsOf` reads it: what stands between
+ * its time and the first ": " ("server", "person", a chat's name as `writerName` writes it); null for a line that has none. A reader that
+ * counts only the board's own line checks this is "server" too, beside the words: one condition, never the proof (B1727: several of the
+ * board's own lines repeat a chat's words; `boardMoveOf`).
+ */
+export const writerOf = line => String(line).replace(HISTORY_TIME, '').match(/^(.*?):\s/)?.[1].trim() ?? null
+
+/**
+ * B1714: a move as api.mjs `move` writes it, by any writer: its words (`wordsOf`) are a state's name (letters, one to four words), the
+ * arrow, the new state, then the end or " (" and its why. `{ from, to, why }` (`why` without its closing bracket, null for none), or null.
+ * One pattern with B1642's report readers (`handIn` below). A chat's own words are never one: a checkpoint ("checkpoint <commit> · ...
+ * → review"), a step of its plan, a hold ("held: ..."), "Touches corrected: a → b" or a check line that quotes an arrow has more than a
+ * state's name before its arrow, and the new state's name must end the words or stand before " (". What the why says never counts,
+ * unless a reader reads it on purpose, whole or by its own first words (watch.mjs `handledSince`'s take-back). A move only the board
+ * writes is read with `boardMoveOf` (the whole line, writer "server", the states its own move leaves from and goes to).
+ */
+export function moveOf(line) {
+  const hit = MOVE_WORDS.exec(wordsOf(line))
+  return hit === null ? null : { from: hit[1], to: hit[2], why: hit[3] === undefined ? null : hit[3].replace(/\)$/, '') }
 }
 
-const REPORT = handIn('review')
-const HANDED_IN = handIn('review|in line', { notFrom: 'in line' })
-const MOVE_TO_REVIEW = handIn('review', { also: [] })
-const REPORT_OR_ASKED = handIn('review', { also: ['reported again', 'check asked again'] })
+/**
+ * B1642, B1714: a hand-in's reader: a move (`moveOf`) to one of `states`, never from `notFrom`, or one of the board's own words `also`
+ * (a report again by default), each to the end or " (".
+ */
+const handIn = (states, { notFrom = null, also = ['reported again'] } = {}) => {
+  const own = new RegExp(`^(?:${also.join('|') || '(?!)'})(?:$| \\()`, 'u')
+  return line => {
+    const move = moveOf(line)
+    return move !== null ? states.includes(move.to) && move.from !== notFrom : own.test(wordsOf(line))
+  }
+}
+
+const REPORT = handIn(['review'])
+const HANDED_IN = handIn(['review', 'in line'], { notFrom: 'in line' })
+const MOVE_TO_REVIEW = handIn(['review'], { also: [] })
+const REPORT_OR_ASKED = handIn(['review'], { also: ['reported again', 'check asked again'] })
 
 /** A report's line: a move to review (the go-live line's landing too, "in line → review"), or "reported again". */
-export const isReport = line => REPORT.test(wordsOf(line))
+export const isReport = line => REPORT(line)
 
 /**
  * B1629, P3: a line with which a step was handed in by its worker: its move to review, its move into the go-live line (its step ends
  * for it there, with all that a report needs), or "reported again". The line's landing ("in line → review") is the board's, never one.
  */
-export const isHandedIn = line => HANDED_IN.test(wordsOf(line))
+export const isHandedIn = line => HANDED_IN(line)
 
 /** B148: a move to review alone, never "reported again". */
-export const isMoveToReview = line => MOVE_TO_REVIEW.test(wordsOf(line))
+export const isMoveToReview = line => MOVE_TO_REVIEW(line)
 
 /** B404, P2: a report, or the person's "Check again" ("check asked again"): each has the board check the step anew. */
-export const isReportOrAsked = line => REPORT_OR_ASKED.test(wordsOf(line))
+export const isReportOrAsked = line => REPORT_OR_ASKED(line)
+
+/**
+ * B1714: whether a History line's words are exactly `words`, or `words` and then ": " and more (the board's own line with its detail,
+ * "check run again by the board: failed: ..."), by `writer` when one is given ("server"): never words that only start so ("<words> and
+ * then ...") or quote them further on.
+ */
+export function saysOf(line, words, writer = null) {
+  if (writer !== null && writerOf(line) !== writer) return false
+  const own = wordsOf(line).trimEnd()
+  return own === words || own.startsWith(`${words}: `)
+}
 
 /** The board's own line of its check of a report ("- 2026-10-27 21:03 server: check failed: ..."); the result check is another line. */
 const CHECKED = /^-\s+\S+ \S+ server: check (passed|failed)\b/
