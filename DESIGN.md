@@ -12284,10 +12284,10 @@ in one commit.
   words would count again. Since B1645 no chat joins under such a name ("A chat's name holds no colon").
 - **B1727** made the readers of a give-back, a put-down, a give, a take and a failed check's fix as strict (entries 27 and 31 of
   logs/b1642-other-patterns.md): see the next part.
-- **Not changed**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, still takes " → review" or " → done" after any
-  words. It affects only the follow-up: its time, and which worker a step prefers. The other patterns that read the board's own
-  words in History stand as they were too, among them the cut, a check run again, and the check lines that the rule
-  `report-check-twice` and the reconciler's flag of a failed check read (both still match "server: check ..." anywhere in a line).
+- **Not changed by B1642**: `handOut.mjs` `FINISHED_MOVE`, an eleventh reader of a report, took " → review" or " → done" after any
+  words, and the cut, a check run again and the check lines that the rule `report-check-twice` and the reconciler's flag of a failed
+  check read matched "server: check ..." anywhere in a line. B1714 made those strict too: see "Free words in the other readers of a
+  step's History" below.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
   checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
   report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.
@@ -12355,6 +12355,62 @@ false five-hour incident, another take time, a builder that never built. No real
   fix done and never with it open. The early core review's round: closeFixed through real calls (a fix finished while the step's own
   fix is open, then its own), the stored score with a followed note's writer named "Spare; fix B9 for x", and the board's rename in
   its real "(same chat)" form on both routes (a worker's title, the main chat's), each with a name the old reader took.
+
+## Free words in the other readers of a step's History (B1714, 2026-12-09)
+
+Twelve more readers of a step's History (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md) looked for their words anywhere
+in a line, so a chat's free words (a checkpoint, a plan, a wait, a hold, a block, the why of a move), a check line that quotes, or
+"Touches corrected: a → b" could count as the board's own line. Three matched such words on 2026-12-09 (26,134 lines of 1,774 steps),
+and none changed a result: every reader below gives the same answer before and after for every step, every fired net and every goal
+(logs/b1714/compare-*.txt).
+
+- **One place**: `src/work/reportLines.mjs` beside B1642's readers: `wordsOf` (the words after the writer's name), `writerOf` (the
+  writer), `moveOf` (a move by any writer: a state's name of one to four words of letters, the arrow, the new state, then the end or
+  " (" and its why; `{ from, to, why }`), `saysOf` (the board's own words exactly, or with ": " and their detail, by a writer given),
+  `roundOf` (the round words of a refine, "refined, round <n>" or "refined is ready", with or without a why: the one rule that
+  `isRoundWritten`, goalGuard.mjs `firstRefinedAt` and checkNotes.mjs `agreedTimes` read; chat 1's early core review), `isRoundWritten`
+  (a refine round written, its words with no why) and `boardCheckOf`. B1642's `handIn` now asks `moveOf` too: one pattern
+  for a move. A move only the board writes is read with `boardMoveOf` (B1727). What a move's why says counts only where a reader reads
+  it on purpose, by its own first words (the take-back below).
+- **The readers**, each with what failing would look like:
+  1. watch.mjs `handledSince` (the rule `handover-unanswered`): a move (`moveOf`), an old give's words ("given to", "given by the
+     board to", at the start of the words) or the person's line after the net; the board's own take-back from that worker (B1703: a
+     move to refined whose why starts "taken back from <chat>: ", by "server") handles nothing. Failing: a net's incident that a
+     checkpoint hides, or one that comes back after its step was taken. The lines only the old pattern took on 2026-12-09: 201 check
+     lines of the board's that quote an arrow, 105 "Touches corrected: a → b", 63 checkpoints, 5 "owner renamed a → b" (the person's,
+     so handled all the same). An "owner renamed <a> → <b>" by another writer with names of letters alone would still read as a move;
+     the board no longer writes that line (a rename is "<old> renamed to <new>", B1727).
+  2. api.mjs `heldByChat` (an ask filed by its pictures under a step nobody owns): the chat's own move to or from taken. Failing: a chat
+     that never took the step asks under it, or one that did is refused. Only the old pattern took 235 lines of the board's take-back
+     ("queued → refined (taken back from ...)", writer "server", no chat) and 14 checkpoints.
+  3. goalGuard.mjs `firstRefinedAt` (when a goal's count of failed checks starts): a round ("refined, round 2", "refined is ready", also
+     with its why: "(from the how of G60)") or a move to or from refined. Failing: a goal's count that takes a check from before its first
+     refine, or leaves one out. Six steps get another first time (B529, B535, B1215, B1268, B1749, B1832), none of the 44 goals.
+  4. handOut.mjs `finishedAt` (`FINISHED_MOVE` before, a follow-up's worker): a move to review or done. Failing: a follow-up kept for
+     its worker too long or again (with `followUpMinutes` above 0), or another of several blockers counted as the newest.
+  5. reconcile.mjs's flag of a failed check and 6. watch.mjs `report-check-twice`: `boardCheckOf` (B420's change). Failing: a quoted
+     pass takes the flag away or hides a case; a quoted failure makes a false one.
+  7. api.mjs `cutField`: the board's cut line ("result cut: <n> characters, the first <m> kept") by "server". Failing: a check run
+     again warns of a cut that was not made, or gives another length.
+  8. api.mjs `stuckChecks`' runs again: "check run again: it stood on check pending for more than 2 minutes" by "server", whole.
+     Failing: a stuck check that waits for the person sooner, or runs again past STUCK_RETRIES.
+  9. and 10. The board's own re-run (faults gone): resultCheck.mjs `isAgainStart` and `isAgainFailed` (`saysOf`, by "server"), the one
+     reading for api.mjs `stuckChecks` and `check` (through `endsRerun`), `backStandOf` and repair.mjs `faultsGone` (its `AGAIN_RUN` is
+     gone). Failing: a quoted start holds a step on Checking or makes the board check a step again that needs none; a quoted failure
+     hides a pending re-run; a failed check written as a re-run's (no "back to you"); faults-gone leaving a step it should check again.
+  25. resultCheck.mjs `unrefinedFixOf` and 26's copy in stepAsks.mjs: `isRoundWritten`. A "refined is ready" with more words after it
+     stays no round there. Failing: a hold that ends in "refined is ready" hides that a fix was never refined ("not refined yet" gone,
+     the rule `open-fix` silent).
+  26. stepAsks.mjs `refineAsksOf`: an answer's line is the words "<id> answered" exactly. Failing: "Main: no longer waits for: Q12
+     answered" after the last round makes a folded answer count as new: a ready step not handed out ("waits for the partner to fold in
+     the answer to Q12") and a refine word to the Advisor for nothing.
+- **Still to come** (two later steps): entries 11 to 24 and 28 to 30 on steps, then 32 to 37 on asks and incidents; refineGate.mjs's
+  own copies of the round rule (`WRITTEN`, `ROUND`).
+- **Tests**: `test/work/historyReaders.test.mjs`: each reader's real line counts (the board's own lines by the real calls: a cut, a stuck
+  check's run again, the re-run's start and failure), each kind of free words with the reader's words alone, at the start, in the middle
+  and at the end does not, the board's words by another writer do not, and what each reader then does (the net's incident, where an ask
+  is filed, a goal's count, a follow-up, the flag, report-check-twice, the cut, the stuck check, Checking and "back to you", faults-gone,
+  "not refined yet" and open-fix, a ready step held for a fold).
 
 ## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
 
