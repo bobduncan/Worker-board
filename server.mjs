@@ -5413,10 +5413,12 @@ async function main(args) {
   /** B1721: the start's read was owed and works now: Main gets one line (`since` the first failure, `owed` what failed). */
   const tellMainRead = async (owed, since) => {
     const now = clock()
-    const main = (await readState().catch(() => null))?.restart?.main ?? null
+    // A state that can't be read now names no main chat: the line stays in the console and board-errors.log only.
+    const main = (await readState().catch(error => { loops.failed('start-read-line', error); return null }))?.restart?.main ?? null
     const text = `Note from the worker board: it could not read its messages (${owed.map(one => `${one.file}, ${one.code}`).join('; ')}) from ${hhmm(since)} to ${hhmm(now)} (${Math.max(1, Math.round((now - since) / 60_000))} min). It sent and wrote nothing meanwhile, and goes on now. Please tell chat 1.`
     console.error(text)
     if (main === null) return
+    loops.succeeded('start-read-line')
     await store.sayKept([{ id: randomBytes(8).toString('hex'), at: now, to: main, text, state: 'waiting' }])
   }
   /** B1721: whether the start-up check ran; one whose start's read was owed runs it once the read works. */
