@@ -149,6 +149,16 @@ const CLOCK = {
  */
 export const FAILED_LINES_KEPT = 1000
 
+/**
+ * B1721: the words of a board that could not read its messages: `[{ file, code, since }]` → "this board can't read its messages:
+ * outbox.jsonl, EBUSY; it keeps trying". The one wording, for the store's refusals, the page and the 409 of a write.
+ */
+export const unreadWhy = unread => (unread.length === 0 ? null : `this board can't read its messages: ${unread.map(one => `${one.file}, ${one.code}`).join('; ')}; it keeps trying`)
+
+/** B1721: the error the store gives while a file is not read: its `code` is UNREAD, so a caller can tell it from a failed write. */
+export const UNREAD = 'EUNREAD'
+const unreadError = unread => Object.assign(new Error(unreadWhy(unread)), { code: UNREAD })
+
 /** B1717: a line as it is written: the change, and `w`, who wrote it and when (src/outboxFold.mjs). */
 const stampedAs = (line, w) => ({ ...line, w })
 /** The fields of a word in one order, to tell whether a reload changed it. */
@@ -238,6 +248,16 @@ function ownLines(me, next) {
 function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbox: new Map() }) {
   let aliveAt = alive
   /**
+   * B1721: the files this store could not read at its start (`{ code, since }` by name: outbox.jsonl, history.jsonl), until a reload
+   * reads them. Meanwhile it knows none of their lines, so it hands out nothing and writes nothing of that file (a take gives nothing, a
+   * write fails with UNREAD), and a kept word waits in memory (`sayKept`) until the read works.
+   */
+  const unread = first.unread ?? new Map()
+  const unreadList = () => [...unread].map(([file, one]) => ({ file, ...one }))
+  const mustBeRead = file => {
+    if (unread.has(file)) throw unreadError(unreadList())
+  }
+  /**
    * B1668: the words in the outbox that are not on file yet, by id: being written, or kept to be written again. Nobody
    * can take them.
    */
@@ -261,7 +281,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
   const turns = { outbox: 0, history: 0 }
   const applied = { outbox: 0, history: 0 }
   /** B1717: every write of the outbox goes through here, so each line says who wrote it. */
-  const puts = (changed, isUndone = false) => ownOutbox.put(changed, write.outbox, { isUndone, extra: line => ({ after: othersKnown.get(line.id) ?? 0 }) })
+  // B1721: and none while the outbox is not read: a change of a word this store does not know may stand on an older state of it.
+  const puts = async (changed, isUndone = false) => {
+    mustBeRead('outbox.jsonl')
+    return ownOutbox.put(changed, write.outbox, { isUndone, extra: line => ({ after: othersKnown.get(line.id) ?? 0 }) })
+  }
   /** B1717: a word as the outbox holds it now (a reload may have put a new object in its place), or the one given. */
   const nowOf = one => messages.find(message => message.id === one.id) ?? one
   /**
@@ -311,16 +335,23 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     const own = [...ownHistory.lines.values()].filter(one => !seen.has(one.line.w)).map(one => one.kept)
     lines.splice(0, lines.length, ...found, ...own)
   }
-  /** B1717: one read of `file` (`read` gives its text, or null when it could not be read): applied unless a newer one is. */
+  /**
+   * B1717: one read of `file` (`read` gives its text, or null when it could not be read): applied unless a newer one is. B1721: `read`
+   * may give `{ code }` for a read that failed (its error's code); the first that works makes a file not read at the start read.
+   */
   const rereadOf = (file, own, merge) => async read => {
     const turn = ++turns[file]
     return own.reading(async () => {
       const text = await read()
-      if (text === null) return false
+      if (text === null || typeof text === 'object') {
+        if (unread.has(`${file}.jsonl`) && typeof text?.code === 'string') unread.get(`${file}.jsonl`).code = text.code
+        return false
+      }
       if (turn > applied[file]) {
         applied[file] = turn
         merge(text)
       }
+      unread.delete(`${file}.jsonl`)
       return true
     })
   }
@@ -453,6 +484,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     aliveAt: () => aliveAt,
     async record(added) {
       if (added.length === 0) return
+      // B1721: none while the history is not read: the lines of a look stand on the last line of each chat, which this store does not know.
+      mustBeRead('history.jsonl')
       lines.push(...added)
       // B1717: each line says who wrote it, so a reload neither loses one being written nor counts it twice. One whose write failed
       // leaves the own lines (`isUndone`; the memory keeps it until a reload): put last at a reload, it would stand after newer
@@ -473,7 +506,11 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     },
     /** B1717: how many of its own lines this process keeps for a reload, per file (the bound, FAILED_LINES_KEPT). */
     pendingLines: () => ({ outbox: ownOutbox.lines.size, history: ownHistory.lines.size }),
+    /** B1721: the files not read since the start, `[{ file, code, since }]`: none once a reload read them. */
+    unread: unreadList,
     async alive(at) {
+      // B1721: not while a file is not read: the gap line the start owes reads when the board last ran, which this time would replace.
+      if (unread.size > 0) throw unreadError(unreadList())
       aliveAt = at
       await write.alive(at)
     },
@@ -533,7 +570,9 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
      * `only`, when given, says which may go now (while the person pauses, the board's own "resume"); the rest wait.
      */
     async take(to, now, keep, only = () => true) {
-      const taken = messages.filter(message => message.to === to && message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && only(message))
+      // B1721: a take gives nothing while the outbox is not read: a word waiting on file is not known, and one known may be taken already.
+      if (unread.has('outbox.jsonl')) return []
+      const taken =messages.filter(message => message.to === to && message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && only(message))
       // B880: a word a hand gave back names no hand once its chat takes it (the log keeps the last `takenBy`, so it is cleared).
       const hadHand = new Set(taken.filter(message => typeof message.takenBy === 'string').map(message => message.id))
       // F23's re-check, B: a word held for a gone link that its chat takes is no longer held (`linkHeldAt` cleared).
@@ -566,7 +605,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
      * `now` (`isInDoubt`); the rest are free at once.
      */
     async takeHands(by, now, keep, isHand) {
-      const taken = messages.filter(message => message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && isHand(message))
+      if (unread.has('outbox.jsonl')) return []
+      const taken =messages.filter(message => message.state === 'waiting' && isWritten(message) && !isLate(message, now, keep) && !isInDoubt(message, now) && isHand(message))
       // B880: `handTakenAt` marks the take as a hand's (src/hands.mjs `isHandTaken`).
       for (const message of taken) Object.assign(message, { state: 'taken', takenAt: now, takenBy: by, handTakenAt: now })
       try {
@@ -838,10 +878,35 @@ async function read(file) {
  * open files: tried again first, write.mjs `again`). Only ENOENT is empty, so a failed read never empties the memory.
  */
 export async function readNow(file, readText = path => readFile(path, 'utf8')) {
+  const read = await readOrCode(file, readText)
+  return typeof read === 'string' ? read : null
+}
+
+/** B1721: as `readNow`, but a file that can't be read gives `{ code }`, its error's code (EBUSY, EMFILE, ...), for the page's words. */
+export async function readOrCode(file, readText = path => readFile(path, 'utf8')) {
   try {
     return await again(() => readText(file))
   } catch (error) {
-    return error?.code === 'ENOENT' ? '' : null
+    return error?.code === 'ENOENT' ? '' : { code: typeof error?.code === 'string' ? error.code : 'not readable' }
+  }
+}
+
+/**
+ * B1721: how long the start tries again a file it can't read, before it goes on without it and owes the read. A short hold is the
+ * normal case (a virus scanner or the search indexer: B1707 saw Windows hold a file up to about 2 s), and the page is down while
+ * the start waits, so a few seconds: long enough for such a hold, short enough that the keeper and the person see the page soon.
+ */
+export const START_READ_MS = 3000
+/** B1721: the pause between two of those tries (each is `again`'s five, about 0.4 s). */
+export const START_READ_PAUSE_MS = 250
+
+/** B1721: a file's text at the start, tried for `ms`: its text ('' when it is not there), or `{ code }` when it still can't be read. */
+export async function readAtStart(file, { readText = undefined, ms = START_READ_MS, pauseMs = START_READ_PAUSE_MS, now = Date.now, pause = wait => new Promise(done => setTimeout(done, wait)) } = {}) {
+  const end = now() + ms
+  for (;;) {
+    const read = await readOrCode(file, readText)
+    if (typeof read === 'string' || now() >= end) return read
+    await pause(pauseMs)
   }
 }
 
@@ -851,31 +916,64 @@ export async function readNow(file, readText = path => readFile(path, 'utf8')) {
  * `reading` (around a reload's read of the outbox) and `time`. B1717: and `appendHistory`, `readingHistory` (around a reload's read
  * of the history) and `readText` (a reload's read of a file).
  */
-export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK, appendHistory = appendLines, readingHistory = run => run(), readText = undefined } = {}) {
+export async function fileStore(dir, now, { start = null, append = appendLines, reading = run => run(), time = CLOCK, appendHistory = appendLines, readingHistory = run => run(), readText = undefined, startRead = {} } = {}) {
   await mkdir(dir, { recursive: true })
   const files = { history: join(dir, 'history.jsonl'), outbox: join(dir, 'outbox.jsonl'), alive: join(dir, 'alive.json'), stop: join(dir, 'stop.json') }
-  const { lines } = historyOf(await read(files.history))
-  let aliveAt = null
-  try {
-    aliveAt = JSON.parse(await read(files.alive)).at
-  } catch {
-    // Never ran before, or the file is broken: the last line of the history stands in.
+  // B1721: only a file that is not there is empty (a new board). One that can't be read (held by another program, too many open files)
+  // is tried for a few seconds, then counts as not read, never as empty: the store starts without its lines and owes the read
+  // (`unread`), which a reload makes. `startRead` (a test's) sets `readAtStart`'s clock and tries.
+  const unread = new Map()
+  const atStart = async (file, name) => {
+    const read = await readAtStart(file, { readText, now: time.now, ...startRead })
+    if (typeof read === 'string') return read
+    unread.set(name, { code: read.code, since: time.now() })
+    return ''
   }
-  const firstOutbox = await read(files.outbox)
-  const store = storeOver(lines, foldOutbox(firstOutbox), Number.isFinite(aliveAt) ? aliveAt : null, {
+  const { lines } = historyOf(await atStart(files.history, 'history.jsonl'))
+  const firstOutbox = await atStart(files.outbox, 'outbox.jsonl')
+  const aliveOf = async () => {
+    try {
+      const at = JSON.parse(await read(files.alive)).at
+      return Number.isFinite(at) ? at : null
+    } catch {
+      // Never ran before, or the file is broken: the last line of the history stands in.
+      return null
+    }
+  }
+  const aliveAt = await aliveOf()
+  const store = storeOver(lines, foldOutbox(firstOutbox), aliveAt, {
     // B406: a record starts on a line of its own, also after a line torn by a power cut; alive.json is never torn.
     history: added => appendHistory(files.history, jsonLines(added)),
     // B934: the board's heartbeat: no flush.
     alive: at => writeUnflushed(files.alive, JSON.stringify({ at })),
     outbox: changed => append(files.outbox, jsonLines(changed)),
-  }, time, { outbox: linesById(firstOutbox).byId })
+  }, time, { outbox: linesById(firstOutbox).byId, unread })
   // Signals change 1: why the board ended last (data/stop.json), taken once: the file is removed at this start.
-  const gap = startGap(lines, aliveAt, now, takeStop(files.stop), start)
-  if (gap !== null) await store.record([gap])
+  const stop = takeStop(files.stop)
+  let gap = null
+  /**
+   * B1721: the gap line this start owes: written at the start, or, when a file was not read, once a reload read them all (`owesGap`),
+   * with the start's own time `now` and when the board last ran as alive.json says then (nothing has written it meanwhile: `alive`
+   * waits for the reads too). A `ran` line at the start's time follows it: the board ran from then, though it sent and wrote nothing.
+   */
+  let owesGap = unread.size > 0
+  if (!owesGap) {
+    gap = startGap(lines, aliveAt, now, stop, start)
+    if (gap !== null) await store.record([gap])
+  }
+  const payGap = async () => {
+    owesGap = false
+    const lastAlive = await aliveOf()
+    store.aliveRead(lastAlive)
+    gap = startGap(store.lines(), lastAlive, now, stop, start)
+    if (gap !== null) await store.record([gap, { at: now, ran: true }])
+  }
   return {
     ...store,
-    /** The gap line this start wrote, or null for a start without a gap (the state's `board.lastStop` is made of it). */
-    startedGap: gap,
+    /** The gap line this start wrote, or null for a start without a gap (the state's `board.lastStop` is made of it). B1721: null until it is written. */
+    get startedGap() {
+      return gap
+    },
     /**
      * B488: reads the files again into the memory the store holds, in place. Of two board processes on one folder only
      * one writes (the one that runs the loops): the other reads what it wrote, and the one that takes over starts
@@ -886,9 +984,13 @@ export async function fileStore(dir, now, { start = null, append = appendLines, 
      */
     async reload() {
       const failed = await store.reread({
-        history: () => readingHistory(() => readNow(files.history, readText)),
-        outbox: () => reading(() => readNow(files.outbox, readText)),
+        history: () => readingHistory(() => readOrCode(files.history, readText)),
+        outbox: () => reading(() => readOrCode(files.outbox, readText)),
       })
+      // B1721: the start's owed read is this one: an error that says so, as the store's refusals do, while a file is still not read.
+      if (store.unread().length > 0) throw unreadError(store.unread())
+      // B1721: once every file is read, the gap line the start owes (once: a write that fails leaves it in the memory, as a look's line).
+      if (owesGap) await payGap()
       // B529: and when it last ran, so the first look of the one that takes over sees no gap the other did not have
       try {
         store.aliveRead(JSON.parse(await read(files.alive)).at)

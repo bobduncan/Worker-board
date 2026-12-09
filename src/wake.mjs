@@ -969,7 +969,8 @@ export function wakesOfFile(value) {
  */
 export async function readWakes(file, now, fs = undefined) {
   const read = await readKept(file, now, fs)
-  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread }
+  // B1721: `code` for a file that is there but could not be read: the board owes its read and writes nothing over it until then.
+  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread, ...(typeof read.code === 'string' ? { code: read.code } : {}) }
   const record = wakesOfFile(read.value)
   if (record !== null) return { record, setAside: null, unread: null }
   const aside = `${file}.broken-${stampOf(now)}`

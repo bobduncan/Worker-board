@@ -413,7 +413,11 @@ function Get-BoardVersion([int]$Port) {
     $canRestart = $null
     $said = $state.version.PSObject.Properties['canRestart']
     if ($null -ne $said) { $canRestart = $said.Value }
-    return @{ token = $token; commit = [string]$state.version.commit; since = $state.version.since; canRestart = $canRestart }
+    # B1721: the files the board could not read at its start (`board.unread`, each `{ file, code, since }`): a board that can't read its
+    # messages sends and writes nothing, so it is no board that came back. $null from a board that does not say (one before B1721).
+    $unread = $null
+    if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $unread = @($state.board.unread | ForEach-Object { "$($_.file), $($_.code)" }) }
+    return @{ token = $token; commit = [string]$state.version.commit; since = $state.version.since; canRestart = $canRestart; unread = $unread }
   } catch { return $null }
 }
 
@@ -423,14 +427,28 @@ function Test-Commit([string]$Reported, [string]$Full) {
   return ($Full.StartsWith($Reported) -or $Reported.StartsWith($Full))
 }
 
+# B1721: a board counts as back only once it runs the commit AND has read its messages (`unread` empty): one that can't read them sends
+# and writes nothing, so a go-live on it is no good one, and its rollback is waited for the same way. Within the same come-back time.
+# $script:unreadWhy says why the last wait failed on the read, for the line that names the board ($null when it was the commit).
+$script:unreadWhy = $null
 function Wait-BoardCommit($Board, [string]$Want) {
   $deadline = (Get-Date).AddSeconds($comeBackSeconds)
+  $script:unreadWhy = $null
   while ($true) {
     $version = Get-BoardVersion $Board.port
-    if ($null -ne $version -and (Test-Commit $version.commit $Want)) { return $version }
+    if ($null -ne $version -and (Test-Commit $version.commit $Want)) {
+      if ($null -eq $version.unread -or $version.unread.Count -eq 0) { $script:unreadWhy = $null; return $version }
+      $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
+    }
     if ((Get-Date) -ge $deadline) { return $null }
     Start-Sleep -Milliseconds $pollMs
   }
+}
+
+# B1721: the line for a board that did not come back: with the commit, or, when it came with it, why it still was no good one.
+function Get-NotBackWhy($Board, [string]$Want) {
+  if ($null -ne $script:unreadWhy) { return "$($Board.port) came back with $(Short $Want) but $($script:unreadWhy) within $comeBackSeconds s" }
+  return "$($Board.port) did not come back with $(Short $Want) within $comeBackSeconds s"
 }
 
 # The commit a board's own folder is on: what its restart must show.
@@ -486,7 +504,7 @@ function Restart-BoardWarm($Board, [string]$Want) {
       Say "note: the restart of the board on $($Board.port) was refused ($said): waiting for it to come back anyway"
     }
   }
-  if ($null -eq (Wait-BoardCommit $Board $Want)) { return "$($Board.port) did not come back with $(Short $Want) within $comeBackSeconds s" }
+  if ($null -eq (Wait-BoardCommit $Board $Want)) { return (Get-NotBackWhy $Board $Want) }
   return $null
 }
 
@@ -1618,7 +1636,7 @@ function Restart-AllBoards([object[]]$Old) {
     if ($board.dir -ne $mainDir) { Say "note: restarting the trial board on $($board.port) first, as the canary" }
     if ($Cold) {
       Restart-BoardCold $board $Old
-      if ($null -eq (Wait-BoardCommit $board $want)) { return "$($board.port) did not come back with $(Short $want) within $comeBackSeconds s" }
+      if ($null -eq (Wait-BoardCommit $board $want)) { return (Get-NotBackWhy $board $want) }
     } else {
       $failed = Restart-BoardWarm $board $want
       if ($null -ne $failed) { return $failed }

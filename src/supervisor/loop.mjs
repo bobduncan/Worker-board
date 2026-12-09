@@ -713,8 +713,11 @@ const OTHERS = Symbol('another process holds the claim')
  * next check. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
  * again after a failure (2026-11-13: a rename that failed once at 20:59 showed as failing for over an hour, nothing cleared it).
  * Gives a function answering true while this process may run the loops.
+ * B1721: `isOwed()`, true while the board's start could not read a file it needs (src/store.mjs `unread`): the start counts as a
+ * failed gain, so `onGained` runs at the first yes too (`was` is null then) and the gate answers no until it works; the lock is held
+ * meanwhile, as after a failed gain.
  */
-export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucceeded }) {
+export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucceeded, isOwed = () => false }) {
   let last = null
   let asking = null
   let was = null
@@ -733,7 +736,7 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
       } catch (error) {
         onFailed?.(error)
       }
-      if (owns && was === false) {
+      if (owns && (was === false || isOwed())) {
         try {
           await onGained?.()
         } catch (error) {
