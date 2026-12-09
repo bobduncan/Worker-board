@@ -5397,6 +5397,9 @@ async function main(args) {
       if (!owedFiles.has(basename(IDEAS_FILE))) ideas.reread(value)
     }
     if (wakesSave !== null) {
+      // A change of its own not saved yet (the saver waits a moment) goes to the file first, so the read below has it: a gain after
+      // one failed lock write is this board's own, and its record is the newest.
+      await wakesSave.flush()
       const read = await readWakes(WAKES_FILE, clock())
       if (typeof read.code === 'string') owe(WAKES_FILE, read.code)
       else {
