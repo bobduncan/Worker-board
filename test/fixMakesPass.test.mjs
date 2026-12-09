@@ -2,9 +2,6 @@
 // ("Makes pass: ..."), and its own check ticks those lines too: three fails of 2026-10-24 were builds true to the words
 // of their fail and short of the step's intent. Made-up names only.
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { workApi } from '../src/work/api.mjs'
@@ -14,6 +11,7 @@ import { migrateBacklog } from '../src/work/migrate.mjs'
 import { agreedPoints, parentPointsOf } from '../src/work/resultCheck.mjs'
 import { ANOTHER_WAY, fixLines, pairsOf, targetAsk } from '../src/work/checkNotes.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
+import { testDir } from './tempDir.mjs'
 
 const step = (id, what, more = {}, sections = {}) => ({
   head: new Map([['Id', id], ['Kind', 'step'], ['Title', `Step ${id}`], ['State', 'review'], ...Object.entries(more)]),
@@ -23,7 +21,7 @@ const failedOf = points => points.map((one, index) => ({ verdict: one.split(':')
 const pointsOf = points => points.map(one => ({ verdict: one.split(':')[0], text: one.replace(/^\w+:\s*/, '') }))
 
 async function board() {
-  const dir = await mkdtemp(join(tmpdir(), 'makes-pass-'))
+  const dir = await testDir('makes-pass-')
   const at = new Date(2026, 9, 24, 12, 0).getTime()
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Tiles', '- [ ] B1 Redraw the tiles', ''].join('\n'), { now: at }), undefined, { now: at })
   const ctx = { dir, now: at + 60_000, prefix: '', roleOf: chat => ({ Partner: 'advisor', Keeper: 'main', Painter: 'worker', Checker: 'worker' })[chat] ?? null, freeChats: new Set(['Painter']), chats: ['Partner', 'Keeper', 'Painter', 'Checker'] }

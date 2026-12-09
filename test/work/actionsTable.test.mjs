@@ -93,14 +93,12 @@ test('a call from a mod older or newer than the board is never refused for its f
 })
 
 test('the board answers a call that carries a field it does not know as if the field were not there (an old board, a new mod)', async () => {
-  const { mkdtemp } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
+  const { testDir } = await import('../tempDir.mjs')
   const { workApi } = await import('../../src/work/api.mjs')
   const { migrateBacklog } = await import('../../src/work/migrate.mjs')
   const { writeStore } = await import('../../src/work/store.mjs')
   const now = new Date(2026, 10, 25, 22, 0).getTime()
-  const dir = await mkdtemp(join(tmpdir(), 'work-table-'))
+  const dir = await testDir('work-table-')
   await writeStore(dir, migrateBacklog(['# Backlog', '', '## Garden', '- [ ] B1 Plant the hedge (for Digger; about 1 h)', ''].join('\n'), { now }), undefined, { now })
   const ctx = { dir, now, roleOf: name => ({ Digger: 'worker' })[name] ?? null }
   const plain = await workApi({ action: 'next', chat: 'Digger' }, ctx)
