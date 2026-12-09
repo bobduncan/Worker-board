@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { givenToOf } from '../../work/reportLines.mjs'
+import { boardCheckOf, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -678,8 +678,10 @@ const STAMP = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
 function reportCheckTwice(view) {
   const found = []
   for (const item of stepsOf(view).filter(one => !['done', 'dropped'].includes(stateOf(one)))) {
-    const checks = (item.sections?.get('History') ?? []).filter(line => /\bserver: check (?:passed|failed)\b/.test(line))
-    const lastPass = checks.findLastIndex(line => /\bserver: check passed\b/.test(line))
+    // B420, B1714 (entry 6 of logs/b1642-other-patterns.md): the board's own check lines only (reportLines.mjs `boardCheckOf`), never
+    // words that quote one further on in a line: a quoted failure made a false incident, a quoted pass hid a real one.
+    const checks = (item.sections?.get('History') ?? []).filter(line => boardCheckOf(line) !== null)
+    const lastPass = checks.findLastIndex(line => boardCheckOf(line) === 'passed')
     const failed = checks.slice(lastPass + 1).filter(line => !isWordingOnly(line.match(/server: check failed(?::\s*(.*))?$/)?.[1]))
     if (failed.length < 2) continue
     const since = sinceMs(failed[1].match(STAMP)?.[1])
@@ -1809,9 +1811,15 @@ const UNANSWERED_LOOK_MS = DAY
 
 /** A History line's stamp and who wrote it: "- 2026-11-02 11:10 server: queued → taken (for Worker 1)". */
 const HISTORY_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*(.*)$/
+/** An old give's words ("given to <chat>", "given by the board to <chat>"): before the board wrote a give as a move. */
+const GIVEN_WORDS = /^given (?:by the board )?to\b/
 /**
- * Change 4's follow-up: whether a step was handled after `since`: a History line after it that moves the step (" → "),
- * gives it to a worker ("given by the board to", "given to"), or is the person's. Null item: not handled.
+ * Change 4's follow-up: whether a step was handled after `since`: a History line after it that moves the step, gives it to a worker
+ * ("given by the board to", "given to"), or is the person's. Null item: not handled.
+ * B1714 (entry 1 of logs/b1642-other-patterns.md): a move is the line's own words (reportLines.mjs `moveOf`), a give its words' start
+ * (`wordsOf`), never an arrow anywhere in a line: a checkpoint ("landed → mutant ..."), a check line that quotes one, "Touches corrected:
+ * a → b" or "owner renamed a → b" moves and gives nothing. Failing would look like: a net's incident that a chat's checkpoint hides, or
+ * one that comes back after its step was taken.
  */
 function handledSince(item, since, name = null) {
   if (item === null || item === undefined || !Number.isFinite(since)) return false
@@ -1820,10 +1828,12 @@ function handledSince(item, since, name = null) {
     if (found === null) return false
     const at = sinceMs(found[1])
     if (!Number.isFinite(at) || at <= since) return false
+    const move = moveOf(entry)
     // The board's own take-back from that worker, which can come after the net's mark (its own, or a pause's, a limit's or a
-    // suspended worker's when the net's failed: chat 1's review of B1703, finding 6): it handles nothing.
-    if (name !== null && found[3].includes(`(taken back from ${name}: `)) return false
-    return found[2].trim().toLowerCase() === 'person' || / → /.test(found[3]) || /\bgiven (?:by the board )?to\b/.test(found[3])
+    // suspended worker's when the net's failed: chat 1's review of B1703, finding 6): it handles nothing. B1714: its move's why, by
+    // its own first words (api.mjs `giveBack`: "→ refined (taken back from <chat>: <why>)"), the board's line only.
+    if (name !== null && writerOf(entry) === 'server' && move?.to === 'refined' && move.why?.startsWith(`taken back from ${name}: `) === true) return false
+    return found[2].trim().toLowerCase() === 'person' || move !== null || GIVEN_WORDS.test(lineWordsOf(entry))
   })
 }
 

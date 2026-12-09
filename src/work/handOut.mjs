@@ -12,6 +12,7 @@ import { putDownOf } from './holderTimers.mjs'
 import { isFix, sinceMs, valueOf } from './item.mjs'
 import { barredFrom, isQaTask, notDueWhy } from './qaTask.mjs'
 import { isReturned, lineBuilderOf } from './goliveLine.mjs'
+import { moveOf } from './reportLines.mjs'
 
 /**
  * The settings' defaults (config.mjs): minutes a follow-up is kept for its worker (0: a preference only, the review of
@@ -34,16 +35,20 @@ const bare = (name, prefix = '') => {
 const plain = (name, prefix = '') => bare(name, prefix).toLowerCase()
 
 const HISTORY_AT = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
-const FINISHED_MOVE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: \S.* → (?:review|done)\b/
 /** The board's sync check took a Blocked by off (api.mjs `blockOn`): the ids it named still count for the follow-up. */
 const UNBLOCKED = /: no longer (?:blocked by|waits for:) ([^(]*)/
 const historyOf = item => item.sections?.get('History') ?? []
 const idsIn = words => String(words ?? '').match(/\bB\d+\b/g) ?? []
 
-/** When the step was last finished by its worker: its newest History move to review or to done; NaN when none says. */
+/**
+ * When the step was last finished by its worker: its newest History move to review or to done; NaN when none says. B1714 (entry 4 of
+ * logs/b1642-other-patterns.md, an eleventh reader of a report): a move is the line's own words (reportLines.mjs `moveOf`), never a
+ * checkpoint "... → review" on a blocker in review or done. Failing would look like: a follow-up kept for its worker too long or again
+ * (with `followUpMinutes` above 0), or another of several blockers counted as the newest.
+ */
 function finishedAt(item) {
-  const found = historyOf(item).map(line => line.match(FINISHED_MOVE)).filter(Boolean).at(-1)
-  return found === undefined ? Number.NaN : sinceMs(found[1])
+  const found = historyOf(item).filter(line => ['review', 'done'].includes(moveOf(line)?.to)).at(-1)
+  return found === undefined ? Number.NaN : sinceMs(found.match(HISTORY_AT)?.[1])
 }
 
 /**
