@@ -716,7 +716,8 @@ question in the block does, so the board sends one fold round once the last is a
 the refine's own questions (`Via: refine`) count there through the block, which holds their answers.
 Which came last is read from the step's History ("Q<n> answered" after "refined, round n" or "refined is ready"), else
 from the times, the same minute counting as after. `work refined` is refused while any ask under the step is open,
-naming them; a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
+naming them (B1692: so is the one call, `refine` with `what`, except for the open questions of the step's own earlier round,
+which its new round replaces and withdraws after its save); a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
 asked before its refine"), and Main's queue of a refined step with such asks keeps the wish the same way. A step with no
 block keeps its first round: an open ask holds back only a fold round.
 B1666 (the Advisor's find of 2026-11-30, no live case): two kinds of open asks hold back nothing, an ask held for the person's
@@ -2100,7 +2101,9 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   one moves the step to waiting on you), `note` (an `N<n>` to the person or Main), `report` (in progress → review,
   "check pending", a note to Main; B304: from review, by the flow's move review → review, the check runs again),
   `block`/`unblock`, `new`, `queue`, `close` (an instruction), `drop`, `refine` and
-  `refined` (the Advisor's block in today's form). The person, on the page: `answer`, `tick` (close, approve, done: a
+  `refined` (the Advisor's block in today's form; B1692: `refine` with `what` and no questions writes the round and makes it
+  ready in one save, or nothing, and `refine`, `refined` and `unblock` answer in a few lines, never the record: "One call makes
+  a round ready, and three answers are short (B1692)" above). The person, on the page: `answer`, `tick` (close, approve, done: a
   step in review is done, any other dropped; an ask answered), `delete`, `refine-answer`, `refine-accept`, `recheck`
   (B304: "Check again" on a step in review whose check failed). The board:
   `check`. Every move asks the flow (`mayMove`) and writes `<from> → <to>` in History; a file whose head is broken is
@@ -2266,7 +2269,10 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   id, so an answer given after the chat moved on answers that ask and no later one; a look takes approve or reject
   (with words), a do takes done; the answer says whom to wake (`wake`). `read` puts a note away.
 - **Refine questions are asks**: `refine` makes one decide ask per question under the step (`Via: refine`, Owner the
-  Advisor), and withdraws the open ones of an earlier round; `refined` is refused while one is open, naming it; the
+  Advisor), and withdraws the open ones of an earlier round (B1692: always after its save, so a failed save withdraws nothing;
+  one it could not withdraw is named in its answer, "Still open: Q<n>", with its `work withdraw` command, as the board hands the
+  step to nobody while it is open); `refined` is refused while one is open, naming it (the one call, `refine` with `what`, is
+  not: its new round replaces them); the
   answers given in the step's window (`refine-answer`) answer the matching asks, `refine-accept` answers the rest.
   Focus 3: an ask and its question are matched by the ask's whole words (its Text), else by its title (`questionIndex`):
   a title cut at 200 characters on a space once matched no question, so the asks stayed open and the fold was refused.
@@ -4480,6 +4486,7 @@ stuck that day was found by the person. They are now one list in the board, each
 | `incident-again` | (T9.4; signals change 6, B915) an incident "with the supervisor" for 2 h or more (the pause not counted), with no fix named and not closed | one note to the person (Sent), once; no asks again since change 6 |
 | `old-hold` | (B1693) a new, refined or queued step held in words (`work block on="<words>"`, its "held:" line) for every 48 h of the board's running time (its off time left out, a pause that ended not) since its newest "held:" line; not the person's own hold, not a rethink hold; not while the person pauses or a limit is full | its setter asked once per 48 h, ONE decision per key (step, the line's time, which 48 h), chat 1's review: Main's note for the key filed (the loop's own `noted`, given to the rules in their ctx, kept in sync.json) or a word with the key that waits or arrived (taken, delivered, or its copy stands for it: unaskedWord.mjs `hasEnded`): nothing more, whatever the partner's chat does after; every word with the key ended without arriving (dropped after 30 min, expired, failed): one note to Main instead, its failed words closed first (the loop's port `closeWords`; one that can't be closed leaves the note to the next look), as the outbox would send a failed word again once its chat is replaced; no word yet: the partner's own hold, its chat there with its mod loaded, one word (Woke; a `quiet` wake: a write that failed files no note, the next look sends it), else one note to Main (Sent). So one word to the partner or one note to Main per 48 running hours, and a word that didn't arrive becomes a note to Main. No second try and no new kind of word. It depends on the outbox file keeping every word (it is never trimmed; a test reloads it) and on `noted` keeping the newest 500 keys (90 notes were ever filed), so both outlast 48 running hours, which can be many days by the clock; whoever trims either keeps old-hold's keys that long. A key reaches delivered.json only after its word is on file (sendOnce after `say`, B1668's `add`), so a `quiet` wake can't be silent for a key with no word. A known limit (chat 1, 2026-12-01; B1717 keeps it): store.close changes the word in memory before its write; when that write fails the look files no note, but the next one reads the word closed and files it, while the file still says failed; should the board then restart and that chat be replaced, the outbox sends the failed word again (`revive`), so the partner gets a word after Main's note. Three rare things in a row, never on the normal path. B1717 keeps the closed word across a reload and puts a close that lands late in its order, but a restart still starts from the file. New words start the 48 h again. Failing looks like: a review-held case for a chain that ends in a hold in words, more than one word or note for the same 48 h, or a hold older than 50 running hours that nobody was asked about (pauses and full limits aside) |
 | `nobody-may-check` | (B1700) a ready result check (a Quality Assurance task, pinned to nobody) that bars every worker the board may use (`nobodyMay` in `src/work/handOut.mjs`: the stored `Not by` and the builders of the step and its fix chain; a worker counts when it is not off, or is off and cannot be woken; one off with no free place, the main chat and leftovers do not), while the board may start no other: `maxWorkers` is reached and nobody is on the way, for 10 minutes (`NOBODY_MS`, `seen` and `observed`, as `owner-gone`; the time starts again after a pause or a full limit, when nothing is said) | one note to the main chat (Sent) per check and limit (key `nobody-may-check <check> <limit>`: no time, no names), naming the check, the workers and the limit and the limit it needs (the places taken plus one; above the panel's highest, `MAX_WORKERS_RANGE`, only the person's own check). It is no incident: only the person can raise the limit or check the step. roles/main.md says what to do |
+| `unasked-note` | (B1722) a step in review that waits for its ask point (`reviewWaitOf` kind `unasked`) and is stuck as the watch rule `unasked-stuck` reads it (`src/work/unaskedStuck.mjs`: all three words to the partner ended without arriving, or one arrived and the step still waits after an hour of running time from its typing, 4 hours from the take for a word only taken); not while the person pauses | one note to the main chat (Sent) per wait (key `unasked-note <step> <start of the wait>`, kept in the loop's `noted` over restarts; a write that failed is told at the next look), the same words as the incident: what is wrong, who acts and how. An incident never reaches the main chat, and only the main chat can end the wait (it can file the look itself). roles/main.md says what to do |
 | `worktrees` | a worktree of a repository the board knows, or an empty folder one left in the project folder (2026-10-24) | removed by the board when safe (Cleaned); else listed with why (Left), no chat told: "Worktree clean-up" below |
 | `browsers` | a headless or remote-driven Edge main process with its profile in the temp folder, more than one thread and its starter gone, over 30 min old or its tree over 2 cores for 5 min in a row (2026-11-13) | its tree closed once (each process while its creation time holds; not while a landing runs or a live process is connected to its DevTools port) and the tool's own folder removed (Cleaned, the row naming the profile's prefix and the tree's CPU); one that could not be, or was tried before, Left with why; the PC's first board alone; no chat told: "Leaked headless browsers" below |
 
@@ -4933,7 +4940,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   filed for over 60 min, its first or again after its fix was done or its ask point answered, counted from its Quality
   Assurance task (T9.1.1: one a worker is on is no case; one nobody took, or none, is); one that waits for an open fix,
   down a chain of fixes too, or for the person's answer is no case; B740, X92: also a step in review whose report check
-  failed and was not reported again, `reviewWaitOf` kind 'report', over 60 min of running time), `dropped-fix` (B630, the fix of X54: a step in
+  failed and was not reported again, `reviewWaitOf` kind 'report', over 60 min of running time), `unasked-stuck` (B1722: a step in review that waits for its ask point, `reviewWaitOf` kind 'unasked', whose words to the partner never arrived (all three ended: at once) or whose word arrived and the step still waits after 60 min of running time from its typing (`deliveredAt`; a word only taken: 4 h from the take, as its chat types it at the end of a long turn); one incident per wait (the step and the start of its wait), its evidence says who acts and how; the pause and the board's off time are left out, nothing is filed while the person pauses, and the hour begins again when a pause ends; the decision is `src/work/unaskedStuck.mjs`, which the repair `unasked-note` and the health summary read too), `dropped-fix` (B630, the fix of X54: a step in
   review whose fix was dropped, with no new fix, no new check and no open step blocking it, for over 30 min; with a
   block, `reviewWaitOf` says kind 'blocked' and the step waits as planned, odd in the health summary only when a
   blocker is stalled itself; B665 and B878, X70, X71, X116: counted from when the block ended, the blocker's own move to done
@@ -5729,8 +5736,9 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   came into a running turn as an attachment (as both of 2026-11-23), so after a load such an end is not seen. The task
   then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
   - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
-    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
-    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, its run's record (B1696), a
+    resume of its run, a /clear or a new process. A load does not end this: the record keeps the dropped ids (`dropped`), also
+    with no task left, and the run of each workflow (`runs`, B1696); an end that was
     heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
     counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
     **A damaged record loses the marks and the dropped ids:** that start is not sure for 10 minutes. After that, `agents` may
@@ -5739,7 +5747,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
     "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
     come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
     A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
-    when the workflow ended unheard long ago.
+    when the workflow ended unheard long ago (since B1696 its run's record is such an end, when the app wrote one).
 - **A host that refuses or is late decides nothing** (B1645: but for the process's mark alone, refused for a minute: then it
   goes on with none). No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
@@ -5773,8 +5781,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
   still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
   still changes files. Without this the chat would say that nothing runs, or `agents` false beside a new command, and Safe
-  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation or
-  a TaskStop (`clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
+  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation,
+  a TaskStop, its run's record (looked for in the new session's folder too) or a resume of its run (B1696; `clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
   before a late host answer does the same for the workflows in the record. The dropped ones go. Two it does not keep:
   one whose call ran at the load and is not read yet, and one that only an unsure start's look at the rows would have found.
   Until a late answer comes, the chat says after that /clear that nothing runs.
@@ -6362,7 +6370,8 @@ timers. Now each chat says it (principle 3, know don't guess).
   - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
     clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
     API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
-    (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
+    (`startsHelper`, `helperIds`), until its end's note, a TaskStop, its run's record or a resume of its run (B1696, below),
+    also over a /clear. Without that, `agents` would be false beside a
     command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
   - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
     over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
@@ -6387,12 +6396,27 @@ timers. Now each chat says it (principle 3, know don't guess).
     turn (the mod hears it as a prompt). Others ran on while their chat was idle: one of 2026-11-10 from 22:13:37 to
     22:35:31 UTC, with its note as a prompt of its own. Both kinds are tests. A workflow that was already running when 0.41.0
     came is not known: older versions noted none.
-  - *A workflow stopped with the app's Stop button, or paused, stays "true"* (read in the app's code, 2.1.330; no real case
-    found). A stop there sends only a passive note, which starts no turn and never reaches the mod, also not with a
-    later turn. The note of a pause has no status, so it is no end (the workflow may go on), and a resume gives it a new
-    id. So the chat says that a helper runs when none does: nothing is lost, but Safe is held and the chat's own clear
-    is refused. What ends it: a TaskStop of that id, its limit after a load or a /clear (45 minutes or 6 hours; the
-    time alone says no "false", see dropped workflows), or a new process.
+  - *A workflow stopped with the app's Stop button, or paused* (B1696; read in the app's code, 2.1.330 and 2.1.335; no real case
+    found). A stop there sends only a passive note, which starts no turn and never reaches the mod. So the mod also reads the
+    app's own record of the run, `<project>/<session>/workflows/<runId>.json`, which the app writes once the run ends, in the
+    session it has at that time (`runOf`: the start's `runId` and `transcriptDir`). At each idle ping, never in a turn, it looks
+    at the record of each workflow on the list or dropped from it: a stat first, the file read only when its size or time
+    changed, the whole JSON parsed. An end is only the record's own `taskId` with status completed, failed or killed (a pause
+    aborts the run's agents and writes killed); a missing, cut-off, unreadable or too large file, another task's record and any
+    other status change nothing. It counts after a wait from this copy's first reading, in which the PC's sleep does not count:
+    killed after a minute (its agents may still be stopping), completed or failed after 10 minutes (UNSURE_MS: its normal
+    note can come later than its record, in a compaction up to minutes, and the chat must not read as free before its result is
+    in). That reading stands if the file changes, a /clear comes or a limit drops the task; a new copy starts the wait again.
+    It looks in two folders: the start's session, and the chat's session now (after a /clear the app writes there). One look
+    at a time, waited for a second at most (`KEPT_READ_MS`); a late answer counts only for a task still on a list with the
+    same run. A workflow that starts with the run of one on the list ends that one at once, live and in the rows,
+    also a task a late host answer restores, when this copy heard its resume before the answer (`goOnFrom`): the app
+    resumes only a run that has exited, and a refused resume starts nothing. Over a load the record keeps each run (`runs`);
+    one from before 0.46.0 has none and its tasks stay as they were. Not in it: commands and Monitors stopped in the app (no such
+    record; with `agents` false they hold no Safe), subagents. If a later app changes the record, nothing ends by it: the chat
+    says that a helper runs, as before, until a TaskStop, its limit or a new process. *What failing would look like:* more
+    than 2 minutes after the person stopped or paused a workflow, its idle chat still says that a helper runs; or a chat
+    reads as free, or a pause as safe, while its workflow still works or its result is still to come.
   - *What reads it:* the pause card with its Safe (B1612), each chat's Paused status in the pause (B1646), and from that a
     step's worked time (B1651, `history.mjs` `isWorkedLine`): in the person's pause a chat with only commands (`agents`
     false) has the status Paused, so its step's time left stands still. A wrong "false" would stop that time too while a
@@ -6400,7 +6424,7 @@ timers. Now each chat says it (principle 3, know don't guess).
   - *What failing would look like:* "safe to restart" while a subagent or a workflow still works, or a time left that stands
     still in a pause while one does; a chat that reads Free while its workflow runs; or
     a chat with only a command that holds a pause as "background work" or a helper that is long gone
-    (right only after a load, after a dropped workflow, and for a workflow stopped or paused in the app). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
+    (right only after a load and after a dropped workflow). Tests: `mods/workers/hooks/reload.test.ts` (B1648, B1696) for the
     bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
   every take, the mod's 5-second ping (`report` in its body). While a clear is on its way the take is skipped and the
@@ -12447,12 +12471,31 @@ paused. No real case is known. The word was run on made-up data; the goal guard 
   - Only the kept goals are looked at, never every open one, and a failed check that trips nothing keeps no goal. Three failed
     checks from before a Go don't trip a goal, but once the person's No reopens its how, they do. A look at every goal, or at one
     kept without tripping, would start an evaluation right after that No.
+- **When the words never arrive, or one arrives and nothing follows** (B1722, chat 1's review of B1669). The watch rule `unasked-stuck` files
+  one incident per wait, and the repair `unasked-note` one note to the main chat with the same words (an incident never reaches it). It is
+  (a) 'lost': all three words ended without arriving, at once; or (b) 'silent': a word arrived and the step still waits the same way 60
+  running minutes after it was typed (`deliveredAt`; a word that is only taken counts from its take, with 4 hours: of 321 words to the
+  Advisor five were typed over an hour after their take, the longest after 185 minutes). One word that ended is not enough for (a); a
+  copy (`retriedAs`) stands for its word and is no lost word. A word that still waits is `undelivered`'s, and while the partner's chat is
+  missing no word is made (B1634): neither is this rule's. The decision is one function (`unaskedStand` in `unaskedWord.mjs` for how the
+  words stand, `unaskedStuckOf` in `unaskedStuck.mjs` for the times); the pause and the board's off time are left out as in the other rules
+  (`afterPause`, `offBetween`), and the hour begins again when a pause ends, except for a wait whose note to the main chat was filed before (the loop's `noted`, also read by the watch rule): that one stands on, so its incident never goes gone and comes back inside one wait; the pause record keeps only the last pause, so the running time before it is not added up (two pauses within the hour would count the first as running time). A 'lost' wait closes its failed words with no copy first, as old-hold does, so a new session of the partner's chat brings no copy after the note. The health line of such a step belongs to the rule only when
+  it can still act (a word arrived, or all three are spent); with no word yet, or one that waits, it stays unowned and starts a sweep.
+  Who acts: only the person (one line) and the Supervisor hear of an incident; the Supervisor can only close it or file a fix step, and
+  neither ends the wait. The main chat can: it files the look of the step itself (a new look ends the wait; a note that names an ask, or
+  `checked`, does not, for the answered kind). So the text says: for "its checker filed no ask point", the main chat sees whether the
+  partner is already on it, else files a look with the check's evidence or names the open ask that carries it; for "its checker left an
+  answered ask", the answer judges the point and nothing the board allows without a new question ends the wait (the main chat tells chat
+  1, who decides what then; nothing more is built for it here); to the Supervisor, (a) means words got lost, so a fix step, and (b) is the
+  main chat's, so none; never closed while the step still waits (B883), it closes by itself once the wait is over. Failing would look
+  like: a step reads "its checker filed no ask point" for over 2 hours of running time after its word was typed with no incident of this
+  rule, or a wait with two incidents or two notes.
 - **Failing would look like**: a step that reads "its checker filed no ask point" (or "its checker left an answered ask for the
   person") while no word of its wait waits or arrived and fewer than three went; two that arrived for one wait; a goal that trips
   the guard with no `Evaluation asked`, minutes after the chat is back; "The goal guards that waited for the partner's chat failing
   since ..." at the top of the page. No rule watches the first three themselves; the health summary marks such a step late after
   30 minutes, and `repair-repeats` speaks up at a third word within a day.
-- **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/guardWaiting.test.mjs` (the
+- **Tests**: `test/supervisor/unaskedWord.test.mjs` (over time, with the outbox on disk and restarts), `test/supervisor/unaskedStuck.test.mjs` (B1722: the rule and its note over time; fixtures in `unaskedFixtures.mjs`), `test/guardWaiting.test.mjs` (the
   file) and `test/guardWaitingBoard.test.mjs` (the goal guard on a running board).
 
 ## F132: a failed test is the PC's only by node's own sign (2026-12-01, chat 2; chat 1's decisions)
@@ -12686,3 +12729,43 @@ children of a test board during a gate; a real board's /api/cpu answering 409; b
 test/testRun.test.mjs (files at once, the switch given), test/testApps.test.mjs (the switch's one place, never on a real board),
 test/testBoardsFenced.test.mjs (the fence, the script, a real WMI start, a real quiet board), test/fencePriority.test.mjs,
 test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).
+
+## The sleep pool: tests that mostly wait get places of their own (2026-12-07, chat 2; S6's second part, brief .claude/overview/briefs/sleep-pool.md)
+
+A go-live's main run gives its files min(12, the fence's threads) slots. Some files hold a slot a minute or two while they mostly wait on a
+real board's clock. Those a measurement found sleep-bound run in K extra slots of their own beside the CPU slots. Every file still runs, none
+is shortened, and each pool keeps the longest-first order. (Chat 1's review round of 2026-12-07: .claude/plans/review-sleep-pool-2026-12-07.md.)
+- **The list** (test/sleep-bound.json): written only by `tools/sleepBound.mjs measure`, which runs alone in the queue as a `measure-` job.
+  It measures the strict set: the brief's rule re-run on the newest 60 landed gates at the start (75% or more of a file's time does not grow
+  with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
+  file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
+  file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
+  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date and its band (10th to 90th percentile in the gates).
+  The run logs go to one fixed folder in Temp (sleep-bound-logs), emptied at the start. The guard (test/sleepBound.test.mjs, in the guard
+  set) checks every entry whole, each file there (sleepPool.mjs goneOf), at most 40.
+- **The plan** (src/sleepPool.mjs sleepPlan, in the gate's lines): K = min(4, floor(slots / 3)), from the run's own slots (tools/test.mjs
+  slotsOf): Full 4, a lane of 8 gives 2, Low 0. A run outside the queue's fence (no HEAVY_RUN_CORES: no fence, or a failed one) gets none:
+  `sleep pool: none (the run is unfenced)`. A listed file runs in the CPU slots when its content changed since it was measured; when any
+  landed gate since its `measured` day had it over its band's top x 1.25 (the drift check, sticky: the highest such time, until a new
+  measurement); or when the sleep slots could not end it by the CPU pool's expected end (its files placed on its slots by the newest gate's
+  times), so a longer list never makes a gate slower. The line: `sleep pool: K at once, N files (list of <date>); back in the 12: changed:
+  …; <file> (S s over L) over band since <date>: needs a measurement; no room …`.
+- **The run** (tools/orderedRun.mjs mergedRuns): only a go-live's ordered main run, through `--sleep-concurrency=K` and `--sleep-file=` words.
+  node's run() twice, merged into the one stream the reporters read. One queue per pool and an owner: once a pool's test:start passes, only
+  its events pass until its next pass or fail (or its stream's end), as node's spec reporter checks each pass or fail against the newest
+  start; a describe holds no pool. Each run's own end (its plan, summary lines and summary) is held, and one plan, a line of when each pool
+  ended, the summed summary lines and one summary (green only when both are) close it; a summary that is no success sets code 1, so a pooled
+  run whose only failure is a timed-out case (`fail 0`, `cancelled 1`) is red. The open-files reporter is given both pools' files, so a sleep
+  file that never starts is named and red. The stall watchdog and the file times are as before. Two lines after the run: the spec's
+  `ℹ sleep pool ended at S s, CPU pool at C s`, and after the file times, in every ordered main run, pool or none, `sleep pool: CPU files at
+  1.00x their median` (over the newest 10 landed gates; `(over 1.15 while the sleep pool ran)` only with a pool, so the gates without one
+  are the baseline).
+- **Getting back in** always takes a new measurement. **Not in it:** the broad set; K to 0 by itself after slow gates; the daily run
+  measuring stale entries (the brief's proposal: for chat 1 to decide).
+
+Failing looks like: a gate with two `ℹ tests` lines, two failing-test recaps or an ERR_INTERNAL_ASSERTION of the spec reporter; a file
+missing from the file times; a sleep pool in a Low or unfenced gate; a listed file in the sleep pool after its content changed or once over
+its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
+against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
+test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.

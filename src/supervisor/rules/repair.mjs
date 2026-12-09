@@ -36,7 +36,8 @@ import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
 import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
 import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
-import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
+import { hasEnded, nextUnasked, unaskedKey, unaskedWordsOf } from '../../work/unaskedWord.mjs'
+import { unaskedNoteKey, unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { backStepsOf } from '../../clearOwed.mjs'
@@ -933,6 +934,25 @@ function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
 }
 
 /**
+ * B1722: a step in review whose wait for its ask point is stuck (work/unaskedStuck.mjs: all three words to the partner lost, or its word
+ * typed an hour of running time ago and the step still waits): the main chat gets one note per wait with who acts and how, the same
+ * words as the watch rule's incident, because an incident never reaches it. The loop's own `noted` (kept in sync.json over restarts) makes it
+ * once: a note that was not filed is told at the next look, one that was never again, also after a restart. Nothing while the person pauses.
+ */
+function unaskedNote(view, { noted = new Set() } = {}) {
+  const { isHeld } = factsOf(view)
+  if (isHeld) return []
+  return unaskedStuckOf(view, noted).flatMap(one => {
+    const key = unaskedNoteKey(one.id, one.since)
+    if (noted.has(key)) return []
+    const text = `${unaskedStuckText(one)}. ${unaskedStuckHow(one)}`
+    // A lost wait closes its failed words with no copy first, as old-hold does: the outbox sends a failed word again once its chat is replaced.
+    const close = one.kind === 'lost' ? unaskedWordsOf(one.key, view.outbox ?? []).filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id) : []
+    return [finding('unasked-note', key, one.id, text, { do: 'send', text, ...(close.length > 0 ? { close } : {}) })]
+  })
+}
+
+/**
  * B1785 (X279: B1685's worker waited over 4 h for the game's slow tests on main, which wait for an idle PC with no cap; the Supervisor
  * closed the incident as a wait on purpose, and nothing told the worker): the words the board types to a worker whose step has no
  * checkpoint for the stale-checkpoint rule's time while it works on it. `late` is that rule's case (watch.mjs `checkpointLate`), `now`
@@ -1020,6 +1040,7 @@ export const REPAIR_RULES = [
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
   { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
   { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck, countsBy: 'key' },
+  { id: 'unasked-note', kind: 'repair', says: 'a step that waits for its ask point in vain (its words to the partner lost, or its word typed an hour of running time ago): one note to the main chat per wait, who acts and how', check: unaskedNote, countsBy: 'key' },
   { id: 'quiet-holder', kind: 'repair', says: `a step its worker works on for ${SUPERVISOR_DEFAULTS.checkpointMinutes} minutes with no checkpoint (the stale-checkpoint rule's case): the worker is told once per checkpoint to write one and to hold no step for a wait the board cannot see`, check: quietHolder },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
@@ -1062,7 +1083,7 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps }
-  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers' && rule.id !== 'quiet-holder').flatMap(rule => rule.check(view, { seen, observed }))
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], gaps = [], noted = new Set(), seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps, gaps }
+  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers' && rule.id !== 'quiet-holder').flatMap(rule => rule.check(view, { seen, observed, noted }))
 }

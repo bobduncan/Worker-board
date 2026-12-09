@@ -479,7 +479,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     let watched = { findings: [], failed: [], states: [] }
     if (watch.length > 0) {
       const looked = []
-      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked }, { pause, mark })
+      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked, noted: new Set(noted) }, { pause, mark })
       memory.seen = new Map(looked.map(key => [key, memory.seen.get(key) ?? now]))
     }
     // Each rule as it stood in this run, and how often it tripped in the last day.
