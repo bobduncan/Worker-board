@@ -165,7 +165,6 @@ export async function ideasFile(file, { pictures = null, kept, unread = null } =
   let owed = unread
   const ideas = parseIdeas(text)
   const over = ideasOver(ideas, async next => {
-    if (owed !== null) throw Object.assign(new Error(`the ideas could not be read (${owed}): nothing is written over them until they are`), { code: 'EUNREAD' })
     await mkdir(dirname(file), { recursive: true })
     // B406: flushed beside and put in place, tried again while Windows holds the file.
     await writeAtomic(file, next)
