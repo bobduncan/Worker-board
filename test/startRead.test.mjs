@@ -284,13 +284,11 @@ test('B1721: the ideas not read: nothing is written over them; once read the per
   assert.equal(JSON.parse(await readFile(file, 'utf8')).ideas[0].droppedAt, NOW, 'written once read')
 })
 
-test('B1721 round 2: a gain reads the ideas and the wake record again only when owed, or after another process held the loops with this copy saved', () => {
+test('B1721 round 2: a gain reads the ideas and the wake record again only when owed, or after another process held the loops', () => {
   // A gain while another start file is owed, or after one failed lock check, is this process's own: what it holds stands.
-  assert.equal(replacesOnGain({ isOwed: false, afterOther: false, isSaved: false }), false, 'an unsaved change survives a gain of its own')
-  assert.equal(replacesOnGain({ isOwed: false, afterOther: false, isSaved: true }), false, 'a saved one too: no read is needed')
-  assert.equal(replacesOnGain({ isOwed: false, afterOther: true, isSaved: false }), false, "after another's hold, an unsaved or failed change of its own stands")
-  assert.equal(replacesOnGain({ isOwed: false, afterOther: true, isSaved: true }), true, "after another's hold, its newer file is read")
-  assert.equal(replacesOnGain({ isOwed: true, afterOther: false, isSaved: false }), true, 'an owed file is read: nothing of it is held')
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: false }), false, 'a gain of its own reads nothing over what it holds')
+  assert.equal(replacesOnGain({ isOwed: false, afterOther: true }), true, "after another's hold, its newer file is read")
+  assert.equal(replacesOnGain({ isOwed: true, afterOther: false }), true, 'an owed file is read: nothing of it is held')
 })
 
 test("B1721 round 2: the gate tells a gain that follows another process's hold, until one such gain worked", async () => {
@@ -355,4 +353,23 @@ test("B1721 round 2: the owed stretch keeps its first time and every file, and e
   assert.equal(await stretch.end(async span => { told.push(span) }), true)
   assert.deepEqual(told, [{ since: 100, files: [{ file: 'outbox.jsonl', code: 'EBUSY' }, { file: 'rounds.json', code: 'EBUSY' }] }])
   assert.equal(await stretch.end(async () => assert.fail('said once')), false)
+})
+
+test("B1721 round 3: the ideas read again keep this process's own one being made or not on file; the file's take the rest", async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'start-read-ideas-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'ideas.json')
+  const idea = (id, text, versions = []) => ({ id, name: id, kind: 'unit', text, createdAt: NOW, folder: `art/ideas/${id}`, references: [], versions })
+  const making = { n: 1, state: 'making', picture: null }
+  const ideas = await ideasFile(file, { pictures: 'art', kept: { ideas: [idea('saved', 'old words'), idea('drawn', 'drawing')] } })
+  // A picture being made here, and an idea of this process's own not on file (its save failed).
+  ideas.all().find(one => one.id === 'drawn').versions.push(making)
+  ideas.all().push(idea('own', 'not saved'))
+  // The other board's file: newer words for "saved", the one being drawn here without its version, and one of its own.
+  ideas.reread({ ideas: [idea('saved', 'new words'), idea('drawn', 'drawing'), idea('theirs', 'from the other board')] })
+  const byId = new Map(ideas.all().map(one => [one.id, one]))
+  assert.deepEqual([...byId.keys()].sort(), ['drawn', 'own', 'saved', 'theirs'])
+  assert.equal(byId.get('saved').text, 'new words', "the file's newer idea")
+  assert.equal(byId.get('drawn').versions[0]?.state, 'making', 'the one being made here stays')
+  assert.equal(byId.get('own').text, 'not saved', 'one not on file stays')
 })

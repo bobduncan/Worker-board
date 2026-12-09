@@ -705,12 +705,12 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
 const OTHERS = Symbol('another process holds the claim')
 
 /**
- * B1721 round 2 (chat 1's review, 1): whether a gain reads a kept file (the wake record, the ideas) again in place of what this
- * process holds: only when the file was owed (never read: the memory has nothing of it), or when the gain follows another process's
- * hold and this process's own copy is saved (`isSaved`: no change of its own waits or failed). A gain after one failed lock check is
+ * B1721 round 2 (chat 1's review, 1): whether a gain reads a kept file (the wake record, the ideas) again: only when the file was owed
+ * (never read: the memory has nothing of it), or when the gain follows another process's hold (its file is newer: round 3, chat 1's
+ * check, it is read first and its own unsaved change goes on top only where that is simple). A gain after one failed lock check is
  * this process's own: its memory is the newest, and a read of the file would put back an older record. PURE.
  */
-export const replacesOnGain = ({ isOwed, afterOther, isSaved = true }) => isOwed === true || (afterOther === true && isSaved === true)
+export const replacesOnGain = ({ isOwed, afterOther }) => isOwed === true || afterOther === true
 
 /**
  * B1721: the stretch in which a start file was owed, for Main's one line once every file is read. `note(owed)` adds what is owed now

@@ -310,3 +310,38 @@ test('B1721 round 2: a gain of its own (after a failed lock check) keeps a wake 
   await until(async () => (await heardOnFile()) !== first, 'the record saved again', 20_000)
   assert.ok((await heardOnFile()) >= secondAt, 'the change made while the save failed survived the gain')
 })
+
+test("B1721 round 3: a gain after another board process held the loops takes that one's wake record: its spell stays, and this one's next save keeps it", WINDOWS_ONLY, async t => {
+  const KEY = 'cd'.repeat(32)
+  const one = await makeBoard(t, { WORKER_BOARD_KEY: KEY })
+  // Another board process holds the loops (made up: a live sleeper named in a fresh lock).
+  const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true })
+  const lockFile = join(one.project, '.claude', 'sync-loop.json')
+  const beat = async () => writeFile(lockFile, JSON.stringify({ pid: other.pid, port: 1, at: Date.now() }))
+  await mkdir(dirname(lockFile), { recursive: true })
+  await beat()
+  const beating = setInterval(() => void beat().catch(() => {}), 1000)
+  t.after(() => {
+    clearInterval(beating)
+    other.kill()
+  })
+  const { out } = await one.start()
+  assert.match(out(), /Another board process of this project runs the loops/)
+  // Meanwhile the other one woke Units by a message and wrote its wake record.
+  const at = Date.now() - MIN
+  const spell = { spell: at, attempts: [{ path: 'message', at, by: 'Main', jobId: 'job-of-the-other', sentAt: at, runBefore: null, verdict: 'woke', verdictAt: at + 1000, why: null }], turnEndedAt: null, told: { failed: false, nobody: false } }
+  await writeFile(one.wakesFile, `${JSON.stringify({ wakes: { Units: [spell] } })}\n`)
+  // It ends: this one gains the loops.
+  clearInterval(beating)
+  other.kill()
+  await until(async () => JSON.parse(await readFile(join(one.project, '.claude', 'board.json'), 'utf8').catch(() => '{}')).url === `http://127.0.0.1:${one.port}`, 'this board runs the loops')
+  // A change of this one's own (a report with a new run) makes it save its record: the other's spell is in it.
+  const report = run => fetch(`http://127.0.0.1:${one.port}/api/bridge/report`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': KEY }, body: JSON.stringify({ chat: 'Main', session: 'main-id', report: { state: 'idle', since: NOW - MIN, seq: run, run } }) })
+  assert.equal((await report(1)).status, 200)
+  const onFile = async () => JSON.parse(await readFile(one.wakesFile, 'utf8').catch(() => '{}'))
+  await until(async () => Number.isFinite((await onFile()).heardRunAt), 'its own change saved')
+  const units = (await onFile()).wakes?.Units ?? []
+  assert.deepEqual(units.flatMap(entry => entry.attempts.map(attempt => attempt.jobId)), ['job-of-the-other'], "the other's wake stays, once: no second attempt")
+  // No second message to Units for that wake.
+  assert.equal(foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Units' && word.at > at).length, 0, 'no word to Units since')
+})

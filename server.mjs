@@ -1100,7 +1100,7 @@ async function main(args) {
     if (error?.code !== UNREAD) loops.failed('loop-lock', error)
   }
   // B1721: a board without the lock (a copy that only shows, a project of none) runs the loops at once, but also not before its owed read.
-  const ownsLoops = LOOP_LOCK === null ? loopGate({ owner: async () => true, now: clock, isOwed: () => owedNow().length > 0, onGained: () => gainedLoops(), onFailed: lockFailed }) : loopGate({
+  const ownsLoops = LOOP_LOCK === null ? loopGate({ owner: async () => true, now: clock, isOwed: () => owedNow().length > 0, onGained: gain => gainedLoops(gain), onFailed: lockFailed }) : loopGate({
     isOwed: () => owedNow().length > 0,
     owner: loopOwner({
       read: () => readFile(LOOP_LOCK, 'utf8'),
@@ -1123,7 +1123,8 @@ async function main(args) {
       now: clock,
     }),
     now: clock,
-    onGained: () => gainedLoops(),
+    // B1721 round 3 (chat 1's check): the gate's `{ afterOther }` goes through, so a gain after another's hold reads its files.
+    onGained: gain => gainedLoops(gain),
     onFailed: lockFailed,
     // 2026-11-13: a good heartbeat ends the failure (a rename refused once at 20:59 showed as failing for over an hour).
     onSucceeded: () => loops.succeeded('loop-lock'),
@@ -5418,27 +5419,39 @@ async function main(args) {
     if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
     const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
     if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
-    // Round 2 (chat 1's review, 1): the ideas and the wake record are read again in place only when owed, or after another process's
-    // hold with this one's copy saved (src/supervisor/loop.mjs `replacesOnGain`); else what this process holds stands.
+    // Round 2 (chat 1's review, 1): the ideas and the wake record are read again only when owed, or after another process's hold
+    // (src/supervisor/loop.mjs `replacesOnGain`); a gain of its own (one failed lock check) keeps what this process holds. Round 3:
+    // the ideas merge (src/ideas.mjs `reread`: one being made or not on file stays); the wake record: the file first, and it wins.
     if (typeof ideas.reread === 'function' && replacesOnGain({ isOwed: owedFiles.has(basename(IDEAS_FILE)), afterOther })) {
       const value = await kept(IDEAS_FILE, undefined, null, { isOwed: true })
       if (!owedFiles.has(basename(IDEAS_FILE))) ideas.reread(value)
     }
-    // A change of its own not saved yet (the saver waits a moment) is saved first.
-    if (wakesSave !== null) await wakesSave.flush()
-    if (wakesSave !== null && replacesOnGain({ isOwed: owedFiles.has(basename(WAKES_FILE)), afterOther, isSaved: wakesSave.isSaved() })) {
+    const readsWakes = wakesSave !== null && replacesOnGain({ isOwed: owedFiles.has(basename(WAKES_FILE)), afterOther })
+    // A gain of its own: a change not saved yet (the saver waits a moment, or its save failed) is saved; the file is not read.
+    if (wakesSave !== null && !readsWakes) await wakesSave.flush()
+    if (readsWakes) {
+      // Round 3 (chat 1's check, 2): the file first, never this process's record written over the other's before it is read.
       const read = await readWakes(WAKES_FILE, clock())
       if (typeof read.code === 'string') owe(WAKES_FILE, read.code)
       else {
         owe(WAKES_FILE, null)
         if (read.setAside !== null) setAside.push({ file: basename(WAKES_FILE), aside: basename(read.setAside), why: null })
+        // A change of its own not saved yet: the file wins (no merge of spells is simple), and one line names what goes.
+        if (!wakesSave.isSaved()) console.error(`Wake record: the change this board had not saved yet is dropped, the other board's file wins (${wakesDiff(wakes, read.record)}).`)
         // In place: the wake pass and the state hold this object.
         for (const key of Object.keys(wakes)) delete wakes[key]
         Object.assign(wakes, read.record)
+        wakesSave.forget()
         if (Number.isFinite(wakes.courierAt) && !(lastCourierAt > wakes.courierAt)) lastCourierAt = wakes.courierAt
       }
     }
     await readLazyFiles()
+  }
+  /** B1721 round 3: what a wake record has that another has not, in a few words: the chats whose spells differ, and the facts. */
+  const wakesDiff = (mine, theirs) => {
+    const chats = [...new Set([...mine.wakes.keys(), ...theirs.wakes.keys()])].filter(chat => JSON.stringify(mine.wakes.get(chat) ?? null) !== JSON.stringify(theirs.wakes.get(chat) ?? null))
+    const facts = Object.keys(mine).filter(key => key !== 'wakes' && JSON.stringify(mine[key] ?? null) !== JSON.stringify(theirs[key] ?? null))
+    return [chats.length === 0 ? null : `chats ${chats.join(', ')}`, facts.length === 0 ? null : facts.join(', ')].filter(Boolean).join('; ') || 'nothing that differs'
   }
   /** B1721: the start's read was owed and works now: Main gets one line (`since` the first failure, `owed` what failed). */
   const tellMainRead = async (owed, since) => {
