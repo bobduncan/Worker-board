@@ -138,11 +138,11 @@ test('B1721: any error but a missing file counts as not read; a short hold is tr
     assert.deepEqual(store.unread().map(one => one.code), [code, code], code)
     assert.deepEqual(await store.take('A', NOW, KEEP), [], code)
   }
-  // A hold of a moment (fails for the first 4 tries, about 0.2 s): the start tries again and reads it.
+  // A hold of a moment, longer than one read's own tries (`again`'s five, about 0.4 s): the start tries again and reads it.
   let tries = 0
   const short = async path => {
     tries += 1
-    if (tries <= 4) throw Object.assign(new Error('held'), { code: 'EBUSY' })
+    if (tries <= 12) throw Object.assign(new Error('held'), { code: 'EBUSY' })
     return readFile(path, 'utf8')
   }
   const store = await fileStore(dir, NOW, { readText: short, startRead: { ms: 3000, pauseMs: 20 } })
@@ -241,7 +241,8 @@ test('B1721: the clicks record held: a click is never taken as new, and is known
   await assert.rejects(ledger.put({ click: 'click-00000002', via: 'talk' }), /EBUSY/)
   held = false
   // The same stamp as before: the failed read is not counted as read.
-  assert.equal((await ledger.get('click-00000001'))?.word, 'w1')
+  const record = await ledger.get('click-00000001').catch(error => assert.fail(`the click is read again once free: ${error.message}`))
+  assert.equal(record?.word, 'w1')
 })
 
 test('B1721: the chat logs\' journal held: no save writes over it, and its open log is known once it is free', async t => {

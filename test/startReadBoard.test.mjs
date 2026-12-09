@@ -75,7 +75,7 @@ async function until(check, what, within = 40_000) {
     if (await check()) return
     await wait(200)
   }
-  throw new Error(`Not within ${within / 1000} s: ${what}`)
+  assert.fail(`Not within ${within / 1000} s: ${what}`)
 }
 
 function post(port, path, body, headers = {}) {
@@ -92,7 +92,8 @@ function post(port, path, body, headers = {}) {
 
 const linesOf = async file => (await readFile(file, 'utf8').catch(() => '')).split('\n').filter(line => line.trim() !== '').map(line => { try { return JSON.parse(line) } catch { return null } }).filter(Boolean)
 
-test('B1721: a board that starts while its messages and start files are held waits, says why, and goes on by itself once they are free', { timeout: 300_000, skip: process.platform !== 'win32' && 'holds files the Windows way' }, async t => {
+/** A board copy on a made-up project whose data files are those of a board that ran until an hour ago; `t` ends what it starts. */
+async function makeBoard(t) {
   const dir = await mkdtemp(join(tmpdir(), 'board-start-read-'))
   const started = []
   let held = null
@@ -143,19 +144,50 @@ test('B1721: a board that starts while its messages and start files are held wai
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'start-read', project, port, refreshSeconds: 5, morningRound: '00:00', weeklyRound: false, gamePort: 7400, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' }
+  return {
+    port, project, data, outbox, history, ideasFile, roundsFile, refineFile, wakesFile, journal,
+    hold: async files => { held = await hold(files) },
+    free: async () => { await held?.free(); held = null },
+    start: () => run(started, board, env, port),
+  }
+}
 
-  const heldFiles = [outbox, history, ideasFile, roundsFile, join(data, 'work-requests.json'), refineFile, wakesFile, journal]
-  held = await hold(heldFiles)
-  const startedAt = Date.now()
-  const { out } = await run(started, board, env, port)
-  // It starts: its page answers, and it says why it waits, never that another board runs the loops.
-  assert.match(out(), /can't read its messages: .*outbox\.jsonl, EBUSY/)
-  assert.doesNotMatch(out(), /Another board process of this project runs the loops/)
+/** The page's token and a reader of its state. */
+async function pageOf(port) {
   const page = await fetch(`http://127.0.0.1:${port}/`).then(res => res.text())
   const token = page.match(/name="board-token" content="([0-9a-f]{64})"/)?.[1]
   assert.ok(token, 'the page answers with its token')
   const headers = { 'X-Board-Token': token }
-  const state = () => fetch(`http://127.0.0.1:${port}/api/state`, { headers }).then(res => res.json())
+  return { headers, state: () => fetch(`http://127.0.0.1:${port}/api/state`, { headers }).then(res => res.json()) }
+}
+
+const WINDOWS_ONLY = { timeout: 300_000, skip: process.platform !== 'win32' && 'holds files the Windows way' }
+
+test('B1721: a board whose outbox is free but whose other start files are held owes them too: its loops wait, its writes get the reason', WINDOWS_ONLY, async t => {
+  const one = await makeBoard(t)
+  await one.hold([one.ideasFile, one.roundsFile, one.refineFile, one.wakesFile])
+  await one.start()
+  const { headers, state } = await pageOf(one.port)
+  // At once, before any gain: each file is owed from the start (a start that read it as none would run its loops on that).
+  assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['ideas.json, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY'])
+  const said = await post(one.port, '/api/say', { to: 'Main', text: 'Hello' }, headers)
+  assert.equal(said.status, 409)
+  assert.match(said.text, /can't read its messages: .*rounds\.json, EBUSY/)
+  await one.free()
+  await until(async () => (await state()).board.unread.length === 0, 'every file read', 30_000)
+  assert.equal(JSON.parse(await readFile(one.refineFile, 'utf8')).since, 13, 'the refine gate keeps its first step')
+  assert.deepEqual(JSON.parse(await readFile(one.ideasFile, 'utf8')).ideas.map(idea => idea.id), ['i1'])
+})
+
+test('B1721: a board that starts while its messages and start files are held waits, says why, and goes on by itself once they are free', WINDOWS_ONLY, async t => {
+  const { port, project, data, outbox, history, ideasFile, roundsFile, refineFile, wakesFile, journal, hold: holdFiles, free, start } = await makeBoard(t)
+  await holdFiles([outbox, history, ideasFile, roundsFile, join(data, 'work-requests.json'), refineFile, wakesFile, journal])
+  const startedAt = Date.now()
+  const { out } = await start()
+  // It starts: its page answers, and it says why it waits, never that another board runs the loops.
+  assert.match(out(), /can't read its messages: .*outbox\.jsonl, EBUSY/)
+  assert.doesNotMatch(out(), /Another board process of this project runs the loops/)
+  const { headers, state } = await pageOf(port)
   const named = (await state()).board.unread.map(one => `${one.file}, ${one.code}`).sort()
   assert.deepEqual(named, ['chat-logs.json, EBUSY', 'history.jsonl, EBUSY', 'ideas.json, EBUSY', 'outbox.jsonl, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY', 'work-requests.json, EBUSY'])
   // The page shows the failing loop with its own words.
@@ -172,8 +204,7 @@ test('B1721: a board that starts while its messages and start files are held wai
 
   // Free: it goes on by itself.
   const freedAt = Date.now()
-  await held.free()
-  held = null
+  await free()
   await until(async () => (await state()).board.unread.length === 0, 'every file read', 30_000)
   await until(async () => (await state()).loops.failing.every(one => one.name !== 'start-read'), 'the loop start-read healthy again', 15_000)
   const toMain = async () => foldOutbox(await readFile(outbox, 'utf8')).filter(one => one.to === 'Main' && /could not read its messages/.test(one.text ?? ''))
