@@ -6,6 +6,8 @@
 // has moved (a board between the stop and the start of its own self-update), then answer with the new commit. B1721: `--unread-once`
 // makes the first restart come back with the new commit but unable to read its messages (`board.unread` names outbox.jsonl, EBUSY),
 // as a board whose start found the file held; the next restart reads it. `--unread-now`: it can't read them from its start on.
+// `--mute-after-unread`: after each answer that names a file it can't read, the next request gets no answer (a board that answers now
+// and then, never that it can read).
 //   node server.mjs --port 4500 [--stale-once] [--unread-once] [--unread-now] [--no-keeper] [--repo <folder>] [--drop-after-move <seconds>]
 //     (without --port: the number in data/port.txt, as start-board.mjs gives it; --no-keeper: a board started without its keeper
 //     says version.canRestart false and refuses /api/restart; --repo: the folder whose commit it reports, this folder's by default)
@@ -26,6 +28,8 @@ const TOKEN = Array.from({ length: 64 }, () => '0123456789abcdef'[Math.floor(Mat
 const state = { commit: head(), since: Date.now() }
 let stale = process.argv.includes('--stale-once') ? 1 : 0
 let unreadLeft = process.argv.includes('--unread-once') ? 1 : 0
+const MUTE = process.argv.includes('--mute-after-unread')
+let muteNext = false
 /** B1721: the files the board could not read at its start, as the real board says them in /api/state's `board.unread`. */
 let unread = process.argv.includes('--unread-now') ? [{ file: 'outbox.jsonl', code: 'EBUSY', since: Date.now() }] : []
 const dropAt = process.argv.indexOf('--drop-after-move')
@@ -53,6 +57,11 @@ const server = createServer((req, res) => {
     req.socket.destroy()
     return undefined
   }
+  if (muteNext) {
+    muteNext = false
+    req.socket.destroy()
+    return undefined
+  }
   const { pathname } = new URL(req.url, 'http://x')
   const send = (code, type, body) => {
     res.writeHead(code, { 'content-type': type })
@@ -64,7 +73,10 @@ const server = createServer((req, res) => {
     return send(200, 'text/html', `<!doctype html><html><head><meta name="board-token" content="${TOKEN}"><title>Worker board</title></head><body>a made-up board</body></html>`)
   }
   if (req.headers['x-board-token'] !== TOKEN) return send(403, 'text/plain', 'token')
-  if (req.method === 'GET' && pathname === '/api/state') return send(200, 'application/json', JSON.stringify({ version: { commit: state.commit, since: state.since, canRestart: !NO_KEEPER }, board: { unread } }))
+  if (req.method === 'GET' && pathname === '/api/state') {
+    if (MUTE && unread.length > 0) muteNext = true
+    return send(200, 'application/json', JSON.stringify({ version: { commit: state.commit, since: state.since, canRestart: !NO_KEEPER }, board: { unread } }))
+  }
   if (req.method === 'POST' && pathname === '/api/restart') {
     if (req.headers.origin !== `http://127.0.0.1:${PORT}`) return send(403, 'text/plain', 'origin')
     if (NO_KEEPER) return send(409, 'application/json', JSON.stringify({ why: 'This board was started without its keeper: start it once from where it was started.' }))

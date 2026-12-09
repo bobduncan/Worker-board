@@ -1210,6 +1210,18 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  test("B1721: a board that said it can't read its messages and then gives no answer is refused at the deadline, never passed", LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    await world.boards({}, { args: ['--unread-now', '--mute-after-unread'] })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 1, ran.out)
+    assert.equal(lines(ran.out).at(-1), `refused: the board on ${world.ports[1]} can't read its messages (outbox.jsonl, EBUSY): it would not come back as good; land once it can`)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+    assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
+    assertCleanedUp(world)
+  })
+
   test('an unexpected error after main moved is never silent: before the push main goes back, after it the rollback runs, and a rollback that stops too is logged with the state', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')

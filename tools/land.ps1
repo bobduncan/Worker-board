@@ -606,14 +606,18 @@ function Test-CanRestart {
 
 # B1721: a board that already can't read its messages (`board.unread`) would never count as back: refused before anything changes,
 # never landed and rolled back. One that does not answer or does not say is left to the restart's own wait. Round 3 (chat 1's check):
-# a hold of a second or two is no reason: a board is read again for up to 10 s before the refusal.
+# a hold of a second or two is no reason: a board is read again for up to 10 s before the refusal. Once it said it can't read, only an
+# answer that names none passes: one that gives no answer then is no proof that it can (chat 1's last check).
 function Test-CanRead {
   foreach ($board in $boards) {
     $deadline = (Get-Date).AddSeconds(10)
+    $unread = $null
     while ($true) {
       $version = Get-BoardVersion $board.port
-      if ($null -eq $version -or $null -eq $version.unread -or $version.unread.Count -eq 0) { break }
-      if ((Get-Date) -ge $deadline) { Refuse "the board on $($board.port) can't read its messages ($($version.unread -join '; ')): it would not come back as good; land once it can" }
+      if ($null -ne $version -and ($null -eq $version.unread -or $version.unread.Count -eq 0)) { break }
+      if ($null -ne $version) { $unread = $version.unread }
+      elseif ($null -eq $unread) { break }
+      if ((Get-Date) -ge $deadline) { Refuse "the board on $($board.port) can't read its messages ($($unread -join '; ')): it would not come back as good; land once it can" }
       Start-Sleep -Milliseconds $pollMs
     }
   }

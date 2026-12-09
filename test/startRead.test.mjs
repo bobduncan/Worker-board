@@ -320,6 +320,27 @@ test("B1721 round 2: the gate tells a gain that follows another process's hold, 
   assert.deepEqual(told, [true, true, false])
 })
 
+test('B1721: the wake saver paused writes nothing: a timer set before does not fire, the save under way ends first, and the change still counts as not saved', async () => {
+  const writes = []
+  let pending = null
+  let ending = null
+  const saver = wakesSaver({ file: 'wakes.json', record: emptyWakes(), write: async () => { writes.push('start'); await new Promise(done => { ending = done }); writes.push('end') }, setTimer: run => { pending = run; return 1 }, clearTimer: () => { pending = null } })
+  saver.changed()
+  pending()
+  saver.changed()
+  assert.notEqual(pending, null, 'a second save is due')
+  const paused = saver.pause()
+  assert.equal(pending, null, 'its timer is cleared')
+  let isPaused = false
+  void paused.then(() => { isPaused = true })
+  await new Promise(done => setImmediate(done))
+  assert.equal(isPaused, false, 'it waits for the save under way')
+  ending()
+  await paused
+  assert.deepEqual(writes, ['start', 'end'], 'no second save started')
+  assert.equal(saver.isSaved(), false, 'the change after it is still not saved')
+})
+
 test('B1721 round 2: the wake saver says whether the file holds the record: a change waiting or a failed save is not saved', async () => {
   let failing = false
   let pending = null

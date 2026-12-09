@@ -5477,6 +5477,9 @@ async function main(args) {
   const owedSpan = owedStretch()
   const noteOwed = () => owedSpan.note(owedNow())
   gainedLoops = async ({ afterOther = false } = {}) => {
+    // Chat 1's last check: before the first await of a gain after another's hold, no wake save of this process's older record may
+    // still start or run: it would land over the other's file before readStartFiles reads it.
+    if (afterOther) await wakesSave?.pause()
     noteOwed()
     let failure = null
     try {

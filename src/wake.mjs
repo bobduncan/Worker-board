@@ -998,6 +998,15 @@ export function wakesSaver({ file, record, waitMs = WAKES_SAVE_MS, write = write
   return {
     /** B1721 round 2: whether the file holds the record as it is: no change waits for its save, and the last save worked. */
     isSaved: () => !isDirty && !isFailed,
+    /**
+     * B1721 (chat 1's last check): no save starts from now until the next change or flush, and the one under way has ended: before a
+     * gain after another process's hold reads the file, so no timer set before writes this process's older record over the other's.
+     */
+    async pause() {
+      if (timer !== null) clearTimer(timer)
+      timer = null
+      await writing
+    },
     /** B1721 round 3: the record was put in place from the file: nothing of it waits to be saved. */
     forget() {
       if (timer !== null) clearTimer(timer)

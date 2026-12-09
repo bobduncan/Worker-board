@@ -3156,7 +3156,8 @@ files until it has read them; its start never ends on it (the page would be down
    but the two kept in memory whole are read again only when owed, or when the gain follows another process's hold
    (`loopGate`'s `onGained({ afterOther })`, passed on by both gates: round 3, chat 1's check; `replacesOnGain`). At such a gain the
    wake record's file is read first and wins; a change of this process's own not saved yet is dropped with one line in the
-   board's log naming it (no merge of spells is simple). The ideas merge: one of this process's own that is being made, or not on
+   board's log naming it (no merge of spells is simple). Before the gain's first await the wake saver is paused (`pause`: its timer
+   cleared, a save under way waited for), so no save of this process's older record lands over the other's file first. The ideas merge: one of this process's own that is being made, or not on
    file, stays (`reread`); while the ideas are not read, no change of them is made at all. A gain of its own (one failed lock
    check) reads neither and saves its own change (the wake saver's `isSaved`: no change waiting, the last save good; a failed
    save counts as a change, so the next change or flush writes it again). Round 2 (chat 1's review, 1): gains come every second while a file is owed, and after one
@@ -3180,7 +3181,7 @@ files until it has read them; its start never ends on it (the page would be down
    as every version from B1721 on waits for its read. Round 2 (chat 1's review, 3): a board that already can't read its messages
    is refused before anything changes (`Test-CanRead`, beside the keeper check, before the gate and again under the lock), never
    landed and rolled back. It reads a board again for up to 10 s first: a hold of a second or two refuses no go-live whose gate
-   passed.
+   passed; once a board said it can't read, only an answer that names no file passes (no answer is no proof).
 10. **What failing would look like**: after a start the page has no words while the outbox has waiting ones, or an old line
    comes again; the page says it can't read its messages while the file is free; Main gets two lines for one stretch. Tests:
    test/startRead.test.mjs (the store with files held for real and with made-up errors, the tries, the gap line, the gate, each
