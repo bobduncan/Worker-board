@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { testDir } from './tempDir.mjs'
 import test from 'node:test'
 
 import { listedWhere, readAccountFolders, readAppChats } from '../src/appChats.mjs'
@@ -30,7 +31,7 @@ const W2_STUB_APP = 'local_8f2378dd-982c-4323-95d8-fdc0f40775ff'
 
 /** The two account folders of the evening, from the fixtures; `reimported`: the 20:33 state (the real Worker 1 copied into the folder in use). */
 async function accounts({ reimported = false } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'startup-accounts-'))
+  const dir = await testDir('startup-accounts-')
   const fresh = join(dir, '7b36a87b-new', 'org-1')
   const old = join(dir, '26b81206-old', 'org-1')
   await mkdir(fresh, { recursive: true })

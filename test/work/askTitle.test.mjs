@@ -4,9 +4,6 @@
 // title and the rest as context. Made-up samples only.
 
 import assert from 'node:assert/strict'
-import { mkdtemp } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { TITLE_WORDS, askTitleOf, titleProblem } from '../../src/work/askWords.mjs'
@@ -15,6 +12,7 @@ import { valueOf } from '../../src/work/item.mjs'
 import { storeNeeds } from '../../src/work/lists.mjs'
 import { migrateBacklog } from '../../src/work/migrate.mjs'
 import { readStore, writeStore } from '../../src/work/store.mjs'
+import { testDir } from '../tempDir.mjs'
 
 const NOW = new Date(2026, 9, 20, 22, 0).getTime()
 const BACKLOG = ['# Backlog', '', '## Garden', '- [ ] B1 Plant the hedge (for Digger; about 1 h)', ''].join('\n')
@@ -26,7 +24,7 @@ const LONG = 'The re-check of the hedge, the point only you can judge: of 65 pla
   + 'That was 11 nettles, 4 thistles and 11 brambles. Does that weeding belong to the hedge, or to the lawn, where "no weed twice" is already the goal?'
 
 async function fresh() {
-  const dir = await mkdtemp(join(tmpdir(), 'work-ask-title-'))
+  const dir = await testDir('work-ask-title-')
   await writeStore(dir, migrateBacklog(BACKLOG, { now: NOW }), undefined, { now: NOW })
   const ctx = { dir, now: NOW + 60_000, prefix: 'Team - ', roleOf: chat => ROLES[chat] ?? null, freeChats: new Set(['Digger']), boardUrl: URL }
   return { dir, digger: body => workApi({ chat: 'Digger', ...body }, ctx) }

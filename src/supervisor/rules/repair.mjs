@@ -34,7 +34,7 @@ import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
 import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
-import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
+import { UNCHECKED_MS, gitCheckPassed, isAgainFailed, isAgainStart, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
 import { hasEnded, nextUnasked, unaskedKey, unaskedWordsOf } from '../../work/unaskedWord.mjs'
 import { unaskedNoteKey, unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
@@ -752,8 +752,11 @@ function mergedNow(view) {
 const LOCAL_FAULT = /^the branch (\S+) is still there$/
 const REMOTE_FAULT = /^the branch (\S+) is still on (\S+) of (\S+)$/
 const TREE_FAULT = /^the worktree (.+?) is still (?:on \S+|there):/
-/** P2: the board's own re-run by this rule (api.mjs `recheckBase` with `again`), and the minutes after a board start in which it looks at nothing. */
-const AGAIN_RUN = /\bserver: check run again by the board\b/
+/**
+ * P2: the minutes after a board start in which the rule faults-gone looks at nothing. The board's own re-run by this rule (api.mjs
+ * `recheckBase` with `again`) and its failure are resultCheck.mjs `isAgainStart` and `isAgainFailed` (B1714, entry 10: the board's own
+ * lines only, never a checkpoint that quotes them, which made faults-gone leave the step unchecked).
+ */
 export const FAULTS_GONE_START_MS = 5 * MIN
 const slashedPath = path => String(path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
@@ -784,7 +787,7 @@ function faultsGone(view) {
     const last = checks.at(-1)
     if (last === undefined || last.hit[2] !== 'failed') continue
     const after = history.slice(last.index + 1)
-    if (after.some(line => isReportOrAsked(line) || AGAIN_RUN.test(line))) continue
+    if (after.some(line => isReportOrAsked(line) || isAgainStart(line) || isAgainFailed(line))) continue
     const faults = String(last.hit[3] ?? '').split('; ').map(one => one.trim().replace(/^back:\s*/, '')).filter(one => one !== '' && !one.startsWith('work in '))
     if (faults.length === 0) continue
     const said = []
