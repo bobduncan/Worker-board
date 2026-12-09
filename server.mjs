@@ -3149,7 +3149,7 @@ async function main(args) {
   // F148: the work pair holds the PC awake while a landing or a test run is in flight, and 15 minutes after (src/workAwake.mjs). The queue's
   // tool is read once (a board folder without tools/ has no queue to read: then only the landing lock counts).
   let queueTool = null
-  if (heavyMode !== null) import('./tools/one-at-a-time.mjs').then(tool => { queueTool = tool }).catch(() => {})
+  if (heavyMode !== null) import('./tools/one-at-a-time.mjs').then(tool => { queueTool = tool }).catch(error => console.log(`F148: the test queue cannot be read (${error?.message ?? error}): only a landing counts as work for the keep-awake pair "work".`))
   const workKeepers = heavyMode === null ? null : workAwake({
     pair: keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), name: WORK_PAIR_NAME }),
     inFlight: () => workInFlight({ landing: existsSync(join(HERE, 'data', 'landing.lock')), queue: queueTool === null ? [] : readTestQueue({ tool: queueTool }) }),

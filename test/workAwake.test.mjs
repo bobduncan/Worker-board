@@ -164,7 +164,9 @@ test('Away on and work in flight together: each pair is started and stopped on i
 test('a read of the work that throws counts as no work', async () => {
   const fake = pc()
   const made = workAwake({ pair: fake.pairOf(WORK_PAIR_NAME), inFlight: () => { throw new Error('gone') }, now: () => fake.clock.now })
-  assert.equal(made.wanted(), false)
+  made.wanted()
+  assert.equal(made.isOn(), false)
   await made.hear(fake.listing())
   assert.equal(fake.starts.length, 0)
+  assert.equal(made.wanted(), false, 'nothing wanted once a listing was read')
 })
