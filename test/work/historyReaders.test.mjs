@@ -159,7 +159,7 @@ test('3. a goal\'s failed checks count from its first step\'s first refine: a ro
   // Free words with "refined" in them before the failure: the first refine is the later round, so the failure is from before it.
   for (const { kind, line: free } of freeLines(['refined, round 1', 'refined is ready', 'new → refined', 'refined'], 60, 'Digger')) assert.equal(countWith(free), 0, `${kind}: ${free}`)
   assert.equal(countWith(), 0)
-  assert.equal(goalAttempts(node, [step('B1', 'review', { Goal: 'G1' }, [line(70, 'Lead', 'made'), line(65, 'Advisor', 'held: waits for the refine of B9'), failed, line(30, 'Advisor', 'refined, round 1')])]).since, stamp(ago(30)))
+  assert.equal(goalAttempts(node, [step('B1', 'review', { Goal: 'G1' }, [line(70, 'Lead', 'made'), line(65, 'Advisor', 'held: waits for chat 1: refined after the reset'), failed, line(30, 'Advisor', 'refined, round 1')])]).since, stamp(ago(30)))
 })
 
 // ---- 4. handOut.mjs finishedAt (a follow-up's worker) ----
@@ -378,4 +378,35 @@ test('isReport on moveOf: the same answers as B1642\'s own pattern for a report,
   assert.equal(isReport(line(5, 'Digger', 'reported again')), true)
   assert.equal(isReport(line(5, 'Digger', 'in progress → review board')), false)
   for (const { kind, line: free } of freeLines(['in progress → review', 'reported again'], 5)) assert.equal(isReport(free), false, `${kind}: ${free}`)
+})
+
+// ---- The round words: one rule (reportLines.mjs `roundOf`), read by three readers (chat 1's early core review, small 1) ----
+
+test('the round words are one rule: isRoundWritten, a goal\'s first refine and checkNotes\' agreed times all follow roundOf', async () => {
+  const { agreedTimes } = await import('../../src/work/checkNotes.mjs')
+  const { isRoundWritten, roundOf } = await import('../../src/work/reportLines.mjs')
+  const failed = line(50, 'Checker', 'result check failed: 1 of 2 points pass; fix B2 for Digger')
+  const goalCounts = one => goalAttempts({ id: 'G1' }, [step('B1', 'review', { Goal: 'G1' }, [line(70, 'Lead', 'made'), one, failed, line(30, 'Advisor', 'refined, round 1')])]).count === 1
+  const table = [
+    // words, roundOf, isRoundWritten, a goal's first refine, an agreed time
+    ['refined, round 2', { round: 2, ready: false, why: null }, true, true, 0],
+    ['refined is ready', { round: null, ready: true, why: null }, true, true, 1],
+    ['refined is ready (from the how of G60)', { round: null, ready: true, why: 'from the how of G60' }, false, true, 1],
+    ['refined, round 3 (questions for the person)', { round: 3, ready: false, why: 'questions for the person' }, false, true, 0],
+    ['refined is ready and more', null, false, false, 0],
+    ['held: waits for chat 1: refined is ready', null, false, false, 0],
+    ['checkpoint none · refined, round 2', null, false, false, 0],
+  ]
+  for (const [words, round, written, counts, agreed] of table) {
+    const one = line(60, 'Advisor', words)
+    assert.deepEqual(roundOf(one), round, words)
+    assert.equal(isRoundWritten(one), written, words)
+    assert.equal(goalCounts(one), counts, words)
+    assert.equal(agreedTimes(step('B1', 'refined', {}, [one])), agreed, words)
+  }
+  // No reader keeps a copy of its own: each reads the round words through reportLines.mjs (refineGate.mjs's copies are a later step's).
+  for (const file of ['src/goalGuard.mjs', 'src/work/checkNotes.mjs', 'src/work/resultCheck.mjs', 'src/work/stepAsks.mjs']) {
+    const source = await readFile(new URL(`../../${file}`, import.meta.url), 'utf8')
+    assert.doesNotMatch(source, /\/[^/\n]*refined(?:\(\?:, round|,? round \d| is ready)[^/\n]*\//, `${file} has a round pattern of its own`)
+  }
 })

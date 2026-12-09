@@ -12365,7 +12365,9 @@ and none changed a result: every reader below gives the same answer before and a
 - **One place**: `src/work/reportLines.mjs` beside B1642's readers: `wordsOf` (the words after the writer's name), `writerOf` (the
   writer), `moveOf` (a move by any writer: a state's name of one to four words of letters, the arrow, the new state, then the end or
   " (" and its why; `{ from, to, why }`), `saysOf` (the board's own words exactly, or with ": " and their detail, by a writer given),
-  `isRoundWritten` (a refine round written, its words exactly) and `boardCheckOf`. B1642's `handIn` now asks `moveOf` too: one pattern
+  `roundOf` (the round words of a refine, "refined, round <n>" or "refined is ready", with or without a why: the one rule that
+  `isRoundWritten`, goalGuard.mjs `firstRefinedAt` and checkNotes.mjs `agreedTimes` read; chat 1's early core review), `isRoundWritten`
+  (a refine round written, its words with no why) and `boardCheckOf`. B1642's `handIn` now asks `moveOf` too: one pattern
   for a move. A move only the board writes is read with `boardMoveOf` (B1727). What a move's why says counts only where a reader reads
   it on purpose, by its own first words (the take-back below).
 - **The readers**, each with what failing would look like:

@@ -28,7 +28,7 @@
 
 import { sinceMs } from './work/item.mjs'
 import { checkedOf } from './work/resultCheck.mjs'
-import { moveOf, wordsOf as lineWordsOf } from './work/reportLines.mjs'
+import { moveOf, roundOf } from './work/reportLines.mjs'
 
 /** The failed checks since Go that fire the guard whatever they show. */
 export const GUARD_ATTEMPTS = 3
@@ -89,8 +89,7 @@ const SAID_NO = /^(?:[A-Z]\s+)?(?:rejected|no)\b/i
  * the first one gave the goal's first refine a wrong time (too early). Failing would look like: a goal's count of failed checks that
  * takes in a check from before its how, or leaves one out.
  */
-const REFINE_ROUND = /^refined(?:, round \d+| is ready)(?:$| \()/
-const isRefineLine = line => REFINE_ROUND.test(lineWordsOf(line)) || ['from', 'to'].some(end => moveOf(line)?.[end] === 'refined')
+const isRefineLine = line => roundOf(line) !== null || ['from', 'to'].some(end => moveOf(line)?.[end] === 'refined')
 
 /** The time the goal's first step was refined: its earliest "refined" history line (`isRefineLine`), else its earliest line; '' with no steps. */
 function firstRefinedAt(node, items) {

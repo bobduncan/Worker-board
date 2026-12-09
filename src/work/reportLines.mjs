@@ -6,7 +6,7 @@
 // be told to stop its own tests. It had not happened: all 1,391 such lines on 2026-12-01 were real. B1629 wrote the strict rule for
 // the owed result check; it stands here once, and the ten readers listed in DESIGN.md ask it, as resultCheck.mjs does. A pattern of
 // its own in one of them is the old fault. B1714: twelve more readers (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md,
-// handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
+// handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `roundOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
 // words in the other readers of a step's History"); entries 11 to 24, 28 to 30 and 32 to 37 are two later steps'.
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
@@ -124,12 +124,23 @@ export const isMoveToReview = line => MOVE_TO_REVIEW(line)
 export const isReportOrAsked = line => REPORT_OR_ASKED(line)
 
 /**
- * B667, B1714 (entry 25, and stepAsks.mjs's copy of the same rule): a refine round written: the line's words (`wordsOf`) exactly "refined,
- * round <n>" or "refined is ready", by any writer; never a hold or a checkpoint that ends so. A "refined is ready" with more words after it
- * ("(from the how of G60)") is none here (goalGuard.mjs counts it as a refine; refineGate.mjs keeps its own copy, a later step).
+ * B1714 (chat 1's early core review, small 1): THE round words of a refine, read here once: the line's words (`wordsOf`) are "refined,
+ * round <n>" or "refined is ready", then the end or " (" and its why ("refined is ready (from the how of G60)"), by any writer; never a
+ * hold or a checkpoint that ends so. `{ round, ready, why }` (`round` the number or null, `ready` for "refined is ready", `why` without its
+ * closing bracket or null), or null. Read by `isRoundWritten` (no why), goalGuard.mjs `firstRefinedAt` (any) and checkNotes.mjs
+ * `agreedTimes` (ready, any why). refineGate.mjs keeps its own copies (WRITTEN, ROUND) for a later step.
  */
-const ROUND_WRITTEN = /^refined(?:, round \d+| is ready)$/
-export const isRoundWritten = line => ROUND_WRITTEN.test(wordsOf(line).trimEnd())
+const ROUND_WORDS = /^refined(?:, round (\d+)| is ready)(?:$| \((.*)$)/
+export function roundOf(line) {
+  const hit = ROUND_WORDS.exec(wordsOf(line).trimEnd())
+  return hit === null ? null : { round: hit[1] === undefined ? null : Number(hit[1]), ready: hit[1] === undefined, why: hit[2] === undefined ? null : hit[2].replace(/\)$/, '') }
+}
+
+/**
+ * B667, B1714 (entry 25, and stepAsks.mjs's copy of the same rule): a refine round written: its round words (`roundOf`) with no why, by
+ * any writer. A "refined is ready" with more words after it ("(from the how of G60)") is none here (goalGuard.mjs counts it as a refine).
+ */
+export const isRoundWritten = line => roundOf(line)?.why === null
 
 /**
  * B1714: whether a History line's words are exactly `words`, or `words` and then ": " and more (the board's own line with its detail,
