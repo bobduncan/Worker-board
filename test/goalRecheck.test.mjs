@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { goalChecked, goalReopened, focusMove } from '../src/focus.mjs'
+import { GOAL_DONE_WAITS } from '../src/partnerWhy.mjs'
 import { parseGoals } from '../src/goals.mjs'
 import { FOCUS_COMMANDS } from '../src/say.mjs'
 import { wakeNeeds } from '../src/wake.mjs'
@@ -84,7 +85,10 @@ test('B1634: while the partner\'s chat is missing a tick, its second click too, 
   for (const overturn of [false, true]) {
     const refused = await focusMove({ command: 'goal-done', id: 'G1', overturn }, ctx(fs, { partner: null }))
     assert.deepEqual([refused.ok, refused.status], [false, 409])
-    assert.equal(refused.why, 'Not marked done: your partner re-checks a goal first, and its chat is not in the app\'s list now. Mark it done again once the chat is back.')
+    // B1670 (remark 2): the words of src/partnerWhy.mjs: the old ones first, then what a board without a partner can do.
+    assert.equal(refused.why, GOAL_DONE_WAITS)
+    assert.ok(refused.why.startsWith('Not marked done: your partner re-checks a goal first, and its chat is not in the app\'s list now. Mark it done again once the chat is back. '))
+    assert.ok(refused.why.endsWith('A board without a partner can set "advisor": "" in its settings (then restart the board) and mark goals done without one.'))
   }
   assert.equal(utf8(fs.files[MAP]), GOALS)
 })
