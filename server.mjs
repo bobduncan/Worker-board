@@ -50,7 +50,7 @@ import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { endAwayAtShutdown, keepers, leftoverFile, WORK_PAIR_NAME } from './src/away.mjs'
-import { workAwake, workInFlight } from './src/workAwake.mjs'
+import { landingInFlight, workAwake, workInFlight } from './src/workAwake.mjs'
 import { awayBackKeeper, awayBackRecords } from './src/awayBack.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
@@ -3152,7 +3152,7 @@ async function main(args) {
   if (heavyMode !== null) import('./tools/one-at-a-time.mjs').then(tool => { queueTool = tool }).catch(error => console.log(`F148: the test queue cannot be read (${error?.message ?? error}): only a landing counts as work for the keep-awake pair "work".`))
   const workKeepers = heavyMode === null ? null : workAwake({
     pair: keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), name: WORK_PAIR_NAME }),
-    inFlight: () => workInFlight({ landing: existsSync(join(HERE, 'data', 'landing.lock')), queue: queueTool === null ? [] : readTestQueue({ tool: queueTool }) }),
+    inFlight: () => workInFlight({ landing: landingInFlight(join(HERE, 'data'), clock()), queue: queueTool === null ? [] : readTestQueue({ tool: queueTool }) }),
     log: line => console.log(line),
   })
   // Away part 6 ("I'm back"): the summary of the last Away, data/away-back.json, on the mode-writer board only (src/awayBack.mjs). Its

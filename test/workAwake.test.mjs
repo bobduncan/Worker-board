@@ -3,10 +3,17 @@
 // are never run here: only their text and made-up listings.
 
 import assert from 'node:assert/strict'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 
 import { isBoardPair, isOtherPair, isPairNamed, keepers, WORK_PAIR_NAME } from '../src/away.mjs'
-import { WORK_QUIET_MS, workAwake, workInFlight } from '../src/workAwake.mjs'
+import { STALE_LOCK_MS } from '../src/landing.mjs'
+import { landingInFlight, WORK_QUIET_MS, workAwake, workInFlight } from '../src/workAwake.mjs'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
 
 const T0 = 6_000_000
 const MIN = 60_000
@@ -159,6 +166,33 @@ test('Away on and work in flight together: each pair is started and stopped on i
   await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
   await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
   assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-work.stop'])
+})
+
+test('review round 2: a landing counts only while it runs (fresh beat, live pid); a stale lock, a dead pid\'s lock or no lock is no work', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'work-awake-'))
+  try {
+    const NOW = Date.parse('2026-12-09T12:00:00Z')
+    const lock = async info => writeFile(join(dir, 'landing.lock'), JSON.stringify({ by: 'chat 4', branch: 'b1-x', phase: 'gate', ...info }))
+    assert.equal(landingInFlight(dir, NOW), false, 'no lock')
+    await lock({ at: new Date(NOW - 60_000).toISOString(), pid: process.pid })
+    assert.equal(landingInFlight(dir, NOW), true, 'a landing that runs')
+    await lock({ at: new Date(NOW - STALE_LOCK_MS - 1000).toISOString(), pid: process.pid })
+    assert.equal(landingInFlight(dir, NOW), false, 'a cut-off landing\'s stale lock')
+    await lock({ at: new Date(NOW - 60_000).toISOString(), pid: 2 ** 30 + 7 })
+    assert.equal(landingInFlight(dir, NOW), false, 'a dead pid\'s lock')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('review round 2: the server wires it: the landing by the board\'s rule and the queue by its reader, the pair heard on every listing, asked on every pass', async () => {
+  const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
+  assert.match(server, /const workKeepers = heavyMode === null \? null : workAwake\(\{/)
+  assert.match(server, /inFlight: \(\) => workInFlight\(\{ landing: landingInFlight\(join\(HERE, 'data'\), clock\(\)\), queue: queueTool === null \? \[\] : readTestQueue\(\{ tool: queueTool \}\) \}\)/)
+  assert.match(server, /pair: keepers\(\{ dir: keepAwakeDirOf\(config, HERE\), run: script => powershell\(script, '', 30_000\), name: WORK_PAIR_NAME \}\)/)
+  assert.match(server, /onList: listing => \{[^}]*awayKeepers\?\.sync\(listing\.away, listing\)\s*workKeepers\?\.hear\(listing\)/)
+  assert.match(server, /listFor: \(\) => \(workKeepers\?\.wanted\(\) \?\? false\) \|\| \(awayKeepers\?\.wantsListing\(\) \?\? false\)/)
+  assert.match(server, /import\('\.\/tools\/one-at-a-time\.mjs'\)\.then\(tool => \{ queueTool = tool \}\)/)
 })
 
 test('a read of the work that throws counts as no work', async () => {

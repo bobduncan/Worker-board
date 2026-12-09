@@ -6,6 +6,13 @@
 // locks, its own stop file and its own log, so it never ends the person's pair, Away's pair or a chat's. Away stays as it is.
 
 import { WORK_PAIR_NAME } from './away.mjs'
+import { goLiveNow } from './landing.mjs'
+
+/**
+ * F148 review round 2: whether a landing runs by the lock in the data folder `dir`: the board's one rule (src/landing.mjs `goLiveNow`:
+ * a fresh beat and a live pid), never the lock file alone, which a cut-off land.ps1 leaves behind (the PC would never sleep).
+ */
+export const landingInFlight = (dir, now = Date.now()) => goLiveNow(dir, now) !== null
 
 /** The pair is stopped this long after the last work ended (ms). */
 export const WORK_QUIET_MS = 15 * 60_000
