@@ -59,7 +59,7 @@ import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
 import { IN_LINE_WORDS, WENT_LIVE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
-import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
+import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitEndedByWork, waitEndedLine, waitEndedWords, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
 import { askedForOf, takenAtOf, takenForLine } from './held.mjs'
@@ -782,12 +782,16 @@ async function step(body, w) {
   const estimate = mayAsk ? estimateAskOf(found.item, w) : null
   const asked = item => (estimate === null ? item : appendHistory(item, 'server', estimate.line, w.now))
   const asks = estimate !== null ? estimate.words : mayAsk && isCheckpoint ? minutesAsk(id) : ''
+  // F137: a holder that works again 10+ min after its wait ends it in the same save (the answer came; the one rule, waitsOn.mjs).
+  const ended = waitEndedByWork(waitsOnOf(found.item), w.now, isHolding(w.store.pause ?? null))
+  const unwaited = base => (ended === null ? base : said(put(copy(base), 'Waits on', null), w, waitEndedLine(ended)))
+  const endedWords = ended === null ? '' : waitEndedWords(ended, id)
   if (!isPlan) {
-    const item = ordered(asked(said(put(copy(found.item), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
+    const item = ordered(asked(said(put(copy(unwaited(found.item)), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
     const done = await save(item, found.text, w)
     if (!done.ok) return done
     // P1: the forgotten record: a checkpoint while a wait on a chat stands reminds the holder of it.
-    return changed(item, `${id}: checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${waitReminder(waitsOnOf(item), id)}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`)
+    return changed(item, `${id}: checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${ended === null ? waitReminder(waitsOnOf(item), id) : endedWords}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`)
   }
   const names = Array.isArray(body.names) ? body.names.map(one => line(one, 60)).filter(Boolean) : []
   const count = Number.isInteger(Number(body.steps)) && Number(body.steps) > 0 ? Number(body.steps) : null
@@ -799,11 +803,11 @@ async function step(body, w) {
   const words = [number === null ? 'a new plan' : `step ${number}${total === null ? '' : `/${total}`}`, name === '' || name === undefined ? null : name, Number.isFinite(minutes) && minutes > 0 ? `about ${Math.round(minutes)} min left` : null].filter(Boolean).join(', ')
   // T13: the plan stays with the step, as the mod's card holds it, so a chat that takes the step over shows it (stepPlan.mjs).
   const saved = nextPlan(planOf(found.item), { names, steps: count, step: number, minutes: planMinutes(body.minutes), stepMinutes: planMinutes(body.stepMinutes) }, w.now)
-  const planned = said(saved === null ? found.item : put(copy(found.item), 'Plan', planText(saved)), w, words)
+  const planned = said(saved === null ? unwaited(found.item) : put(copy(unwaited(found.item)), 'Plan', planText(saved)), w, words)
   const item = ordered(asked(checkpoint === null ? planned : said(put(copy(planned), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
   const done = await save(item, found.text, w)
   if (!done.ok) return done
-  return changed(item, `${id}: ${words}.${checkpoint === null ? estimate?.words ?? '' : ` Checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`}`)
+  return changed(item, `${id}: ${words}.${endedWords}${checkpoint === null ? estimate?.words ?? '' : ` Checkpoint ${checkpoint.commit} · ${checkpoint.next}.${asks}${await giveBackStopped(item, w)}${(await putDownWaiting(item, w)).words}`}`)
 }
 
 /** The states in which a step takes a plan and its minutes (a `work step` with them). */

@@ -208,9 +208,9 @@ step therefore says what it touches ("Touches: ...").
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
   time (B1657: also on a step the board's check sent back to you); past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
-  when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>`, then
+  when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>` first, in that same turn (F137: a kept wait makes the board tell chat 1 the person is asked), then
   go on (a checkpoint while the wait stands reminds you; your report, a take and a give-back clear it). `on` is a chat of the
-  board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix is `on=B<n>`. A wait for the landing
+  board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix, or for another step's landing, is `on=B<n>` (F74 may then put the step down), never on chat 1: `on="chat 1"` is for its own go to land, a review or an answer. The board ends a chat wait itself when you write a plan or checkpoint 10+ min after it, outside a pause (DESIGN.md, "Waits on", F137): block again if you still wait. A wait for the landing
   (its words name it: "its go to land", "its landing of <branch>") ends by itself when the step's own branch lands (F33, B1256):
   the board clears it ("landed <hash> by <chat> at HH:MM") and types you once "B<n> landed (<hash>, both boards): report it
   (merged <hash>); ..."; report it then, with that commit. A refused or rolled-back landing ends nothing.

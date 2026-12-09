@@ -88,6 +88,18 @@ export function waitWhoProblem(who, { self = '', names = [], prefix = '' } = {})
 /** The reminder a checkpoint's answer carries while a wait stands (the forgotten record). */
 export const waitReminder = (wait, id) => (wait === null ? '' : ` You still wait on ${wait.who} since ${hourMinute(wait.since)} (${wait.what}): work unblock ${id} once it gave its answer.`)
 
+/** F137 (chat 1, 2026-12-06): minutes after a wait's time at which its holder writing a plan or checkpoint shows the answer came. */
+export const WAIT_WORK_GAP_MINUTES = 10
+/**
+ * F137: the standing wait `wait` (`waitsOnOf`) the holder's own work step ends: written `now` (ms), 10+ minutes after the wait's time,
+ * and not while the person's pause holds (a checkpoint at a pause keeps it). Only `work step` asks this, from the owner's own call;
+ * `work unblock`, the landing clear, a report, a take and a give-back are untouched. Returns the wait, or null.
+ */
+export const waitEndedByWork = (wait, now, holding = false) => (wait === null || wait === undefined || holding === true || !Number.isFinite(now) || !(now - wait.since >= WAIT_WORK_GAP_MINUTES * MIN) ? null : wait)
+/** The History line and the answer's words for a wait ended by its holder's work (F137). */
+export const waitEndedLine = wait => `no longer waits on ${wait.who} (${wait.what}, since ${wait.at}): its holder works again`
+export const waitEndedWords = (wait, id) => ` You no longer wait on ${wait.who} (${wait.what}): you work again, so the board ended it. Still waiting? work block ${id} again.`
+
 /** The lane's suspension for a standing wait (the parked shape, kind chat): every reader treats it as on purpose. */
 export const waitSuspension = wait => (wait === null ? null : { by: 'parked', kind: 'chat', on: [wait.who], what: wait.what, since: wait.since, limit: null, named: null, ...(typeof wait.asked === 'string' ? { asked: wait.asked } : {}) })
 
