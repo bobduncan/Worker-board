@@ -1088,7 +1088,7 @@ async function main(args) {
   let gainedLoops = async () => {}
   /**
    * B1721: the files the start could not read and that a write of the board could send something twice or lose something over
-   * (`[{ file, code, since }]`): the store's outbox and history (src/store.mjs `unread`), and the rest of START_FILES (`owedFiles`).
+   * (`[{ file, code, since }]`): the store's outbox and history (src/store.mjs `unread`), and the rest of the start's files (`readStartFiles`, `owedFiles`).
    * Set below, where the store is. While any is owed, the start counts as a failed gain: the loops wait (loopGate `isOwed`) and every
    * write of the page and the chats gets a 409 with these words (`mayWrite`), until gainedLoops reads them all.
    */
@@ -2400,11 +2400,11 @@ async function main(args) {
    */
   const setAside = []
   /**
-   * B1721: the files of START_FILES (src/startFiles.mjs) other than the store's that the start could not read, by name (`{ code,
+   * B1721: the start's files (`readStartFiles`, DESIGN.md "A start that can't read its messages") other than the store's that the start could not read, by name (`{ code,
    * since }`), until the owed read (gainedLoops) reads them. A file that is there but can't be read is never taken for an empty one.
    */
   const owedFiles = new Map()
-  /** B1721: notes the read of a file of START_FILES: owed while it fails (`code`, the first failure's time kept), else no longer. */
+  /** B1721: notes the read of one of the start's files: owed while it fails (`code`, the first failure's time kept), else no longer. */
   const owe = (file, code) => {
     const name = basename(file)
     if (code === null) owedFiles.delete(name)
@@ -2414,7 +2414,7 @@ async function main(args) {
   owedNow = () => [...(store?.unread?.() ?? []), ...[...owedFiles].map(([file, one]) => ({ file, ...one }))]
   /**
    * B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. B1721: one
-   * of START_FILES (`isOwed`) that could not be read is owed instead (the loops wait for it), never noted as started without.
+   * of the start's files (`isOwed`) that could not be read is owed instead (the loops wait for it), never noted as started without.
    */
   const kept = async (file, parse = JSON.parse, report = null, { isOwed = false } = {}) => {
     const read = await readKept(file, clock(), undefined, { parse })
@@ -5355,11 +5355,11 @@ async function main(args) {
   // outbox and the notes of what was sent and seen), so it sends nothing twice and writes no old state over a new
   // one, and the mod finds it at once.
   // B529: and the journal of the chat logs, whose open logs it finishes (a holder that died left them).
-  // B1721: and every file of START_FILES (src/startFiles.mjs), the one list: the start's read that failed is owed, and is this read.
+  // B1721: and every file of the start (`readStartFiles`, the one list): the start's read that failed is owed, and is this read.
   const REQUESTS_FILE = join(HERE, 'data', 'work-requests.json')
   const CLICKS_FILE = join(HERE, 'data', 'clicks.jsonl')
   const CHAT_LOGS_FILE = join(HERE, 'data', 'chat-logs.json')
-  /** B1721: a read of one of START_FILES through its keeper's own load (`load()` throws when it can't be read): owed while it fails. */
+  /** B1721: a read of one of the start's files through its keeper's own load (`load()` throws when it can't be read): owed while it fails. */
   const loadOwed = async (file, load) => {
     try {
       await load()
@@ -5382,7 +5382,7 @@ async function main(args) {
     })
   }
   /**
-   * B1721: reads every file of START_FILES but the store's into the memory again: at each gain (the board that ran the loops wrote
+   * B1721: reads every file of the start but the store's into the memory again: at each gain (the board that ran the loops wrote
    * them last, so what this one read at its start is old) and as the start's owed read. A file that can't be read changes nothing
    * of what is known, and is owed: the gain fails, so nothing writes over it, and the next check reads it again.
    */
