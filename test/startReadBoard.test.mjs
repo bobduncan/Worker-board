@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
+import { emptyWakes, textOfWakes } from '../src/wake.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -133,11 +134,17 @@ test('B1721: a board that starts while its messages and start files are held wai
   const rounds = JSON.stringify({ morning: NOW, weekly: NOW, nextWeekly: null, skipped: null })
   await put(roundsFile, rounds)
   await put(join(data, 'work-requests.json'), JSON.stringify({ answers: [] }))
+  const refineFile = join(data, 'refine-gate.json')
+  await put(refineFile, JSON.stringify({ since: 13, queuedBefore: [], waiting: [] }))
+  const wakesFile = join(data, 'wakes.json')
+  await put(wakesFile, textOfWakes(emptyWakes()))
+  const journal = join(data, 'chat-logs.json')
+  await put(journal, JSON.stringify({ jobs: [], left: [], done: [] }))
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'start-read', project, port, refreshSeconds: 5, morningRound: '00:00', weeklyRound: false, gamePort: 7400, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' }
 
-  const heldFiles = [outbox, history, ideasFile, roundsFile, join(data, 'work-requests.json')]
+  const heldFiles = [outbox, history, ideasFile, roundsFile, join(data, 'work-requests.json'), refineFile, wakesFile, journal]
   held = await hold(heldFiles)
   const startedAt = Date.now()
   const { out } = await run(started, board, env, port)
@@ -150,7 +157,7 @@ test('B1721: a board that starts while its messages and start files are held wai
   const headers = { 'X-Board-Token': token }
   const state = () => fetch(`http://127.0.0.1:${port}/api/state`, { headers }).then(res => res.json())
   const named = (await state()).board.unread.map(one => `${one.file}, ${one.code}`).sort()
-  assert.deepEqual(named, ['history.jsonl, EBUSY', 'ideas.json, EBUSY', 'outbox.jsonl, EBUSY', 'rounds.json, EBUSY', 'work-requests.json, EBUSY'])
+  assert.deepEqual(named, ['chat-logs.json, EBUSY', 'history.jsonl, EBUSY', 'ideas.json, EBUSY', 'outbox.jsonl, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY', 'work-requests.json, EBUSY'])
   // The page shows the failing loop with its own words.
   await until(async () => (await state()).loops.failing.some(one => one.name === 'start-read' && /can't read its messages: .*outbox.jsonl, EBUSY.*since/.test(one.error ?? '')), 'the failing loop start-read on the page', 15_000)
   // A word of the page gets the real reason.
@@ -188,6 +195,7 @@ test('B1721: a board that starts while its messages and start files are held wai
   // Nothing of the files was replaced: the person's idea and the round stand; nothing went twice; the told key is known.
   assert.deepEqual(JSON.parse(await readFile(ideasFile, 'utf8')).ideas.map(idea => idea.id), ['i1'])
   assert.equal(JSON.parse(await readFile(roundsFile, 'utf8')).morning >= NOW, true)
+  assert.equal(JSON.parse(await readFile(refineFile, 'utf8')).since, 13, 'the refine gate keeps its first step')
   const words = foldOutbox(await readFile(outbox, 'utf8'))
   assert.equal(words.filter(one => one.key === 'landed B7').length, 1, 'one word under the told key')
   assert.equal(words.find(one => one.id === 'told')?.state, 'delivered')

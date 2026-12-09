@@ -4,6 +4,8 @@
 // B1717: every line of the outbox and the history says who wrote it (`w`, src/outboxFold.mjs), and a reload never puts back an
 // older state of a word or line than this process knows: it adds its own lines that the text has not, an older read never
 // replaces a newer one, and a failed read changes nothing (DESIGN.md, "A reload never puts back an older state").
+// B1721: a start that can't read them never counts them as empty: it owes the read, hands out and writes nothing of them until a
+// reload makes it (`unread`), and writes the gap line then (DESIGN.md, "A start that can't read its messages").
 
 import { randomBytes } from 'node:crypto'
 import { waitPart } from './callTrace.mjs'

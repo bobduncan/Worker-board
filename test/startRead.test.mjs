@@ -66,7 +66,8 @@ test('B1721: a start whose outbox and history another program holds owes their r
   let store
   try {
     const clock = clockAt(NOW)
-    store = await fileStore(dir, NOW, { time: clock, startRead: fast })
+    // Its start never ends on it (a throw would take the page down too).
+    store = await fileStore(dir, NOW, { time: clock, startRead: fast }).catch(error => assert.fail(`the start ended: ${error.message}`))
     // Not read, never empty: each file with its error, and since the start.
     assert.deepEqual(store.unread().map(one => [one.file, one.code, one.since]), [['history.jsonl', 'EBUSY', NOW], ['outbox.jsonl', 'EBUSY', NOW]])
     assert.equal(unreadWhy(store.unread()), "this board can't read its messages: history.jsonl, EBUSY; outbox.jsonl, EBUSY; it keeps trying")
@@ -91,7 +92,7 @@ test('B1721: a start whose outbox and history another program holds owes their r
   // Nothing was written into the files while they were held.
   assert.equal(await readFile(files[1], 'utf8'), historyBefore)
   // Free: the owed read is the next reload.
-  await store.reload()
+  await assert.doesNotReject(store.reload(), 'the owed read works once the files are free')
   assert.deepEqual(store.unread(), [])
   // The gap line, once, from when the board last ran, and the board ran again from its start's own time.
   const history = await linesOf(files[1])
@@ -100,7 +101,7 @@ test('B1721: a start whose outbox and history another program holds owes their r
   assert.equal(gaps[0].at, NOW - 7 * HOUR, 'the gap starts when the board last ran')
   assert.equal(history.filter(line => line.ran === true && line.at === NOW).length, 1, 'it ran again from its start')
   assert.equal(store.startedGap.at, NOW - 7 * HOUR)
-  await store.reload()
+  await assert.doesNotReject(store.reload())
   assert.equal((await linesOf(files[1])).filter(line => line.gap === true).length, 1, 'a second reload writes no second gap line')
   // Every waiting word goes exactly once, the kept one once it is on file; the told key is known and its word does not go again.
   assert.equal(await store.writeKept(), 1)
@@ -161,7 +162,7 @@ test('B1721: any error but a missing file counts as not read; a short hold is tr
   const later = await fileStore(dir, NOW, { readText: long, startRead: { ms: 0, pauseMs: 0 } })
   for (let n = 0; n < 3; n += 1) await assert.rejects(later.reload(), error => error.code === UNREAD)
   isHeld = false
-  await later.reload()
+  await assert.doesNotReject(later.reload(), 'tried again, it works')
   assert.deepEqual(later.unread(), [])
   // The short case above took the four words: read, they are known as taken, and none goes again.
   assert.deepEqual(later.outbox().filter(one => /^w\d$/.test(one.id)).map(one => one.state), ['taken', 'taken', 'taken', 'taken'])
@@ -181,7 +182,7 @@ test('B1721: the history alone not read: no line of a look, no gap line, until i
   await assert.rejects(store.record([{ at: NOW, chat: 'A', state: 'working' }]), error => error.code === UNREAD)
   await assert.rejects(store.reload(), error => error.code === UNREAD)
   isHeld = false
-  await store.reload()
+  await assert.doesNotReject(store.reload())
   const history = await linesOf(join(dir, 'history.jsonl'))
   assert.equal(history.filter(line => line.gap === true).length, 1)
   assert.equal(history.findLast(line => line.gap === true).at, NOW - 7 * HOUR)
