@@ -716,7 +716,8 @@ question in the block does, so the board sends one fold round once the last is a
 the refine's own questions (`Via: refine`) count there through the block, which holds their answers.
 Which came last is read from the step's History ("Q<n> answered" after "refined, round n" or "refined is ready"), else
 from the times, the same minute counting as after. `work refined` is refused while any ask under the step is open,
-naming them; a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
+naming them (B1692: so is the one call, `refine` with `what`, except for the open questions of the step's own earlier round,
+which its new round replaces and withdraws after its save); a queue asked before the refine waits for them and for that round (`queueAsked`, the guard "a queue was
 asked before its refine"), and Main's queue of a refined step with such asks keeps the wish the same way. A step with no
 block keeps its first round: an open ask holds back only a fold round.
 B1666 (the Advisor's find of 2026-11-30, no live case): two kinds of open asks hold back nothing, an ask held for the person's
@@ -2100,7 +2101,9 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   one moves the step to waiting on you), `note` (an `N<n>` to the person or Main), `report` (in progress → review,
   "check pending", a note to Main; B304: from review, by the flow's move review → review, the check runs again),
   `block`/`unblock`, `new`, `queue`, `close` (an instruction), `drop`, `refine` and
-  `refined` (the Advisor's block in today's form). The person, on the page: `answer`, `tick` (close, approve, done: a
+  `refined` (the Advisor's block in today's form; B1692: `refine` with `what` and no questions writes the round and makes it
+  ready in one save, or nothing, and `refine`, `refined` and `unblock` answer in a few lines, never the record: "One call makes
+  a round ready, and three answers are short (B1692)" above). The person, on the page: `answer`, `tick` (close, approve, done: a
   step in review is done, any other dropped; an ask answered), `delete`, `refine-answer`, `refine-accept`, `recheck`
   (B304: "Check again" on a step in review whose check failed). The board:
   `check`. Every move asks the flow (`mayMove`) and writes `<from> → <to>` in History; a file whose head is broken is
@@ -2266,7 +2269,10 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   id, so an answer given after the chat moved on answers that ask and no later one; a look takes approve or reject
   (with words), a do takes done; the answer says whom to wake (`wake`). `read` puts a note away.
 - **Refine questions are asks**: `refine` makes one decide ask per question under the step (`Via: refine`, Owner the
-  Advisor), and withdraws the open ones of an earlier round; `refined` is refused while one is open, naming it; the
+  Advisor), and withdraws the open ones of an earlier round (B1692: always after its save, so a failed save withdraws nothing;
+  one it could not withdraw is named in its answer, "Still open: Q<n>", with its `work withdraw` command, as the board hands the
+  step to nobody while it is open); `refined` is refused while one is open, naming it (the one call, `refine` with `what`, is
+  not: its new round replaces them); the
   answers given in the step's window (`refine-answer`) answer the matching asks, `refine-accept` answers the rest.
   Focus 3: an ask and its question are matched by the ask's whole words (its Text), else by its title (`questionIndex`):
   a title cut at 200 characters on a space once matched no question, so the asks stayed open and the fold was refused.
