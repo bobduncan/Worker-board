@@ -421,6 +421,8 @@ export function runTests({
   temp = heavyRoot(cwd),
   // F149: the preload that gives each test file a folder of its own (null: none, as before it; also when the file is not there).
   fileTemp = FILE_TEMP,
+  // F149: how that root is taken away (the tests' seam for one that cannot be; apart from `remove`, whose stand-ins keep what they are given).
+  removeFiles = rmSync,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -469,7 +471,7 @@ export function runTests({
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
   const apps = mkdtempSync(join(temp, 'test-apps-'))
   // S6: and no CPU limiter in the boards the test files start (src/testApps.mjs CPU_SWITCH; the same name, held equal by its test).
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir(), ...(fileRoot === null ? {} : { [FILE_TEMP_ENV]: fileRoot }) } })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir(), [FILE_TEMP_ENV]: fileRoot ?? undefined } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -552,17 +554,19 @@ export function runTests({
       } catch {
         // a file still held: the temporary folder stays
       }
-      // F149: what each test file left, then its folders go (best effort: a file still held is one line, never the run's code).
+      // F149: what each test file left, then its folders go (best effort: a file still held is one line, never the run's code). No line when no
+      // test file took a folder (a run whose start is a stand-in).
       if (fileRoot !== null) {
         try {
-          out.write(`${leftLine(leftCounts(fileRoot))}\n`)
+          const counts = leftCounts(fileRoot)
+          if (counts.length > 0) out.write(`${leftLine(counts)}\n`)
         } catch (error) {
           out.write(`temp left by test files: not counted (${error.code ?? error.message})\n`)
         }
         if (env.KEEP_TEST_TEMP === '1') out.write(`temp of the test files kept (KEEP_TEST_TEMP=1): ${fileRoot}\n`)
         else {
           try {
-            remove(fileRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+            removeFiles(fileRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
           } catch (error) {
             out.write(`note: the test files' temp could not be removed (${error.code ?? error.message}): ${fileRoot}\n`)
           }

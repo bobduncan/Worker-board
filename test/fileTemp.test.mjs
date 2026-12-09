@@ -138,11 +138,10 @@ test('F149: with KEEP_TEST_TEMP=1 the root stays and the run says where; the lon
 test('F149: a root that cannot be removed is one line; the run\'s code stays the tests\'', { timeout: 120_000 }, async t => {
   const { folder, temp, files } = await fixture(t)
   const { seen, stream } = sink()
-  const remove = (path, options) => {
-    if (/files-/.test(path)) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
-    return rmSync(path, options)
+  const removeFiles = () => {
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' })
   }
-  const code = await runTests({ files: ['clean.test.mjs'], cores: 2, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, remove, env: { ...process.env, KEEP_TEST_TEMP: undefined } })
+  const code = await runTests({ files: ['clean.test.mjs'], cores: 2, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, removeFiles, env: { ...process.env, KEEP_TEST_TEMP: undefined } })
   assert.equal(code, 0, seen.text)
   assert.match(seen.text, /note: the test files' temp could not be removed \(EBUSY\): .*files-/)
   assert.ok(seen.text.includes('temp left by test files: 0\n'))
@@ -163,6 +162,24 @@ test('F149: without the preload (a copy of the tool without it) the run is as be
   assert.equal(calls[0].options.env[ROOT_ENV], undefined)
   assert.deepEqual(roots(temp), [])
   assert.equal(seen.text.includes('temp left by test files'), false)
+})
+
+test('F149: a run whose start is a stand-in gets the word and its root, writes no line (no file took a folder) and takes the root away', async t => {
+  const { folder, temp } = await fixture(t)
+  const calls = []
+  const start = (program, args, options) => {
+    calls.push({ args, options })
+    const child = new EventEmitter()
+    setImmediate(() => child.emit('exit', 0))
+    return child
+  }
+  const { seen, stream } = sink()
+  await runTests({ files: ['clean.test.mjs'], cores: 2, start, setPriority: () => {}, out: stream, err: stream, cwd: folder, temp })
+  const word = calls[0].args.at(-2)
+  assert.match(word, /^--import=file:.*\/tools\/fileTemp\.mjs$/, 'right before the files')
+  assert.match(calls[0].options.env[ROOT_ENV], /files-/)
+  assert.equal(seen.text.includes('temp left by test files'), false)
+  assert.deepEqual(roots(temp), [])
 })
 
 test('F149: a plain node --test of the same files (no tools/test.mjs) is as before: the folders land in its TMP', { timeout: 120_000 }, async t => {
