@@ -57,8 +57,13 @@ function world(t) {
 }
 const yes = (text, more = {}) => ({ answer: true, ok: true, text, ...more })
 const good = (name, text = `${name} is right`) => ({ name, run: () => yes(text) })
+/**
+ * B1845: the queue's signal of the run this file runs under stays out: under any yield: run HEAVY_RUN_PIECES reaches this process,
+ * and runPieces would add its "not taken (it runs inside a test)" line to every start's text. A test that wants it gives `env`.
+ */
+const { HEAVY_RUN_PIECES: _queueSignal, ...UNSIGNALLED } = process.env
 /** One start: what it gives back, its lines (`text`), and what ran, in that order (`ran`). */
-async function start(w, { pieces = [good('one'), good('two')], control = () => yes('control'), ...more } = {}) {
+async function start(w, { pieces = [good('one'), good('two')], control = () => yes('control'), env = UNSIGNALLED, ...more } = {}) {
   const [lines, ran] = [[], []]
   const noting = (name, run) => (...args) => {
     ran.push(name)
@@ -66,7 +71,7 @@ async function start(w, { pieces = [good('one'), good('two')], control = () => y
   }
   const out = await runPieces({
     folder: w.repo, results: w.results, script: w.script, say: line => lines.push(line), control: noting('control', control),
-    pieces: pieces.map(one => ({ ...one, run: noting(one.name, one.run) })), ...more,
+    pieces: pieces.map(one => ({ ...one, run: noting(one.name, one.run) })), env, ...more,
   })
   return { ...out, text: lines.join('\n'), ran }
 }
@@ -573,6 +578,21 @@ test('a control that is red or has no answer: no saved result counts and no piec
     assert.equal(now.text, `the control is ${text}: nothing counts, and nothing else runs`, what)
   }
   assert.deepEqual((await start(w)).ran, ['control'])
+})
+
+test('B1845: under a yield: run (HEAVY_RUN_PIECES set) a test\'s start says the signal is not taken, and the control line stays the same', async (t) => {
+  const w = world(t)
+  const signal = join(w.root, 'run.lock.pieces-1-1')
+  const env = { ...UNSIGNALLED, HEAVY_RUN_PIECES: signal, NODE_TEST_CONTEXT: 'child' }
+  const red = await start(w, { control: () => yes('two tests failed', { ok: false }), env })
+  assert.deepEqual([red.ran, red.code], [['control'], 1])
+  assert.equal(red.text, [
+    "the queue's signal (HEAVY_RUN_PIECES) is not taken (it runs inside a test): in a turn the queue keeps, this job cannot give way to a gate",
+    'the control is wrong: two tests failed: nothing counts, and nothing else runs',
+  ].join('\n'))
+  assert.equal(existsSync(signal), false, 'a test never makes the queue\'s file')
+  const plain = await start(w, { control: () => yes('two tests failed', { ok: false }) })
+  assert.equal(plain.text, 'the control is wrong: two tests failed: nothing counts, and nothing else runs', 'without the signal: no such line')
 })
 
 test('a piece that changes files has its changes while it runs and only then, to the byte', async (t) => {
