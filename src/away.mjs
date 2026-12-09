@@ -33,6 +33,8 @@ export const STILL_AWAKE_MS = 10 * 60_000
 
 /** The name that makes the board's pair its own (the scripts' `-Name`). */
 export const PAIR_NAME = 'away'
+/** F148: the name of the board's second pair, which holds the PC awake while work is in flight (src/workAwake.mjs). */
+export const WORK_PAIR_NAME = 'work'
 
 /** Local time as the guard reads it: yyyy-MM-dd HH:mm. */
 export function untilText(ms) {
@@ -49,10 +51,10 @@ const quoted = text => `'${String(text).replaceAll("'", "''")}'`
  * The pair's own stop file, left from the last Away, is removed first. The command line is built inside single quotes, so a path
  * with a quote stays whole.
  */
-export function keeperStartScript({ dir, until }) {
+export function keeperStartScript({ dir, until, name = PAIR_NAME }) {
   const guard = `${dir}\\stay-awake-guard.ps1`
-  const stop = `${dir}\\stay-awake-${PAIR_NAME}.stop`
-  const line = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${guard}" -Until "${until}" -Name ${PAIR_NAME}`
+  const stop = `${dir}\\stay-awake-${name}.stop`
+  const line = `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${guard}" -Until "${until}" -Name ${name}`
   return [
     `Remove-Item -LiteralPath ${quoted(stop)} -ErrorAction SilentlyContinue`,
     '$si = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }',
@@ -75,12 +77,19 @@ export function leftoverFile(file) {
 
 const KEEPER_SCRIPT = /stay-awake(?:-guard)?\.ps1/i
 /** `-Name away`, also `-Name "away"` and `-Name 'away'`, in any case. */
-const BOARD_NAME = new RegExp(`\\s-Name\\s+["']?${PAIR_NAME}["']?(?=\\s|$|["'])`, 'i')
+const nameRule = name => new RegExp(`\\s-Name\\s+["']?${name}["']?(?=\\s|$|["'])`, 'i')
 const isKeeperLine = one => { const line = String(one?.commandLine ?? ''); return KEEPER_SCRIPT.test(line) && !/\s-Command\b/i.test(line) }
-/** A process of the board's pair: one of the scripts with -Name away (never the board's own starter, which runs -Command). */
-export const isBoardPair = one => isKeeperLine(one) && BOARD_NAME.test(String(one.commandLine))
+/** F148: a process of the board's pair named `name`: one of the scripts with that -Name (never the board's own starter, which runs -Command). */
+export function isPairNamed(name) {
+  const rule = nameRule(name)
+  return one => isKeeperLine(one) && rule.test(String(one.commandLine))
+}
+/** A process of the board's Away pair: one of the scripts with -Name away. */
+export const isBoardPair = isPairNamed(PAIR_NAME)
+/** The board's own pairs (F148: Away's and the work pair): never a chat's. */
+const BOARD_NAMES = [PAIR_NAME, WORK_PAIR_NAME].map(nameRule)
 /** A keeper or guard that is not the board's (a pair a chat started for the person). */
-export const isOtherPair = one => isKeeperLine(one) && !BOARD_NAME.test(String(one.commandLine))
+export const isOtherPair = one => isKeeperLine(one) && !BOARD_NAMES.some(rule => rule.test(String(one.commandLine)))
 
 /** The "until HH:MM" of a keeper's command line (-Until 2026-11-29T18:00 or "2026-11-29 18:00"), or ''. */
 function untilOfLine(line) {
@@ -98,7 +107,7 @@ function untilOfLine(line) {
  * accepted start that ended at once, or listings that fail), and goes only with one. `run(script)` runs a PowerShell script (hidden) and answers its output;
  * `writeStop(path)` and `removeStop(path)` make and take back the stop file; `leftover()` removes the old ownership file once.
  */
-export function keepers({ dir, run, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {} }) {
+export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {} }) {
   let started = false
   let startedAt = -Infinity
   let readyAt = -Infinity
@@ -119,7 +128,8 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
   let isOn = false
   let chain = Promise.resolve()
   const here = () => exists(join(dir, 'stay-awake-guard.ps1'))
-  const stopFile = join(dir, `stay-awake-${PAIR_NAME}.stop`)
+  const stopFile = join(dir, `stay-awake-${name}.stop`)
+  const isOurs = isPairNamed(name)
 
   async function step(away, rawListing) {
     if (!started) {
@@ -132,7 +142,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     if (listing !== null) seen = true
     if (away === null || away === undefined) {
       startFailed = false
-      const pair = listing === null ? null : listing.list.filter(isBoardPair)
+      const pair = listing === null ? null : listing.list.filter(isOurs)
       others = listing === null ? others : (listing.list.find(isOtherPair) === undefined ? '' : `${STILL_AWAKE_NOTE}${untilOfLine(listing.list.find(isOtherPair).commandLine)}.`)
       if (pair !== null && pair.length === 0) {
         stopPending = false
@@ -166,7 +176,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     stopFailed = false
     stopRefused = false
     if (listing === null) return
-    if (listing.list.some(isBoardPair)) {
+    if (listing.list.some(isOurs)) {
       startFailed = false
       shownAt = now()
       startedAt = -Infinity
@@ -175,7 +185,7 @@ export function keepers({ dir, run, writeStop = path => writeFile(path, ''), rem
     if (now() - startedAt < RESTART_AFTER_MS) return
     startedAt = now()
     let output = ''
-    try { output = await run(keeperStartScript({ dir, until: untilText(away.until ?? now() + OPEN_ASK_MS) })) } catch {}
+    try { output = await run(keeperStartScript({ dir, until: untilText(away.until ?? now() + OPEN_ASK_MS), name })) } catch {}
     readyAt = now()
     // A start WMI took only says that a process was made: a listing that shows the pair ends the note.
     if (startedPid(output) === null) startFailed = true

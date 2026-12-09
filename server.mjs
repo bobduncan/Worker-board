@@ -49,7 +49,8 @@ import { plainName } from './src/work/names.mjs'
 import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
-import { endAwayAtShutdown, keepers, leftoverFile } from './src/away.mjs'
+import { endAwayAtShutdown, keepers, leftoverFile, WORK_PAIR_NAME } from './src/away.mjs'
+import { landingInFlight, workAwake, workInFlight } from './src/workAwake.mjs'
 import { awayBackKeeper, awayBackRecords } from './src/awayBack.mjs'
 import { masksOf, modeFileOf, modeWriter, TOPOLOGY_SCRIPT, topologyOf, writesModeOf } from './src/cpuTopology.mjs'
 import { BrokenConfig, configProblem, readProviders, settingFileFor, settingsFileOf, firstStart, followApp, isOwnWork, loadConfig, namesPartner, ownMapNow, projectFile, workFolder } from './src/config.mjs'
@@ -3145,6 +3146,15 @@ async function main(args) {
   let lag = null
   // The Away switch's keepers (the person's keeper pair): the mode-writer board only; they start through the hidden PowerShell helper.
   const awayKeepers = heavyMode === null ? null : keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), leftover: leftoverFile(join(HERE, 'data', 'away-keepers.json')) })
+  // F148: the work pair holds the PC awake while a landing or a test run is in flight, and 15 minutes after (src/workAwake.mjs). The queue's
+  // tool is read once (a board folder without tools/ has no queue to read: then only the landing lock counts).
+  let queueTool = null
+  if (heavyMode !== null) import('./tools/one-at-a-time.mjs').then(tool => { queueTool = tool }).catch(error => console.log(`F148: the test queue cannot be read (${error?.message ?? error}): only a landing counts as work for the keep-awake pair "work".`))
+  const workKeepers = heavyMode === null ? null : workAwake({
+    pair: keepers({ dir: keepAwakeDirOf(config, HERE), run: script => powershell(script, '', 30_000), name: WORK_PAIR_NAME }),
+    inFlight: () => workInFlight({ landing: landingInFlight(join(HERE, 'data'), clock()), queue: queueTool === null ? [] : readTestQueue({ tool: queueTool }) }),
+    log: line => console.log(line),
+  })
   // Away part 6 ("I'm back"): the summary of the last Away, data/away-back.json, on the mode-writer board only (src/awayBack.mjs). Its
   // records are read when an Away ends: the store and what needs the person (the state), the go-lives and the chats' history.
   const awayBack = heavyMode === null ? null : awayBackKeeper({
@@ -3187,7 +3197,8 @@ async function main(args) {
     awayNote: () => awayKeepers?.note() ?? null,
     awayInfo: () => awayKeepers?.info() ?? null,
     awayHere: awayKeepers !== null,
-    listFor: () => awayKeepers?.wantsListing() ?? false,
+    // F148: also while the work pair is wanted (each pass looks for work in flight).
+    listFor: () => (workKeepers?.wanted() ?? false) || (awayKeepers?.wantsListing() ?? false),
     fence: () => workMask,
     heavyFence: () => heavyMask,
     testSlots: () => queueSlots(),
@@ -3196,6 +3207,7 @@ async function main(args) {
     onList: listing => {
       lag?.hear(listing)
       awayKeepers?.sync(listing.away, listing)
+      workKeepers?.hear(listing)
     },
     seenFile: heavyMode === null ? null : join(HERE, 'data', 'cpu-seen.json'),
     births: transcriptBirths,
