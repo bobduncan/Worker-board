@@ -36,12 +36,12 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { AGAIN_FAILED, AGAIN_START, endsRerun, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { AGAIN_FAILED, AGAIN_START, endsRerun, isAgainFailed, isAgainStart, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followNotes, followedLines, followedOf, followedWords, mayChangePoints, notedWords, notesShown, readChanges, samePoint, speaksOfChange, withAnswer } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked, isSideNameOf, nameInLine, sideName, writerName } from './reportLines.mjs'
+import { isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -1353,11 +1353,15 @@ function pictureStepOf(pictures, folder) {
  * T20.1: whether the chat holds the step (its owner, or the worker that checks it) or held it (its History has a take by the chat, and
  * nobody else owns it now: an ask under a step another chat holds is refused as it always was).
  */
+// B1714 (entry 2 of logs/b1642-other-patterns.md): a take is the chat's own move to or from taken (reportLines.mjs `moveOf`: "queued →
+// taken", "taken → in progress"), never the word "taken" anywhere in its line ("hand-taken branch" in a checkpoint). Failing would look
+// like: a chat that never took the step files an ask under it once nobody owns it, or a chat that took it is refused.
 function heldByChat(step, w) {
   if (valueOf(step, 'Owner') !== null) return isOwner(step, w.who, w.prefix) || isCheckerOf(step, w)
   return (step.sections.get('History') ?? []).some(one => {
-    const took = one.match(/^-\s+\d{4}-\d\d-\d\d \d\d:\d\d (.+?): .*\btaken\b/)
-    return took !== null && plain(took[1], w.prefix) === plain(w.who, w.prefix)
+    const move = moveOf(one)
+    const who = writerOf(one)
+    return move !== null && (move.to === 'taken' || move.from === 'taken') && who !== null && plain(who, w.prefix) === plain(w.who, w.prefix)
   })
 }
 
@@ -3520,15 +3524,19 @@ function lastReport(item) {
 /** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
 export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words'])
 
-const CUT_LINE = / server: result cut: (\d+) characters\b/
+/** B1714 (entry 7): the words of the board's own cut line ("result cut: 2400 characters, the first 2000 kept"), by "server" (`cutOf`). */
+const CUT_WORDS = /^result cut: (\d+) characters(?:$|, )/
+const cutOf = line => (writerOf(line) === 'server' ? CUT_WORDS.exec(lineWordsOf(line)) : null)
 /**
  * 2026-10-25: `{ cut }`, how many characters the step's last report (reportLines.mjs `isReport`) had before the board cut it at its
  * limit; `{}` when it was not cut. Were free words to count (B1642), a checkpoint after the cut would hide it from a check run again.
+ * B1714 (entry 7): only the board's own cut line counts (`cutOf`), never one a checkpoint or a hold quotes: else a check run again
+ * warns of a cut that was not made, or gives another length.
  */
 function cutField(item) {
   const history = (item.sections.get('History') ?? []).map(String)
   const from = history.findLastIndex(one => isReport(one))
-  const found = history.slice(from + 1).map(one => CUT_LINE.exec(one)).filter(Boolean).at(-1)
+  const found = history.slice(from + 1).map(cutOf).filter(Boolean).at(-1)
   return found === undefined ? {} : { cut: Number(found[1]) }
 }
 
@@ -3551,7 +3559,12 @@ export const STUCK_CHECK_MS = 2 * 60_000
 const CHECK_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) server: check (passed|failed|pending)\b/
 /** B404: how often a stuck check is run again after one report; then it waits for the person's Check again. */
 export const STUCK_RETRIES = 3
-const RUN_AGAIN = / server: check run again: it stood on check pending\b/
+/**
+ * B1714 (entry 8): the words with which the board runs a stuck check again (`recheckStuck`), counted by "server" only and whole
+ * (`isRunAgain`): a checkpoint that quotes them counts as no run, so a stuck check does not wait for the person sooner.
+ */
+const RUN_AGAIN = 'check run again: it stood on check pending for more than 2 minutes'
+const isRunAgain = line => writerOf(line) === 'server' && lineWordsOf(line).trimEnd() === RUN_AGAIN
 /**
  * B404: the steps in review whose board check has stood on "check pending" for more than STUCK_CHECK_MS (a restart
  * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now. Its runs again are counted from the
@@ -3563,11 +3576,12 @@ export function stuckChecks(items, now, skip = new Set()) {
     .filter(item => {
       const lines = (item.sections.get('History') ?? []).map(one => String(one).trim())
       // P2: the start of the board's own re-run stands for a pending check until its failure is written (a pass is a check line).
-      const last = lines.map(one => CHECK_LINE.exec(one) ?? (one.includes(` server: ${AGAIN_START}`) ? [one, one.slice(2, 18), 'pending'] : one.includes(` server: ${AGAIN_FAILED}`) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
+      // B1714 (entry 9): the board's own re-run lines only (resultCheck.mjs `isAgainStart`, `isAgainFailed`), never one a line quotes.
+      const last = lines.map(one => CHECK_LINE.exec(one) ?? (isAgainStart(one) ? [one, one.slice(2, 18), 'pending'] : isAgainFailed(one) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
       if (last === undefined || last[2] !== 'pending' || !(now - sinceMs(last[1]) > STUCK_CHECK_MS)) return false
       const history = (item.sections.get('History') ?? []).map(String)
       const from = history.findLastIndex(one => isReportOrAsked(one))
-      return history.slice(from + 1).filter(one => RUN_AGAIN.test(one)).length < STUCK_RETRIES
+      return history.slice(from + 1).filter(isRunAgain).length < STUCK_RETRIES
     }).map(item => valueOf(item, 'Id')).sort(byId)
 }
 
@@ -3578,7 +3592,7 @@ async function recheckStuck(body, w) {
   for (const id of stuckChecks(w.store.items.values(), w.now, skip)) {
     const found = await load(id, w, { kind: ['step'] })
     if (!found.ok) continue
-    const item = appendHistory(said(found.item, w, 'check run again: it stood on check pending for more than 2 minutes'), 'server', 'check pending', w.now)
+    const item = appendHistory(said(found.item, w, RUN_AGAIN), 'server', 'check pending', w.now)
     const done = await save(item, found.text, w)
     if (done.ok) checks.push({ id, branch: valueOf(item, 'Branch'), ...lastReport(item), touches: touchesLines(item) })
   }
