@@ -100,7 +100,8 @@ test('N2/N1 wiring: the limiter stamps each listing with the time before the cal
   const cpu = await readFile(join(HERE, '..', 'src', 'cpu.mjs'), 'utf8')
   assert.match(cpu, /takenAt/)
   const server = await readFile(join(HERE, '..', 'server.mjs'), 'utf8')
-  assert.match(server, /listFor: \(\) => awayKeepers\?\.wantsListing\(\) \?\? false/)
+  // F148: the work pair (src/workAwake.mjs) asks for listings too.
+  assert.match(server, /listFor: \(\) => \(workKeepers\?\.wanted\(\) \?\? false\) \|\| \(awayKeepers\?\.wantsListing\(\) \?\? false\)/)
 })
 
 test('N2: each listing the limiter hands on carries the time taken before the call', async () => {
