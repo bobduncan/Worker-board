@@ -1166,6 +1166,24 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  test('B1721: a board that comes back with the new commit but can\'t read its messages is no board that came back: rolled back, and the rollback waits for one that can', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--unread-once'] })
+    world.config({ comeBackSeconds: 3 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    const out = lines(ran.out)
+    assert.equal(out.at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 3 s`)
+    const revert = git(world.main, 'rev-parse', 'HEAD')
+    assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
+    // The rollback's restart read them: both boards answer with the revert and nothing unread.
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
+    const [line] = world.landings()
+    assert.equal(line.result, 'rolled-back')
+    assertCleanedUp(world)
+  })
+
   test('a board that was started without its keeper is refused before anything changes in warm mode: it needs -Cold', LONG, async t => {
     const world = await makeWorld(t)
     world.branch('feat')

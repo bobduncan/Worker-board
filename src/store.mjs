@@ -924,7 +924,8 @@ export async function fileStore(dir, now, { start = null, append = appendLines, 
   // (`unread`), which a reload makes. `startRead` (a test's) sets `readAtStart`'s clock and tries.
   const unread = new Map()
   const atStart = async (file, name) => {
-    const read = await readAtStart(file, { readText, now: time.now, ...startRead })
+    // The tries go by the PC's own clock (a test's store clock may stand still); `since` by the store's.
+    const read = await readAtStart(file, { readText, ...startRead })
     if (typeof read === 'string') return read
     unread.set(name, { code: read.code, since: time.now() })
     return ''
@@ -967,6 +968,8 @@ export async function fileStore(dir, now, { start = null, append = appendLines, 
     store.aliveRead(lastAlive)
     gap = startGap(store.lines(), lastAlive, now, stop, start)
     if (gap !== null) await store.record([gap, { at: now, ran: true }])
+    // It ran until now (its page answered): a look's own gap rule (`tick`) would else read the wait as a second time off.
+    await store.alive(time.now())
   }
   return {
     ...store,

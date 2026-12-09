@@ -1,0 +1,282 @@
+// B1721: a board that can't read its messages at its start never counts them as empty. The store's start (src/store.mjs fileStore):
+// a file that is not there is a new board's empty one; a file that is there but can't be read (another program holds it, too many
+// open files) is tried for a few seconds, then counts as not read. Meanwhile the store hands out nothing and writes nothing of it,
+// a kept word waits, and the gap line waits; the owed read (a reload) makes up for all of it, once. The other files of the start
+// (the work calls' answers, the clicks, the chat logs' journal, the ideas) and the loop gate's owed gain, each on its own.
+// Made-up folders only; on Windows one case holds the files for real (EBUSY), as the trials did (logs/start-read-trial).
+
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+
+import { clickLedger } from '../src/clicks.mjs'
+import { chatLogKeeper } from '../src/chatLogs.mjs'
+import { ideasFile } from '../src/ideas.mjs'
+import { START_READ_MS, UNREAD, fileStore, foldOutbox, readAtStart, unreadWhy } from '../src/store.mjs'
+import { loopGate } from '../src/supervisor/loop.mjs'
+import { requestKeeper } from '../src/work/requests.mjs'
+
+const HOUR = 3_600_000
+const NOW = new Date(2026, 11, 1, 8, 50).getTime()
+const KEEP = { messageMs: 1e12, answerMs: 1e12, pause: null }
+const isWindows = process.platform === 'win32'
+
+/** Holds the files so that nobody else may open them (share mode none), as another program would, until `free()`. Windows only. */
+async function hold(files) {
+  const opens = files.map((file, n) => `$f${n}=[IO.File]::Open('${file}','Open','ReadWrite','None')`).join('; ')
+  const child = spawn('powershell.exe', ['-NoProfile', '-Command', `${opens}; [Console]::Out.WriteLine('held'); [Console]::In.ReadLine() | Out-Null`], { windowsHide: true, stdio: ['pipe', 'pipe', 'inherit'] })
+  await new Promise((done, fail) => {
+    child.stdout.once('data', done)
+    child.once('exit', code => fail(new Error(`the holder ended (${code})`)))
+  })
+  const over = new Promise(done => child.once('exit', done))
+  return { free: async () => { child.stdin.end('\n'); await over } }
+}
+
+/** A clock a test moves itself. */
+function clockAt(start) {
+  let at = start
+  return { now: () => at, set: value => { at = value }, after: () => () => {} }
+}
+
+/** A folder with a board's files of before: five waiting words (one told under a key), the history, alive.json. */
+async function boardBefore() {
+  const dir = await mkdtemp(join(tmpdir(), 'start-read-'))
+  const first = await fileStore(dir, NOW - 10 * HOUR)
+  for (let n = 1; n <= 4; n += 1) await first.say({ id: `w${n}`, at: NOW - HOUR + n, to: 'A', text: `word ${n}`, state: 'waiting' })
+  await first.say({ id: 'told', at: NOW - 2 * HOUR, to: 'B', text: 'told once', key: 'landed B7', state: 'waiting' })
+  assert.equal((await first.take('B', NOW - HOUR, KEEP)).length, 1, 'the told word went out once, before')
+  await first.record([{ at: NOW - 9 * HOUR, chat: 'A', state: 'working' }, { at: NOW - 8 * HOUR, chat: 'A', state: 'free' }])
+  await writeFile(join(dir, 'alive.json'), JSON.stringify({ at: NOW - 7 * HOUR }))
+  return dir
+}
+
+const linesOf = async file => (await readFile(file, 'utf8')).split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line))
+const fast = { ms: 300, pauseMs: 50 }
+
+test('B1721: a start whose outbox and history another program holds owes their read: nothing goes, nothing is written, and the reload makes up for it once', { skip: !isWindows && 'holds files the Windows way' }, async t => {
+  const dir = await boardBefore()
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const files = ['outbox.jsonl', 'history.jsonl'].map(name => join(dir, name))
+  const historyBefore = await readFile(files[1], 'utf8')
+  const held = await hold(files)
+  let store
+  try {
+    const clock = clockAt(NOW)
+    store = await fileStore(dir, NOW, { time: clock, startRead: fast })
+    // Not read, never empty: each file with its error, and since the start.
+    assert.deepEqual(store.unread().map(one => [one.file, one.code, one.since]), [['history.jsonl', 'EBUSY', NOW], ['outbox.jsonl', 'EBUSY', NOW]])
+    assert.equal(unreadWhy(store.unread()), "this board can't read its messages: history.jsonl, EBUSY; outbox.jsonl, EBUSY; it keeps trying")
+    // A take gives nothing, a hand's take too.
+    assert.deepEqual(await store.take('A', NOW, KEEP), [])
+    assert.deepEqual(await store.takeHands('Hand', NOW, KEEP, () => true), [])
+    // A word said meanwhile fails with the reason (its sender sends again); a kept one waits in memory.
+    await assert.rejects(store.say({ id: 'new', at: NOW, to: 'A', text: 'said meanwhile', state: 'waiting' }), error => error.code === UNREAD && /can't read its messages: .*outbox\.jsonl, EBUSY/.test(error.message))
+    assert.equal(store.outbox().some(one => one.id === 'new'), false, 'the failed word left the outbox')
+    await store.sayKept([{ id: 'kept', at: NOW, to: 'A', text: 'kept meanwhile', state: 'waiting' }])
+    assert.equal(store.outbox().some(one => one.id === 'kept'), true, 'the kept word waits in memory')
+    // No line of the history and no alive time, no gap line yet.
+    await assert.rejects(store.record([{ at: NOW, chat: 'A', state: 'working' }]), error => error.code === UNREAD)
+    await assert.rejects(store.alive(NOW), error => error.code === UNREAD)
+    assert.equal(store.startedGap, null)
+    // A reload while the files are still held fails with the reason and changes nothing.
+    await assert.rejects(store.reload(), error => error.code === UNREAD)
+    assert.equal(store.unread().length, 2)
+  } finally {
+    await held.free()
+  }
+  // Nothing was written into the files while they were held.
+  assert.equal(await readFile(files[1], 'utf8'), historyBefore)
+  // Free: the owed read is the next reload.
+  await store.reload()
+  assert.deepEqual(store.unread(), [])
+  // The gap line, once, from when the board last ran, and the board ran again from its start's own time.
+  const history = await linesOf(files[1])
+  const gaps = history.filter(line => line.gap === true)
+  assert.equal(gaps.length, 1, 'one gap line')
+  assert.equal(gaps[0].at, NOW - 7 * HOUR, 'the gap starts when the board last ran')
+  assert.equal(history.filter(line => line.ran === true && line.at === NOW).length, 1, 'it ran again from its start')
+  assert.equal(store.startedGap.at, NOW - 7 * HOUR)
+  await store.reload()
+  assert.equal((await linesOf(files[1])).filter(line => line.gap === true).length, 1, 'a second reload writes no second gap line')
+  // Every waiting word goes exactly once, the kept one once it is on file; the told key is known and its word does not go again.
+  assert.equal(await store.writeKept(), 1)
+  const taken = await store.take('A', NOW, KEEP)
+  assert.deepEqual(taken.map(one => one.id).sort(), ['kept', 'w1', 'w2', 'w3', 'w4'])
+  assert.deepEqual(await store.take('A', NOW, KEEP), [])
+  assert.deepEqual(await store.take('B', NOW, KEEP), [], 'the told word is not handed out again')
+  assert.equal(store.outbox().find(one => one.key === 'landed B7')?.state, 'taken', 'its key is known')
+  const words = foldOutbox(await readFile(files[0], 'utf8'))
+  assert.equal(words.filter(one => one.id === 'kept').length, 1, 'the kept word is on file once')
+  assert.equal(words.filter(one => one.key === 'landed B7').length, 1, 'one word under the told key')
+})
+
+test('B1721: only a file that is not there is empty; an empty file and a broken line are read as now', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'start-read-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const fresh = await fileStore(join(dir, 'new'), NOW, { startRead: fast })
+  assert.deepEqual(fresh.unread(), [], 'a new board: no file is no unread file')
+  await fresh.say({ id: 'a', at: NOW, to: 'A', text: 'hello', state: 'waiting' })
+  await mkdir(join(dir, 'old'), { recursive: true })
+  await writeFile(join(dir, 'old', 'outbox.jsonl'), '')
+  await writeFile(join(dir, 'old', 'history.jsonl'), `{"at":${NOW - HOUR},"chat":"A","state":"free"}\n{"at":broken\n`)
+  const old = await fileStore(join(dir, 'old'), NOW, { startRead: fast })
+  assert.deepEqual(old.unread(), [])
+  assert.equal(old.lines().length >= 1, true, 'the good line is read, the broken one skipped')
+})
+
+test('B1721: any error but a missing file counts as not read; a short hold is tried again at the start, a long one is owed until it passes', async t => {
+  const dir = await boardBefore()
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  for (const code of ['EBUSY', 'EPERM', 'EACCES', 'EIO', 'EMFILE']) {
+    const failing = async () => { throw Object.assign(new Error(code), { code }) }
+    const store = await fileStore(dir, NOW, { readText: failing, startRead: { ms: 0, pauseMs: 0 } })
+    assert.deepEqual(store.unread().map(one => one.code), [code, code], code)
+    assert.deepEqual(await store.take('A', NOW, KEEP), [], code)
+  }
+  // A hold of a moment (fails for the first 4 tries, about 0.2 s): the start tries again and reads it.
+  let tries = 0
+  const short = async path => {
+    tries += 1
+    if (tries <= 4) throw Object.assign(new Error('held'), { code: 'EBUSY' })
+    return readFile(path, 'utf8')
+  }
+  const store = await fileStore(dir, NOW, { readText: short, startRead: { ms: 3000, pauseMs: 20 } })
+  assert.deepEqual(store.unread(), [], 'a short hold is read at the start')
+  assert.equal((await store.take('A', NOW, KEEP)).length, 4)
+  // A start that tries for good never ends: it gives `{ code }` after its time.
+  let at = 0
+  const read = await readAtStart(join(dir, 'outbox.jsonl'), { readText: async () => { throw Object.assign(new Error('x'), { code: 'EMFILE' }) }, ms: 1000, pauseMs: 10, now: () => at, pause: async () => { at += 100 } })
+  assert.deepEqual(read, { code: 'EMFILE' })
+  assert.equal(START_READ_MS, 3000)
+  // Held for long (a made-up error, then free): every reload tries again; the first that works reads the files.
+  let isHeld = true
+  const long = async path => {
+    if (isHeld) throw Object.assign(new Error('held'), { code: 'EMFILE' })
+    return readFile(path, 'utf8')
+  }
+  const later = await fileStore(dir, NOW, { readText: long, startRead: { ms: 0, pauseMs: 0 } })
+  for (let n = 0; n < 3; n += 1) await assert.rejects(later.reload(), error => error.code === UNREAD)
+  isHeld = false
+  await later.reload()
+  assert.deepEqual(later.unread(), [])
+  // The short case above took the four words: read, they are known as taken, and none goes again.
+  assert.deepEqual(later.outbox().filter(one => /^w\d$/.test(one.id)).map(one => one.state), ['taken', 'taken', 'taken', 'taken'])
+  assert.deepEqual(await later.take('A', NOW, KEEP), [])
+})
+
+test('B1721: the history alone not read: no line of a look, no gap line, until it is', async t => {
+  const dir = await boardBefore()
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  let isHeld = true
+  const readText = async path => {
+    if (isHeld && path.endsWith('history.jsonl')) throw Object.assign(new Error('held'), { code: 'EBUSY' })
+    return readFile(path, 'utf8')
+  }
+  const store = await fileStore(dir, NOW, { readText, startRead: { ms: 0, pauseMs: 0 } })
+  assert.deepEqual(store.unread().map(one => one.file), ['history.jsonl'])
+  await assert.rejects(store.record([{ at: NOW, chat: 'A', state: 'working' }]), error => error.code === UNREAD)
+  await assert.rejects(store.reload(), error => error.code === UNREAD)
+  isHeld = false
+  await store.reload()
+  const history = await linesOf(join(dir, 'history.jsonl'))
+  assert.equal(history.filter(line => line.gap === true).length, 1)
+  assert.equal(history.findLast(line => line.gap === true).at, NOW - 7 * HOUR)
+})
+
+test('B1721: the loop gate counts an owed start read as a failed gain: no loop before it works, then one gain', async () => {
+  let at = 0
+  let owed = true
+  let tries = 0
+  const gate = loopGate({
+    owner: async () => true, now: () => at, holdMs: 1000, isOwed: () => owed,
+    onGained: async () => {
+      tries += 1
+      if (tries < 3) throw Object.assign(new Error('not read'), { code: UNREAD })
+      owed = false
+    },
+  })
+  assert.equal(await gate(), false, 'the first check: the read fails, no loops')
+  at += 1000
+  assert.equal(await gate(), false)
+  at += 1000
+  assert.equal(await gate(), true, 'the third: read, the loops run')
+  at += 1000
+  assert.equal(await gate(), true)
+  assert.equal(tries, 3, 'no gain once it is read')
+})
+
+test('B1721: the work calls\' answers held at the start: no call runs, nothing is saved over them; once free the old answer stands', async () => {
+  let held = true
+  const written = []
+  const answers = JSON.stringify({ answers: [{ key: 'Units\nreq-00000001', at: NOW, answer: { ok: true, result: 'the first answer' } }] })
+  const fs = {
+    readFile: async () => {
+      if (held) throw Object.assign(new Error('held'), { code: 'EBUSY' })
+      return answers
+    },
+    writeFile: async (file, text) => { written.push(text) }, rename: async () => {}, rm: async () => {}, mkdir: async () => {},
+  }
+  const keeper = requestKeeper({ file: 'requests.json', clock: () => NOW, fs })
+  let runs = 0
+  const run = async () => { runs += 1; return { ok: true, result: 'run again' } }
+  await assert.rejects(keeper.answer('Units', 'req-00000001', run), /work-requests\.json, EBUSY/)
+  await assert.rejects(keeper.load(), /EBUSY/)
+  assert.equal(runs, 0, 'the call did not run')
+  assert.deepEqual(written, [], 'nothing saved over the file')
+  held = false
+  assert.deepEqual(await keeper.answer('Units', 'req-00000001', run), { ok: true, result: 'the first answer' })
+  assert.equal(runs, 0, 'the answered call is not run twice')
+})
+
+test('B1721: the clicks record held: a click is never taken as new, and is known once the file is free', async () => {
+  let held = true
+  const line = `${JSON.stringify({ click: 'click-00000001', via: 'talk', word: 'w1', at: NOW })}\n`
+  const ledger = clickLedger({ file: 'clicks.jsonl', read: async () => { if (held) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return line }, mtime: async () => '1:10', append: async () => {} })
+  await assert.rejects(ledger.get('click-00000001'), /clicks\.jsonl, EBUSY/)
+  await assert.rejects(ledger.put({ click: 'click-00000002', via: 'talk' }), /EBUSY/)
+  held = false
+  // The same stamp as before: the failed read is not counted as read.
+  assert.equal((await ledger.get('click-00000001'))?.word, 'w1')
+})
+
+test('B1721: the chat logs\' journal held: no save writes over it, and its open log is known once it is free', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'start-read-logs-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'chat-logs.json')
+  const job = { id: 'j1', chat: 'Units', session: 'units-id', step: 'B9', at: NOW, state: 'copy', source: join(dir, 'units-id.jsonl'), jsonl: join(dir, 'j1.jsonl'), txt: join(dir, 'j1.txt'), log: '.claude/chat-logs/Units/j1.txt' }
+  const before = JSON.stringify({ jobs: [job], left: [], done: [] })
+  await writeFile(file, before)
+  const keeper = chatLogKeeper({ file, project: dir, transcripts: dir, clock: () => NOW })
+  if (isWindows) {
+    const held = await hold([file])
+    try {
+      await assert.rejects(keeper.load(), /chat-logs\.json, EBUSY/)
+      await assert.rejects(keeper.pending(), /EBUSY/)
+    } finally {
+      await held.free()
+    }
+  }
+  assert.equal(await readFile(file, 'utf8'), before, 'the journal is as it was')
+  assert.deepEqual((await keeper.pending()).map(one => one.id), ['j1'])
+})
+
+test('B1721: the ideas not read: nothing is written over them; once read the person\'s ideas are there and a write goes', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'start-read-ideas-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'ideas.json')
+  const kept = { ideas: [{ id: 'i1', name: 'Shield', kind: 'unit', text: 'A shield', createdAt: NOW, folder: 'art/ideas/shield', references: [], versions: [] }] }
+  await writeFile(file, JSON.stringify(kept))
+  const ideas = await ideasFile(file, { pictures: 'art', kept: null, unread: 'EBUSY' })
+  assert.deepEqual(ideas.all(), [])
+  await assert.rejects(ideas.add({ id: 'i2', kind: 'unit', text: 'New', references: [], now: NOW, taken: [], place: async refs => refs }), /ideas could not be read \(EBUSY\)/)
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), kept, 'the file keeps the older ideas')
+  ideas.reread(kept)
+  assert.equal(ideas.unread(), null)
+  assert.deepEqual(ideas.all().map(idea => idea.id), ['i1'])
+  await ideas.drop('i1', NOW)
+  assert.equal(JSON.parse(await readFile(file, 'utf8')).ideas[0].droppedAt, NOW, 'written once read')
+})

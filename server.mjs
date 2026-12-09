@@ -5421,9 +5421,21 @@ async function main(args) {
   }
   /** B1721: whether the start-up check ran; one whose start's read was owed runs it once the read works. */
   let startChecked = false
+  /**
+   * B1721: the stretch in which a file was owed, for Main's one line once every file is read: since its first failure, with every file
+   * that failed in it (by name, its last code). A file may come free and be held again meanwhile (a virus scanner after the holder):
+   * the stretch ends only once all are read.
+   */
+  let owedSpan = null
+  const noteOwed = () => {
+    for (const one of owedNow()) {
+      owedSpan ??= { since: one.since, files: new Map() }
+      owedSpan.since = Math.min(owedSpan.since, one.since)
+      owedSpan.files.set(one.file, one.code)
+    }
+  }
   gainedLoops = async () => {
-    // B1721: what is owed before this read, for Main's line once it works.
-    const owedBefore = owedNow()
+    noteOwed()
     let failure = null
     try {
       await store.reload?.()
@@ -5431,16 +5443,18 @@ async function main(args) {
       failure = error
     }
     await readStartFiles()
-    const owed = owedNow()
-    if (owed.length > 0) {
-      const error = Object.assign(new Error(`${owedWhy()} (since ${hhmm(Math.min(...owed.map(one => one.since)))})`), { code: UNREAD })
+    noteOwed()
+    if (owedNow().length > 0) {
+      const error = Object.assign(new Error(`${owedWhy()} (since ${hhmm(owedSpan.since)})`), { code: UNREAD })
       loops.failed('start-read', error)
       throw error
     }
     if (failure !== null) throw failure
-    if (owedBefore.length > 0) {
+    const span = owedSpan
+    owedSpan = null
+    if (span !== null) {
       loops.succeeded('start-read')
-      await tellMainRead(owedBefore, Math.min(...owedBefore.map(one => one.since)))
+      await tellMainRead([...span.files].map(([file, code]) => ({ file, code })), span.since)
       // The lone-clear sweep the start could not run on an outbox it had not read.
       if (!isShowOnly) await closeClearOnly(store, clock()).catch(error => loops.failed('clear-only-sweep', error))
     }
@@ -5452,7 +5466,7 @@ async function main(args) {
     // 2026-11-13 (chat 1): the FIRST try alone is waited for (the note is there for the chats before the loops run, as before); the
     // tries after a refusal run on their own, so a lasting refusal holds the loops' gain no more than one write.
     await claimBridge()
-    if (owedBefore.length > 0 && !startChecked && checker !== null) {
+    if (span !== null && !startChecked && checker !== null) {
       startChecked = true
       void readState().then(() => checker.start('start')).catch(error => console.error(`Check: ${error.message}`))
     }
