@@ -5,7 +5,9 @@
 // reported anew, its check as still running ("Checking"), no "back to you" line went out, its row lost the step, and the worker could
 // be told to stop its own tests. It had not happened: all 1,391 such lines on 2026-12-01 were real. B1629 wrote the strict rule for
 // the owed result check; it stands here once, and the ten readers listed in DESIGN.md ask it, as resultCheck.mjs does. A pattern of
-// its own in one of them is the old fault. handOut.mjs FINISHED_MOVE still has one (DESIGN.md, "Not changed").
+// its own in one of them is the old fault. B1714: twelve more readers (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md,
+// handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
+// words in the other readers of a step's History"); entries 11 to 24, 28 to 30 and 32 to 37 are two later steps'.
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
