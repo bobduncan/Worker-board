@@ -3750,12 +3750,13 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: true }, 60)).toEqual({ how: 'unsure', isHere: false })
     expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: false }, 60)).toEqual({ how: 'unsure', isHere: true })
     // B1640 (remark 1): a record of this process that no copy kept fresh is not sure (an earlier copy here): written over 3 minutes
-    // ago, after now, or without its time (a copy before 0.47.0). Up to 3 minutes it goes on; another process's stays as it was.
+    // ago, or after now. Up to 3 minutes it goes on; one without its time (a copy before 0.47.0) goes on as before (chat 1's review);
+    // another process's stays as it was.
     expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 50 + 3 * MIN)).toEqual({ how: 'goOn', kept: RECORD })
     expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: true })
     expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 49)).toEqual({ how: 'unsure', isHere: true })
-    expect(beginOf({ raw: { ...RECORD, at: undefined }, isWritten: true, mark: 'r' }, 60)).toEqual({ how: 'unsure', isHere: true })
-    expect(beginOf({ raw: { ...RECORD, at: 'soon' }, isWritten: true, mark: 'r' }, 60)).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: { ...RECORD, at: undefined }, isWritten: true, mark: 'r' }, 60 + 60 * MIN)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
+    expect(beginOf({ raw: { ...RECORD, at: 'soon' }, isWritten: true, mark: 'r' }, 60)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
     expect(beginOf({ raw: RECORD, isWritten: true, mark: 'other' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: false })
   })
 
@@ -4577,10 +4578,20 @@ describe('B1640 (remark 1): a record no copy kept fresh is not sure (0.38.1, a r
     expect([kept(w), unsureOf(w)]).toEqual([[], true])
   }, { between: damaged(record => ({ ...record, at: Number(record.at) + MIN })) })
 
-  copies('a record from before 0.47.0, with no time, is not sure', waits, async ($, { w }) => {
+  // Chat 1's review (BIG): at the update to 0.47.0 every chat's record is a 0.46.0 one, with no time: it goes on as before, its background
+  // command, its held line and its turn, however long ago it was written. Sent to a new start, a worker on a long run would read Stopped.
+  copies('the update from 0.46.0: a record with no time goes on unchanged: its background command, its held line, its turn', holds, async ($, { w, clock }) => {
     await started($)
-    expect([kept(w), unsureOf(w)]).toEqual([[], true])
-  }, { between: damaged(({ at: _at, ...record }) => record) })
+    expect([kept(w), unsureOf(w)]).toEqual([['bgate1'], undefined])
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+    expect((recordOf(w).turn as { since?: unknown } | null)).not.toBe(null)
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(w.order.filter(one => one === 'save-log' || one === '/clear')).toEqual(['save-log', '/clear'])
+    expect(recordOf(w).held).toBe(null)
+    await pass(clock, 5_000)
+    expect(typeof recordOf(w).at).toBe('number')
+  }, { between: (from: Left) => damaged(({ at: _at, ...record }) => record)(stale(30 * MIN)(from)), after: { answers: SAVED } })
 
   // The ping keeps it fresh: a copy that ran on for 10 minutes leaves a record the next one goes on from.
   copies('a copy that runs on keeps its record fresh, written again at most once a minute with nothing else changed', async ($, at) => {

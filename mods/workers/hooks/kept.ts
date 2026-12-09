@@ -169,7 +169,8 @@ export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null; is
  *   background" for 45 minutes after a slow start.
  * B1645 (fix 5): a mark the process would not give (`mark` null after a minute of refusals) takes nothing over from a record that
  * needs one: `unsure`, as for another process's mark.
- * B1640 (remark 1): a record of this process that no copy kept fresh (`at` missing, after `now`, or over KEPT_FRESH_MOST_MS before it)
+ * B1640 (remark 1): a record of this process that no copy kept fresh (`at` after `now`, or over KEPT_FRESH_MOST_MS before it; one with no
+ * `at` is a copy's from before 0.47.0 and goes on, chat 1's review)
  * is `unsure` too, with an earlier copy here (`isHere`): after a rollback (0.38.1, then 0.38.0, then a newer copy in one process) the
  * newest copy found 0.38.1's record, trusted it at any age and missed the background work begun under 0.38.0, which keeps none. Nothing
  * of such a record comes back: no held or waiting line, no turn. The price: a copy that loads within a minute after a PC's sleep reads
@@ -180,7 +181,10 @@ export function beginOf(at: AtLoad, now: number): Begin {
   const kept = parseKept(at.raw)
   if (kept === null) return at.isWritten ? { how: 'unsure', isHere: at.isOwn !== true } : { how: 'new' }
   if (kept.isMarked && at.mark !== kept.typedRun) return { how: 'unsure', isHere: false }
-  if (kept.at === null || kept.at > now || now - kept.at > KEPT_FRESH_MOST_MS) return { how: 'unsure', isHere: true }
+  // Chat 1's review of B1640 (BIG): a record with no time is a copy's from before 0.47.0 and goes on as before. Else, at the update to
+  // 0.47.0, every chat would lose its background list, its held line and its turn, and a worker on a long run would read Stopped (the
+  // 0.38.0 incident again). Only copies up to 0.38.0 keep no record, and every record from 0.47.0 on has its time: a rollback is still seen.
+  if (kept.at !== null && (kept.at > now || now - kept.at > KEPT_FRESH_MOST_MS)) return { how: 'unsure', isHere: true }
   return { how: 'goOn', kept }
 }
 /** B1640 (remark 1): how often a running copy writes its record's time anew at the latest, and the oldest a next copy trusts. */
