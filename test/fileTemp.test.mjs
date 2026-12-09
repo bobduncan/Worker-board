@@ -1,0 +1,175 @@
+// F149 (2026-12-09): each test file of a tools/test.mjs run gets a temporary folder of its own (tools/fileTemp.mjs), and the run
+// ends with one line of what each file left there (brief .claude/overview/briefs/f149-temp-per-file.md).
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { EventEmitter } from 'node:events'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { NAME_END, ROOT_ENV, folderNameOf, insideOf, takeOwn, takesOwn } from '../tools/fileTemp.mjs'
+import { FILE_TEMP_ENV, leftCounts, leftLine, runTests } from '../tools/test.mjs'
+import { execArgvOf, optionsOf } from '../tools/orderedRun.mjs'
+import { tempDir } from './tempDir.mjs'
+
+// As test/testRun.test.mjs: runTests judged on its own, never inside the fence of the run around it.
+for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_AT_ONCE']) delete process.env[name]
+
+test('F149: the run names its root under the one name the preload reads', () => {
+  assert.equal(FILE_TEMP_ENV, ROOT_ENV)
+})
+
+test('F149: a test file\'s folder is short, kept apart from a file of the same base name, and the same each time', () => {
+  const kinds = folderNameOf('test/work/kinds.test.mjs')
+  assert.match(kinds, /^kinds-[0-9a-f]{6}$/)
+  assert.equal(folderNameOf('test\\work\\kinds.test.mjs'), kinds, 'either slash')
+  assert.notEqual(folderNameOf('test/kinds.test.mjs'), kinds, 'another folder, another name')
+  const long = folderNameOf('test/supervisor/aVeryLongTestFileNameIndeed.test.mjs')
+  assert.equal(long.length, 12 + 1 + 6, 'the base name cut to 12 (chat 1: Windows tools break near 260 characters)')
+  assert.equal(folderNameOf('test/a b(c).test.mjs').slice(0, 6), 'a_b_c_')
+})
+
+test('F149: only a test file\'s process of a run that named its root takes a folder, and only once', () => {
+  const root = 'C:/h/files-ab12cd'
+  const file = 'C:/b/test/a.test.mjs'
+  assert.equal(takesOwn({ env: { [ROOT_ENV]: root, NODE_TEST_CONTEXT: 'child-v8', TMP: 'C:/h' }, argv1: file }), true)
+  assert.equal(takesOwn({ env: { NODE_TEST_CONTEXT: 'child-v8', TMP: 'C:/h' }, argv1: file }), false, 'a plain node --test: as before')
+  assert.equal(takesOwn({ env: { [ROOT_ENV]: root, TMP: 'C:/h' }, argv1: file }), false, 'the runner itself, or a process a test starts')
+  assert.equal(takesOwn({ env: { [ROOT_ENV]: root, NODE_TEST_CONTEXT: 'child-v8', TMP: `${root}/a-123456` }, argv1: file }), false, 'already inside: a nested start keeps its file\'s folder')
+  assert.equal(takesOwn({ env: { [ROOT_ENV]: root, NODE_TEST_CONTEXT: 'child-v8', TMP: 'C:/H/FILES-AB12CD/a-123456' }, argv1: file }), false, 'letter case aside')
+  assert.equal(insideOf('C:/h/files-ab12cdX', root), false, 'a name that only starts like the root')
+  assert.equal(insideOf('D:/h/files-ab12cd', root), false, 'another drive')
+})
+
+test('F149: taking the folder sets TMP, TEMP and TMPDIR and writes the file\'s path beside it', async t => {
+  const root = await tempDir(t, 'f149-root-')
+  const env = { [ROOT_ENV]: root, NODE_TEST_CONTEXT: 'child-v8', TMP: 'C:/elsewhere', TEMP: 'C:/elsewhere' }
+  const dir = takeOwn({ env, argv1: 'test/work/kinds.test.mjs', cwd: 'C:/b' })
+  const name = folderNameOf('test/work/kinds.test.mjs')
+  assert.equal(dir, join(root, name))
+  assert.deepEqual([env.TMP, env.TEMP, env.TMPDIR], [dir, dir, dir])
+  assert.equal(readFileSync(join(root, `${name}${NAME_END}`), 'utf8'), 'test/work/kinds.test.mjs')
+  assert.equal(takeOwn({ env, argv1: 'test/other.test.mjs', cwd: 'C:/b' }), null, 'once: a second look inside it changes nothing')
+})
+
+test('F149: the counts read from the root, and the line the run ends with', async t => {
+  const root = await tempDir(t, 'f149-count-')
+  const make = (file, entries) => {
+    const name = folderNameOf(file)
+    writeFileSync(join(root, `${name}${NAME_END}`), `${file}\n`)
+    if (entries === null) return
+    mkdirSync(join(root, name))
+    for (let i = 0; i < entries; i += 1) mkdirSync(join(root, name, `left-${i}`))
+  }
+  make('test/b.test.mjs', 2)
+  make('test/a.test.mjs', 2)
+  make('test/clean.test.mjs', 0)
+  make('test/gone.test.mjs', null)
+  make('test/most.test.mjs', 3)
+  const counts = leftCounts(root).sort((x, y) => x.file.localeCompare(y.file))
+  assert.deepEqual(counts, [
+    { file: 'test/a.test.mjs', n: 2 }, { file: 'test/b.test.mjs', n: 2 }, { file: 'test/clean.test.mjs', n: 0 },
+    { file: 'test/gone.test.mjs', n: 0 }, { file: 'test/most.test.mjs', n: 3 },
+  ])
+  assert.equal(leftLine(counts), 'temp left by test files: 7 entries in 3 files: test/most.test.mjs 3, test/a.test.mjs 2, test/b.test.mjs 2')
+  assert.equal(leftLine([{ file: 'test/x.test.mjs', n: 1 }]), 'temp left by test files: 1 entry in 1 file: test/x.test.mjs 1')
+  assert.equal(leftLine([{ file: 'test/x.test.mjs', n: 0 }]), 'temp left by test files: 0')
+  assert.equal(leftLine([]), 'temp left by test files: 0')
+})
+
+test('F149: the ordered runner takes --import and gives it to run() as its execArgv', () => {
+  const options = optionsOf(['--test', '--test-reporter=spec', '--test-reporter-destination=stdout', '--import=file:///C:/b/tools/fileTemp.mjs', 'test/a.test.mjs'])
+  assert.deepEqual(options.imports, ['file:///C:/b/tools/fileTemp.mjs'])
+  assert.deepEqual(options.files, ['test/a.test.mjs'])
+  assert.deepEqual(execArgvOf(options.imports), { execArgv: ['--import', 'file:///C:/b/tools/fileTemp.mjs'] })
+  assert.deepEqual(execArgvOf([]), {}, 'none: run() as before')
+})
+
+// The real runs: three test files in a folder of their own; one leaves a folder, one leaves one through a process it starts, one
+// cleans up.
+const sink = () => {
+  const seen = { text: '' }
+  return { seen, stream: { write: (chunk) => { seen.text += String(chunk) } } }
+}
+// The real spawn with runTests' own env, without this run's NODE_TEST_CONTEXT (a nested node --test that has it reports to us).
+const realStart = () => (program, args, options) => spawn(program, args, { ...options, env: { ...options.env, NODE_TEST_CONTEXT: undefined } })
+const FIXTURE = {
+  'leaks.test.mjs': "import { test } from 'node:test'\nimport { mkdtempSync } from 'node:fs'\nimport { tmpdir } from 'node:os'\nimport { join } from 'node:path'\ntest('leaves a folder', () => { mkdtempSync(join(tmpdir(), 'left-')) })\n",
+  'child.test.mjs': "import { test } from 'node:test'\nimport { execFileSync } from 'node:child_process'\ntest('a process it starts leaves a folder', () => { execFileSync(process.execPath, ['-e', \"require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'child-'))\"]) })\n",
+  'clean.test.mjs': "import { test } from 'node:test'\nimport { mkdtempSync, rmSync } from 'node:fs'\nimport { tmpdir } from 'node:os'\nimport { join } from 'node:path'\ntest('cleans up', () => { rmSync(mkdtempSync(join(tmpdir(), 'gone-')), { recursive: true }) })\n",
+}
+const fixture = async (t) => {
+  const folder = await tempDir(t, 'f149-run-')
+  const temp = join(folder, 'temp')
+  mkdirSync(temp)
+  for (const [name, body] of Object.entries(FIXTURE)) writeFileSync(join(folder, name), body)
+  return { folder, temp, files: Object.keys(FIXTURE) }
+}
+const roots = (temp) => readdirSync(temp).filter((name) => name.startsWith('files-'))
+const LINE = 'temp left by test files: 2 entries in 2 files: child.test.mjs 1, leaks.test.mjs 1'
+
+for (const ordered of [false, true]) {
+  test(`F149, a real run${ordered ? ' through the ordered runner' : ''}: the line names each file that left something, with what a process it started left, and the root goes`, { timeout: 120_000 }, async t => {
+    const { folder, temp, files } = await fixture(t)
+    const { seen, stream } = sink()
+    const code = await runTests({ files, cores: 2, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, ordered, env: { ...process.env, KEEP_TEST_TEMP: undefined } })
+    assert.equal(code, 0, seen.text)
+    assert.ok(seen.text.includes(`${LINE}\n`), seen.text)
+    assert.deepEqual(roots(temp), [], 'the run\'s root is gone')
+    assert.deepEqual(readdirSync(temp).filter((name) => /^(left|child|gone)-/.test(name)), [], 'nothing landed in the run\'s own temp')
+  })
+}
+
+test('F149: with KEEP_TEST_TEMP=1 the root stays and the run says where; the longest path it made is short', { timeout: 120_000 }, async t => {
+  const { folder, temp, files } = await fixture(t)
+  const { seen, stream } = sink()
+  const code = await runTests({ files, cores: 2, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, env: { ...process.env, KEEP_TEST_TEMP: '1' } })
+  assert.equal(code, 0, seen.text)
+  const [root] = roots(temp)
+  assert.ok(root, seen.text)
+  assert.ok(seen.text.includes(`temp of the test files kept (KEEP_TEST_TEMP=1): ${join(temp, root)}\n`), seen.text)
+  const leftIn = (file) => readdirSync(join(temp, root, folderNameOf(file)))
+  assert.equal(leftIn('leaks.test.mjs').length, 1)
+  assert.equal(leftIn('child.test.mjs').length, 1)
+  assert.deepEqual(leftIn('clean.test.mjs'), [])
+  // The part a run adds to its temp: `files-XXXXXX/<12>-<6>/`, at most 32 characters.
+  assert.ok(join(root, folderNameOf('child.test.mjs')).length <= 32)
+})
+
+test('F149: a root that cannot be removed is one line; the run\'s code stays the tests\'', { timeout: 120_000 }, async t => {
+  const { folder, temp, files } = await fixture(t)
+  const { seen, stream } = sink()
+  const remove = (path, options) => {
+    if (/files-/.test(path)) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    return rmSync(path, options)
+  }
+  const code = await runTests({ files: ['clean.test.mjs'], cores: 2, start: realStart(), setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, remove, env: { ...process.env, KEEP_TEST_TEMP: undefined } })
+  assert.equal(code, 0, seen.text)
+  assert.match(seen.text, /note: the test files' temp could not be removed \(EBUSY\): .*files-/)
+  assert.ok(seen.text.includes('temp left by test files: 0\n'))
+})
+
+test('F149: without the preload (a copy of the tool without it) the run is as before: no word, no root, no line', async t => {
+  const { folder, temp } = await fixture(t)
+  const calls = []
+  const start = (program, args, options) => {
+    calls.push({ args, options })
+    const child = new EventEmitter()
+    setImmediate(() => child.emit('exit', 0))
+    return child
+  }
+  const { seen, stream } = sink()
+  await runTests({ files: ['clean.test.mjs'], cores: 2, start, setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, fileTemp: join(folder, 'no-such.mjs') })
+  assert.equal(calls[0].args.some((arg) => arg.startsWith('--import')), false)
+  assert.equal(calls[0].options.env[ROOT_ENV], undefined)
+  assert.deepEqual(roots(temp), [])
+  assert.equal(seen.text.includes('temp left by test files'), false)
+})
+
+test('F149: a plain node --test of the same files (no tools/test.mjs) is as before: the folders land in its TMP', { timeout: 120_000 }, async t => {
+  const { folder, temp } = await fixture(t)
+  const { NODE_TEST_CONTEXT: _context, [ROOT_ENV]: _root, ...env } = process.env
+  const run = spawnSync(process.execPath, ['--test', 'leaks.test.mjs'], { cwd: folder, env: { ...env, TMP: temp, TEMP: temp }, encoding: 'utf8', windowsHide: true })
+  assert.equal(run.status, 0, run.stdout + run.stderr)
+  assert.equal(readdirSync(temp).filter((name) => name.startsWith('left-')).length, 1)
+  assert.equal(existsSync(join(temp, 'files-')), false)
+})

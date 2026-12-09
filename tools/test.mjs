@@ -36,7 +36,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -119,6 +119,42 @@ const WATCH_MS = 30 * 1000
 const REPORTER = pathToFileURL(fileURLToPath(new URL('./openFilesReporter.mjs', import.meta.url))).href
 /** F129: the runner that keeps the files in the order given (node --test sorts them), started with the same words (tools/orderedRun.mjs). */
 export const ORDERED_RUN = fileURLToPath(new URL('./orderedRun.mjs', import.meta.url))
+/**
+ * F149: the preload that gives each test file a temporary folder of its own (tools/fileTemp.mjs), and the name of the run's root in
+ * its environment (fileTemp.mjs ROOT_ENV; test/fileTemp.test.mjs holds the two equal: no import, so a copy of this tool without that
+ * file runs as before, with no line).
+ */
+export const FILE_TEMP = fileURLToPath(new URL('./fileTemp.mjs', import.meta.url))
+export const FILE_TEMP_ENV = 'TEST_FILE_TEMP_ROOT'
+const FILE_NAME_END = '.file'
+
+/**
+ * F149: what each test file left in its folder of `root`: `[{ file, n }]`, n the entries at its folder's top, one per `<name>.file`
+ * beside a folder (a folder already gone counts 0). Reads only.
+ */
+export function leftCounts(root, { list = readdirSync, read = readFileSync } = {}) {
+  const counts = []
+  for (const entry of list(root)) {
+    if (!entry.endsWith(FILE_NAME_END)) continue
+    const name = entry.slice(0, -FILE_NAME_END.length)
+    let n = 0
+    try {
+      n = list(join(root, name)).length
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    counts.push({ file: read(join(root, entry), 'utf8').trim(), n })
+  }
+  return counts
+}
+
+/** F149: the run's line of what its test files left, the most first, then by name. PURE. */
+export function leftLine(counts) {
+  const left = counts.filter((one) => one.n > 0).sort((a, b) => b.n - a.n || a.file.localeCompare(b.file))
+  const total = left.reduce((sum, one) => sum + one.n, 0)
+  if (total === 0) return 'temp left by test files: 0'
+  return `temp left by test files: ${total} ${total === 1 ? 'entry' : 'entries'} in ${left.length} ${left.length === 1 ? 'file' : 'files'}: ${left.map((one) => `${one.file} ${one.n}`).join(', ')}`
+}
 
 const positive = (value, fallback) => {
   const number = Number(value)
@@ -383,6 +419,8 @@ export function runTests({
   // S12: where its temporary folders go, and the TMP and TEMP of what it starts (src/heavyRoot.mjs, the one rule); the queue's lock stays this PC's
   // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
   temp = heavyRoot(cwd),
+  // F149: the preload that gives each test file a folder of its own (null: none, as before it; also when the file is not there).
+  fileTemp = FILE_TEMP,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -414,12 +452,16 @@ export function runTests({
   if (eventsFile !== null) keep(() => ['.open', '.open.new'].forEach(end => rmSync(`${eventsFile}${end}`, { force: true })))
   // The sleep pool only through the ordered runner; anywhere else its files run with the rest, so none is ever left out.
   const pooled = ordered && sleep.length > 0 && sleepAt >= 1
+  // F149: the run's root of the test files' own folders, in the run's temp (S12), gone with the run unless KEEP_TEST_TEMP=1.
+  const fileRoot = fileTemp !== null && existsSync(fileTemp) ? mkdtempSync(join(temp, 'files-')) : null
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
     '--test', `--test-concurrency=${slotsOf(env, cores)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
     ...(pooled ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
+    // F149: right before the files, so the words before it stay as they were; node runs it in each test file's process.
+    ...(fileRoot === null ? [] : [`--import=${pathToFileURL(fileTemp).href}`]),
     ...files,
     ...(pooled ? [] : sleep),
   ]
@@ -427,7 +469,7 @@ export function runTests({
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
   const apps = mkdtempSync(join(temp, 'test-apps-'))
   // S6: and no CPU limiter in the boards the test files start (src/testApps.mjs CPU_SWITCH; the same name, held equal by its test).
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir() } })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir(), ...(fileRoot === null ? {} : { [FILE_TEMP_ENV]: fileRoot }) } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -509,6 +551,22 @@ export function runTests({
         if (folder !== null) remove(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
+      }
+      // F149: what each test file left, then its folders go (best effort: a file still held is one line, never the run's code).
+      if (fileRoot !== null) {
+        try {
+          out.write(`${leftLine(leftCounts(fileRoot))}\n`)
+        } catch (error) {
+          out.write(`temp left by test files: not counted (${error.code ?? error.message})\n`)
+        }
+        if (env.KEEP_TEST_TEMP === '1') out.write(`temp of the test files kept (KEEP_TEST_TEMP=1): ${fileRoot}\n`)
+        else {
+          try {
+            remove(fileRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+          } catch (error) {
+            out.write(`note: the test files' temp could not be removed (${error.code ?? error.message}): ${fileRoot}\n`)
+          }
+        }
       }
       if (lastLine !== null) out.write(`${lastLine(awake.read())}\n`)
       resolve(stalled || (code === 0 && failed.length > 0) ? 1 : code)
