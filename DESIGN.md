@@ -5736,8 +5736,9 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   came into a running turn as an attachment (as both of 2026-11-23), so after a load such an end is not seen. The task
   then stays until its limit: 45 minutes or 6 hours, as any task taken over or guessed.
   - **When that limit drops a workflow with no end heard**, it may still run, so the mod never says false after that
-    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, a /clear or a new
-    process. A load does not end this: the record keeps the dropped ids (`dropped`), also with no task left; an end that was
+    (`dropBackground`, `droppedHelpers`): `agents` is left out until its end's note, a TaskStop, its run's record (B1696), a
+    resume of its run, a /clear or a new process. A load does not end this: the record keeps the dropped ids (`dropped`), also
+    with no task left, and the run of each workflow (`runs`, B1696); an end that was
     heard before the record was read counts, and the rows are read once for a note between the copies. A dropped id is not
     counted again. The time that ran out is no end of it. For a command or a Monitor it is, as before.
     **A damaged record loses the marks and the dropped ids:** that start is not sure for 10 minutes. After that, `agents` may
@@ -5746,7 +5747,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
     "background work". **With nothing else running it says `background: false`, as before: the chat reads free, and Safe can
     come while that workflow may still run.** If it were held on, the board would refuse the very clear that ends this.
     A chat that is never cleared (the main chat, a partner) keeps leaving `agents` out until that end or a new process, also
-    when the workflow ended unheard long ago.
+    when the workflow ended unheard long ago (since B1696 its run's record is such an end, when the app wrote one).
 - **A host that refuses or is late decides nothing** (B1645: but for the process's mark alone, refused for a minute: then it
   goes on with none). No record is written over the one it may hold; the chat says idle with
   background, 45 minutes at most, and the host is asked again at every ping (`askHostAgain`). Its first answer decides, however
@@ -5780,8 +5781,8 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   notes come into the new one (2 of 723 notes did), but they are no work of it: the record is emptied too. **A workflow that
   still runs stays (B1648, the core review):** the app lets it run on after a /clear (read in the app's code, 2.1.330), and it
   still changes files. Without this the chat would say that nothing runs, or `agents` false beside a new command, and Safe
-  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation or
-  a TaskStop (`clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
+  could come. Like the subagents, which the engine's list still names, it counts until its end's note in the new conversation,
+  a TaskStop, its run's record (looked for in the new session's folder too) or a resume of its run (B1696; `clearBackground`). It gets a limit of 6 hours when it has none, as its end may not be heard any more. A /clear
   before a late host answer does the same for the workflows in the record. The dropped ones go. Two it does not keep:
   one whose call ran at the load and is not read yet, and one that only an unsure start's look at the rows would have found.
   Until a late answer comes, the chat says after that /clear that nothing runs.
@@ -6369,7 +6370,8 @@ timers. Now each chat says it (principle 3, know don't guess).
   - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
     clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
     API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
-    (`startsHelper`, `helperIds`), until its end's note or a TaskStop, also over a /clear. Without that, `agents` would be false beside a
+    (`startsHelper`, `helperIds`), until its end's note, a TaskStop, its run's record or a resume of its run (B1696, below),
+    also over a /clear. Without that, `agents` would be false beside a
     command while the workflow's agents work, and alone the chat would read as free. A result with an `error` started nothing.
   - *A TaskStop* is the end of any task, live and in the rows, only when it worked, or when the app answers that the task is
     over. That answer starts with one of two texts (Claude Code 2.1.330) and names the id that was asked for: "Task <id> is
@@ -6394,12 +6396,27 @@ timers. Now each chat says it (principle 3, know don't guess).
     turn (the mod hears it as a prompt). Others ran on while their chat was idle: one of 2026-11-10 from 22:13:37 to
     22:35:31 UTC, with its note as a prompt of its own. Both kinds are tests. A workflow that was already running when 0.41.0
     came is not known: older versions noted none.
-  - *A workflow stopped with the app's Stop button, or paused, stays "true"* (read in the app's code, 2.1.330; no real case
-    found). A stop there sends only a passive note, which starts no turn and never reaches the mod, also not with a
-    later turn. The note of a pause has no status, so it is no end (the workflow may go on), and a resume gives it a new
-    id. So the chat says that a helper runs when none does: nothing is lost, but Safe is held and the chat's own clear
-    is refused. What ends it: a TaskStop of that id, its limit after a load or a /clear (45 minutes or 6 hours; the
-    time alone says no "false", see dropped workflows), or a new process.
+  - *A workflow stopped with the app's Stop button, or paused* (B1696; read in the app's code, 2.1.330 and 2.1.335; no real case
+    found). A stop there sends only a passive note, which starts no turn and never reaches the mod. So the mod also reads the
+    app's own record of the run, `<project>/<session>/workflows/<runId>.json`, which the app writes once the run ends, in the
+    session it has at that time (`runOf`: the start's `runId` and `transcriptDir`). At each idle ping, never in a turn, it looks
+    at the record of each workflow on the list or dropped from it: a stat first, the file read only when its size or time
+    changed, the whole JSON parsed. An end is only the record's own `taskId` with status completed, failed or killed (a pause
+    aborts the run's agents and writes killed); a missing, cut-off, unreadable or too large file, another task's record and any
+    other status change nothing. It counts after a wait from this copy's first reading, in which the PC's sleep does not count:
+    killed after a minute (its agents may still be stopping), completed or failed after 10 minutes (UNSURE_MS: its normal
+    note can come later than its record, in a compaction up to minutes, and the chat must not read as free before its result is
+    in). That reading stands if the file changes, a /clear comes or a limit drops the task; a new copy starts the wait again.
+    It looks in two folders: the start's session, and the chat's session now (after a /clear the app writes there). One look
+    at a time, waited for a second at most (`KEPT_READ_MS`); a late answer counts only for a task still on a list with the
+    same run. A workflow that starts with the run of one on the list ends that one at once, live and in the rows,
+    also a task a late host answer restores, when this copy heard its resume before the answer (`goOnFrom`): the app
+    resumes only a run that has exited, and a refused resume starts nothing. Over a load the record keeps each run (`runs`);
+    one from before 0.46.0 has none and its tasks stay as they were. Not in it: commands and Monitors stopped in the app (no such
+    record; with `agents` false they hold no Safe), subagents. If a later app changes the record, nothing ends by it: the chat
+    says that a helper runs, as before, until a TaskStop, its limit or a new process. *What failing would look like:* more
+    than 2 minutes after the person stopped or paused a workflow, its idle chat still says that a helper runs; or a chat
+    reads as free, or a pause as safe, while its workflow still works or its result is still to come.
   - *What reads it:* the pause card with its Safe (B1612), each chat's Paused status in the pause (B1646), and from that a
     step's worked time (B1651, `history.mjs` `isWorkedLine`): in the person's pause a chat with only commands (`agents`
     false) has the status Paused, so its step's time left stands still. A wrong "false" would stop that time too while a
@@ -6407,7 +6424,7 @@ timers. Now each chat says it (principle 3, know don't guess).
   - *What failing would look like:* "safe to restart" while a subagent or a workflow still works, or a time left that stands
     still in a pause while one does; a chat that reads Free while its workflow runs; or
     a chat with only a command that holds a pause as "background work" or a helper that is long gone
-    (right only after a load, after a dropped workflow, and for a workflow stopped or paused in the app). Tests: `mods/workers/hooks/reload.test.ts` (B1648) for the
+    (right only after a load and after a dropped workflow). Tests: `mods/workers/hooks/reload.test.ts` (B1648, B1696) for the
     bodies the mod sends, and `test/pauseBanner.test.mjs` from the same bodies (`bodies.ts`, one copy) to the card and Safe.
 - **When:** at once on every change (`POST /api/bridge/report`, not awaited: no turn waits on the board), and with
   every take, the mod's 5-second ping (`report` in its body). While a clear is on its way the take is skipped and the
