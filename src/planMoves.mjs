@@ -6,6 +6,7 @@
 // board at once (`planDecide`, src/planWrite.mjs); the word to the partner then says so. Everything else is the partner's
 // to write (roles/partner.md, "The plan interview").
 
+import { partnerWhy } from './partnerWhy.mjs'
 import { planWords } from './say.mjs'
 import { writeDecisions } from './planWrite.mjs'
 
@@ -58,7 +59,7 @@ export function planMove(body, ctx) {
   const command = body.command
   if (!PLAN_MOVES.includes(command)) return refuse(400, 'Not a move of the Vision tab.')
   if (ctx.canWrite !== true) return refuse(403, 'This board only shows: work on the plan on the board that delivers.')
-  if ((ctx.partner ?? null) === null) return refuse(409, 'No partner chat is on the board: the setting advisor names none.')
+  if ((ctx.partner ?? null) === null) return refuse(409, partnerWhy(ctx.hasPartner))
   const id = String(body.id ?? '').trim()
   const pattern = PLAN_IDS[command]
   if (pattern !== undefined && !pattern.test(id)) return refuse(400, command === 'plan-change' ? 'Name what to change by its id (P5, F3, S2 or K1).' : command === 'plan-measure' ? 'Name the standard by its id (K1).' : 'Name the answer by its id (P5).')
