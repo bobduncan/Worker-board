@@ -3648,7 +3648,9 @@ async function decide($: EngineInterface, at: AtLoad): Promise<void> {
       born = other.born + 1
       void raiseCount($, born)
     }
-    const begin = beginOf(at, now)
+    // B1640: the record's age is judged as of this copy's load (`takenOverAt`, which a PC's sleep before the answer moved by
+    // `sleptUndecided`): only a copy between its write and this load can have run unseen, and a late host answer adds none.
+    const begin = beginOf(at, takenOverAt - sleptUndecided)
     if (begin.how === 'goOn') await goOnFrom($, begin.kept, now)
     else await beginAnew($, begin.how === 'unsure' && begin.isHere, begin.how === 'unsure', now)
   } finally {

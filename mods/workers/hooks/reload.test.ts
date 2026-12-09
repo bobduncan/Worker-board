@@ -478,7 +478,18 @@ function copies(name: string, first: Play, then: Play, o: { between?: (from: Lef
 }
 /** The record as it stands. */
 const recordOf = (w: World): Record<string, unknown> => (w.host.kept?.value ?? {}) as Record<string, unknown>
-const later = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
+/**
+ * The copy before ran on for that long (B1640: its pings kept its record's time fresh, kept.ts `KeptCopy.at`). A copy that keeps no
+ * record ran meanwhile (a rollback, or the PC slept): `stale`.
+ */
+const later = (ms: number) => (from: Left): Left => {
+  const cell = from.host.kept
+  const value = cell?.value as Record<string, unknown> | undefined
+  const fresh = value !== undefined && typeof value.at === 'number' ? { kept: { ...(cell as Cell), value: { ...value, at: value.at + ms } } } : {}
+  return { ...from, host: { ...from.host, ...fresh }, now: from.now + ms }
+}
+/** B1640: that long passes and no copy writes the record (an older copy that keeps none runs, or nothing does). */
+const stale = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
 /** The record as the host would give it back, changed by a test. */
 const damaged = (change: (record: Record<string, unknown>) => unknown) => (from: Left): Left => {
   const cell = from.host.kept as Cell
@@ -2398,7 +2409,8 @@ describe('B1648: the report says whether a helper runs', () => {
   type Part = Record<string, unknown>
   /** A report as it went out, without its numbers and its word. */
   const bodyOf = (report: unknown): unknown => {
-    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, ...body } = report as Part
+    // B1640: whether the background is only a load's guess (`unsure`) is the next describe's; these say what of it is a helper.
+    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, unsure: _unsure, ...body } = report as Part
     return body
   }
   const body = (w: World): unknown => bodyOf(w.reports.at(-1))
@@ -4529,7 +4541,7 @@ describe('B1645: small remarks about a load of the mod', () => {
 
 describe('B1640 (remark 1): a record no copy kept fresh is not sure (0.38.1, a rollback to 0.38.0, then a newer copy, in one process)', () => {
   const ENVELOPE = { id: 'a1b2c3d4', kind: 'task', step: 'B13', clear: { step: 'B12', reportedAt: 1 }, restart: false, set: null, line: 'work: B13 is yours; run work next' }
-  const SAVED = { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\x.txt' } }
+  const SAVED = { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } }
   const unsureOf = (w: World): unknown => (w.reports.at(-1) as { unsure?: unknown } | undefined)?.unsure
   const kept = (w: World): string[] => (recordOf(w).background as { id: string }[]).map(one => one.id)
   /** A turn that holds a line for its end, and the background command of an earlier turn. */
@@ -4552,13 +4564,13 @@ describe('B1640 (remark 1): a record no copy kept fresh is not sure (0.38.1, a r
     await pass(clock, 10_000)
     expect(w.typed).toEqual([])
     expect(w.order.filter(one => one === '/clear' || one === 'prompt')).toEqual([])
-  }, { between: later(4 * MIN), after: { answers: SAVED } })
+  }, { between: stale(4 * MIN), after: { answers: SAVED } })
 
   copies('within 3 minutes the record goes on: its background, its held line, no guess', holds, async ($, { w }) => {
     await started($)
     expect(kept(w)).toEqual(['bgate1'])
     expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
-  }, { between: later(2 * MIN), after: { answers: SAVED } })
+  }, { between: stale(2 * MIN), after: { answers: SAVED } })
 
   copies('a record that says it was written after now is not sure either', waits, async ($, { w }) => {
     await started($)

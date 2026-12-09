@@ -5682,7 +5682,7 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
 - **Anything else is not sure:** a damaged record, one without its process's mark (the two disagree), a copy from before 0.38.1.
   B1640 (the Workers mod 0.47.0): also a record no copy kept fresh. It keeps its time (`at`), written anew at the ping once a minute
   (no change of its own); one with none (from before 0.47.0, so once at that update), one in the future or one over 3 minutes old
-  is not sure, so no held or waiting line of it comes back. The case: 0.38.1, then a rollback to 0.38.0 (which keeps no record),
+  at the new copy's load (a late host answer adds no age) is not sure, so no held or waiting line of it comes back. The case: 0.38.1, then a rollback to 0.38.0 (which keeps no record),
   then a newer copy, all in one process: it trusted 0.38.1's record at any age and missed the background work begun under 0.38.0.
   The price: a copy that loads within a minute after a PC's sleep reads not sure too. Nothing is taken over, and the chat says idle WITH background for 10 minutes (`unsureUntil`, in the record with its end time:
   a load in between goes on with it and never begins it anew). The board then refuses the chat's clear and its restart and
