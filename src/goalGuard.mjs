@@ -28,6 +28,7 @@
 
 import { sinceMs } from './work/item.mjs'
 import { checkedOf } from './work/resultCheck.mjs'
+import { moveOf, roundOf } from './work/reportLines.mjs'
 
 /** The failed checks since Go that fire the guard whatever they show. */
 export const GUARD_ATTEMPTS = 3
@@ -81,13 +82,22 @@ const historyOf = item => (item.sections.get('History') ?? []).map(one => one.re
 /** The first line of an answer that says no: "B no, say what to change ...", "Rejected. ...", "No". */
 const SAID_NO = /^(?:[A-Z]\s+)?(?:rejected|no)\b/i
 
-/** The time the goal's first step was refined: its earliest "refined" history line, else its earliest line; '' with no steps. */
+/**
+ * B1714 (entry 3 of logs/b1642-other-patterns.md): a History line that refines a step: its words (reportLines.mjs `wordsOf`) a round
+ * ("refined, round 2", "refined is ready", also with its why: "refined is ready (from the how of G60)"), or a move to or from refined
+ * (`moveOf`: "new → refined", "refined → queued"). Never the word anywhere in a line: a hold or a checkpoint that names a refine before
+ * the first one gave the goal's first refine a wrong time (too early). Failing would look like: a goal's count of failed checks that
+ * takes in a check from before its how, or leaves one out.
+ */
+const isRefineLine = line => roundOf(line) !== null || ['from', 'to'].some(end => moveOf(line)?.[end] === 'refined')
+
+/** The time the goal's first step was refined: its earliest "refined" history line (`isRefineLine`), else its earliest line; '' with no steps. */
 function firstRefinedAt(node, items) {
   const own = []
   for (const item of items ?? []) {
     if (item.head.get('Kind') !== 'step' || item.head.get('Goal') !== node.id) continue
     const lines = historyOf(item)
-    own.push((lines.find(one => /refined/i.test(one[2])) ?? lines[0])?.[1])
+    own.push((lines.find(one => isRefineLine(`- ${one[0]}`)) ?? lines[0])?.[1])
   }
   return own.filter(one => one !== undefined).sort()[0] ?? ''
 }

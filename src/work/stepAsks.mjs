@@ -7,12 +7,10 @@
 import { heldAtMinute, isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
 import { isKeptLook, isPutUnder, routedWords } from './keptLook.mjs'
-import { minuteOf, wordsOf } from './reportLines.mjs'
+import { isRoundWritten, minuteOf, wordsOf } from './reportLines.mjs'
 import { linksOf } from './links.mjs'
 import { answerReading } from './resultCheck.mjs'
 
-/** A History line of the Advisor's write of the block: a round (`refine`) or the ready form (`refined`). */
-const WRITTEN = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)\s+[^:]+:\s+refined(?:, round \d+| is ready)\s*$/
 const STAMP = /\d{4}-\d\d-\d\d[ T]\d\d:\d\d/
 const msOf = text => {
   const at = typeof text === 'string' ? Date.parse(text.replace(' ', 'T')) : NaN
@@ -55,8 +53,9 @@ export function refineAsksOf(items, step) {
   const block = step?.sections?.get('Refined') ?? []
   if (block.length === 0) return []
   const history = (step.sections.get('History') ?? []).map(one => one.trim())
-  const last = history.findLastIndex(one => WRITTEN.test(one))
-  const writtenAt = last >= 0 ? msOf(history[last].match(WRITTEN)[1]) : msOf(block[0].match(STAMP)?.[0])
+  // The Advisor's write of the block, a round or the ready form: reportLines.mjs `isRoundWritten` (B1714: one rule with resultCheck.mjs).
+  const last = history.findLastIndex(isRoundWritten)
+  const writtenAt = last >= 0 ? msOf(minuteOf(history[last])) : msOf(block[0].match(STAMP)?.[0])
   return asksOfStep(items, valueOf(step, 'Id')).filter(ask => !isHowDecision(ask, step)).flatMap(ask => {
     const id = valueOf(ask, 'Id')
     const state = valueOf(ask, 'State')
@@ -71,7 +70,11 @@ export function refineAsksOf(items, step) {
     // after Main had answered its do, and three steps waited behind it, with nothing to fold. A no ("No, merge it into B5 instead")
     // may change the work: that one still waits for the fold (the review).
     if (valueOf(ask, 'Asks') === 'do' && answerReading(words) !== 'no') return []
-    const said = history.findLastIndex(one => one.endsWith(`: ${id} answered`))
+    // B1714 (entry 26): the line's words (reportLines.mjs `wordsOf`) are exactly "<id> answered" (api.mjs writes them so), never a
+    // line that only ends so ("Main: no longer waits for: Q12 answered", a checkpoint "go on: Q12 answered"): such free words after the
+    // last round made an answer already folded in count as new, so a ready step was not handed out and the Advisor got a refine word
+    // for nothing.
+    const said = history.findLastIndex(one => wordsOf(one).trimEnd() === `${id} answered`)
     let isAfter
     if (said >= 0 && last >= 0) isAfter = said > last
     else {
