@@ -122,6 +122,14 @@ export const isMoveToReview = line => MOVE_TO_REVIEW(line)
 export const isReportOrAsked = line => REPORT_OR_ASKED(line)
 
 /**
+ * B667, B1714 (entry 25, and stepAsks.mjs's copy of the same rule): a refine round written: the line's words (`wordsOf`) exactly "refined,
+ * round <n>" or "refined is ready", by any writer; never a hold or a checkpoint that ends so. A "refined is ready" with more words after it
+ * ("(from the how of G60)") is none here (goalGuard.mjs counts it as a refine; refineGate.mjs keeps its own copy, a later step).
+ */
+const ROUND_WRITTEN = /^refined(?:, round \d+| is ready)$/
+export const isRoundWritten = line => ROUND_WRITTEN.test(wordsOf(line).trimEnd())
+
+/**
  * B1714: whether a History line's words are exactly `words`, or `words` and then ": " and more (the board's own line with its detail,
  * "check run again by the board: failed: ..."), by `writer` when one is given ("server"): never words that only start so ("<words> and
  * then ...") or quote them further on.

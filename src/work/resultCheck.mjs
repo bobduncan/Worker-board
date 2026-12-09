@@ -6,7 +6,7 @@
 import { changesOf, followedOf, makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
-import { isHandedIn, isReport, saysOf, wordsOf } from './reportLines.mjs'
+import { isHandedIn, isReport, isRoundWritten, saysOf, wordsOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
 export { agreedPoints, owedPoints } from './item.mjs'
@@ -630,20 +630,14 @@ export const triedBeforeWanted = (id, tries) =>
   `${id} is another way after ${tries.length} tries (${tries.join(' → ')}): start its what with "Tried before: <each way, its score, why it fell short>" (roles/partner.md, Two rounds, then another way).`
 
 /**
- * B667: a History line of a refine round written (as refineGate.mjs reads it): "refined, round 2", "refined is ready". B1714 (entry 25):
- * its words (reportLines.mjs `wordsOf`) are exactly these, never a hold or a checkpoint that ends so ("held: ...: refined is ready"), which
- * would hide that a fix was never refined (no "not refined yet", the rule open-fix silent). A "refined is ready" with more words after it
- * ("(from the how of G60)") stays no round here, as before.
- */
-const ROUND_WRITTEN = /^refined(?:, round \d+| is ready)$/
-const isRoundWritten = line => ROUND_WRITTEN.test(wordsOf(line).trimEnd())
-/**
  * B667 (B664's result check: an open fix the partner never refines had no follow-up, probed at +3 h and +2 d): a fix that
  * waits for the partner's refine: new, with no refine round written since it was made (a round with questions waits for
  * the person, not the partner). `{ since }`, when it was made (ms), or null.
  */
 export function unrefinedFixOf(item) {
   if (valueOf(item, 'State') !== 'new' || valueOf(item, 'Fix of') === null) return null
+  // B667, B1714 (entry 25): a round written (reportLines.mjs `isRoundWritten`: its words exactly, never a hold or a checkpoint that ends
+  // in "refined is ready", which hid that a fix was never refined: no "not refined yet", the rule open-fix silent).
   if (historyOf(item).some(isRoundWritten)) return null
   const since = sinceMs(valueOf(item, 'Since'))
   return Number.isFinite(since) ? { since } : null
