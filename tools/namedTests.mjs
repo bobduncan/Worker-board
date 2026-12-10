@@ -5,9 +5,10 @@
 //   node tools/one-at-a-time.mjs yield:named-<step> -- node tools/namedTests.mjs --run
 // Changed: every file that differs from the base (its merge base with origin/main, else with main), committed or not, and the new
 // files not committed yet. A test file names a changed file when its text holds the file's name (its last part, such as worker.md)
-// at a word start; a changed test file is listed itself. A changed file that more than HUB_MOST test files name is a hub: left out
-// and said, for the go-live's full run covers it. Why: of 9 go-lives refused from 2026-12-05 to 2026-12-09, 5 failed on a test that
-// named a changed file and that the builder had not run (test/namedTests.test.mjs replays them).
+// at a word start; a changed test file is listed itself; and when a file under test/ changed, every test that reads every test file
+// (READS_TESTS). A changed file that more than HUB_MOST test files name is a hub: left out and said, for the go-live's full run covers
+// it. Why: of 10 go-lives refused from 2026-12-05 to 2026-12-10, 6 failed on such a test that the builder had not run
+// (test/namedTests.test.mjs replays them).
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
@@ -23,18 +24,30 @@ import path from 'node:path'
  */
 export const HUB_MOST = 60
 
+/**
+ * A test file that reads every test file for a rule (such as tempLeaks: every mkdtemp is removed): it names no changed file, so it is
+ * listed whenever the branch adds or changes a file under test/ (chat 1's case of 2026-12-10: B1736's go-live was refused by
+ * tempLeaks). Its code walks the test folder: join(ROOT, 'test'), a walk of 'src', 'tools' and 'test', a testFiles( reader, or a
+ * readdir or walk of HERE or TEST. On 2026-12-10 this found 7: compareWithMain, gitEnvGuard, goliveFiles, guardFiles, tempLeaks,
+ * testApps and testOwner.
+ */
+export const READS_TESTS = /join\(\s*(?:ROOT|HERE|REPO|root)\s*,\s*'test'\s*\)|\[\s*'src',\s*'tools',\s*'test'|\btestFiles\(|\b(?:readdirSync|walk)\(\s*(?:HERE|TEST)\b/
+
 /** A test file of the go-live's main run (tools/test.mjs: test/**\/*.test.mjs). PURE. */
 export const isTestFile = (file) => /^test\/.+\.test\.mjs$/.test(file)
 
 const escaped = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 /**
- * From the changed files (repository paths) and the test files (a Map of path to text): `{ files, hubs }`, the named test files sorted,
- * and each hub left out as `{ file, count }` in the order of `changed`. PURE.
+ * From the changed files (repository paths) and the test files (a Map of path to text): `{ files, hubs, readers }`, the listed test
+ * files sorted, each hub left out as `{ file, count }` in the order of `changed`, and the test files listed as READS_TESTS readers
+ * (sorted; none when no file under test/ changed). PURE.
  */
 export function namedTests({ changed, tests }) {
   const files = new Set()
   const hubs = []
+  const readers = changed.some((file) => file.startsWith('test/')) ? [...tests].filter(([, text]) => READS_TESTS.test(text)).map(([test]) => test).sort() : []
+  for (const test of readers) files.add(test)
   for (const file of changed) {
     if (isTestFile(file)) {
       if (tests.has(file)) files.add(file)
@@ -45,7 +58,7 @@ export function namedTests({ changed, tests }) {
     if (namers.length > HUB_MOST) hubs.push({ file, count: namers.length })
     else for (const test of namers) files.add(test)
   }
-  return { files: [...files].sort(), hubs }
+  return { files: [...files].sort(), hubs, readers }
 }
 
 /** The arguments of the run of `files` (node's, after its own path): this repository's tools/test.mjs, or null for none. PURE. */
@@ -82,8 +95,9 @@ async function main(words) {
     return 2
   }
   const changed = [...new Set([...diff.split('\n'), ...added.split('\n')].map((file) => file.trim()).filter(Boolean))]
-  const { files, hubs } = namedTests({ changed, tests: testsHere(root) })
+  const { files, hubs, readers } = namedTests({ changed, tests: testsHere(root) })
   console.error(`${files.length} named test files (${changed.length} changed files, base ${base.slice(0, 8)})`)
+  if (readers.length > 0) console.error(`of them, read every test file (a file under test/ changed): ${readers.join(', ')}`)
   if (hubs.length > 0) console.error(`left out as hubs (named by more than ${HUB_MOST} test files): ${hubs.map(({ file, count }) => `${file} (${count})`).join(', ')}`)
   if (!run) {
     if (files.length > 0) console.log(files.join('\n'))

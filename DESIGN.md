@@ -11785,15 +11785,18 @@ real Windows handle, a file or folder in the way, and the review's two refused c
 
 ## F154: named tests before a go (2026-12-10, chat 2; chat 1's go on the brief .claude/overview/briefs/f154-first-checks.md)
 
-Of 9 go-lives refused from 2026-12-05 to 2026-12-09, 5 failed on a test file that named a file the change touched and that its builder had
-not run; the builder picks its related tests by hand. `tools/namedTests.mjs` lists them: every test file (test/**/*.test.mjs) whose text
-holds the name of a changed file (its last part, at a word start), and each changed test file itself. Changed means: differs from the
+Of 10 go-lives refused from 2026-12-05 to 2026-12-10, 6 failed on a test file that its builder had not run, though it named a file the
+change touched or (B1736, tempLeaks) read every test file; the builder picks its related tests by hand. `tools/namedTests.mjs` lists them:
+every test file (test/**/*.test.mjs) whose text holds the name of a changed file (its last part, at a word start), each changed test
+file itself, and, when a file under test/ changed, every test whose code walks the test folder (`READS_TESTS`: 7 on 2026-12-10, such
+as tempLeaks, testApps and testOwner). Changed means: differs from the
 merge base with origin/main (or main), committed or not, plus new files not committed yet. A changed file named by more than `HUB_MOST`
 (60) test files is a hub: left out and said (33 files on 2026-12-10, such as server.mjs, public/board.js and the store's code), for the
 go-live's full run covers it. `--run` runs the list with tools/test.mjs (nothing at all when it is empty). roles/worker.md: board steps
 run it through the queue before a head goes for a go, and the self-check carries the point "named tests run, through the queue".
-Tests: test/namedTests.test.mjs replays the 9 refusals on their own commits (the failing file named in the 5 cases, not in the 2 hub
-cases nor the 2 where awayBackCard failed while naming nothing changed), the name rule, the hub cutoff and the command.
+Tests: test/namedTests.test.mjs replays the 10 refusals on their own commits (the failing file listed in the 6 cases, not in the 2 hub
+cases nor the 2 where awayBackCard failed while naming nothing changed), the name rule, the readers of every test file, the hub cutoff
+and the command.
 
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 

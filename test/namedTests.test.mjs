@@ -1,8 +1,9 @@
 // F154 (chat 2, 2026-12-10; brief .claude/overview/briefs/f154-first-checks.md): tools/namedTests.mjs lists the test files that name
-// a file a branch changed, leaving out hub files (named by more than HUB_MOST test files). The real cases are the 9 go-lives refused
-// between 2026-12-05 and 2026-12-09, replayed on their own commits: the tool names the file that failed alone in the 5 cases where a
-// test named a changed file that is no hub, and by design not in the 2 where the test named only a hub (server.mjs, public/board.js)
-// nor in the 2 where awayBackCard failed while naming nothing the change touched.
+// a file a branch changed, leaving out hub files (named by more than HUB_MOST test files), and the tests that read every test file
+// when a file under test/ changed. The real cases are the 10 go-lives refused between 2026-12-05 and 2026-12-10, replayed on their own
+// commits: the tool lists the file that failed alone in the 5 cases where a test named a changed file that is no hub and in B1736's
+// (tempLeaks reads every test file), and by design not in the 2 where the test named only a hub (server.mjs, public/board.js) nor in
+// the 2 where awayBackCard failed while naming nothing the change touched.
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -12,7 +13,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { HUB_MOST, isTestFile, namedTests, runArgs } from '../tools/namedTests.mjs'
+import { HUB_MOST, isTestFile, namedTests, runArgs, testsHere } from '../tools/namedTests.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TOOL = join(ROOT, 'tools', 'namedTests.mjs')
@@ -55,9 +56,11 @@ const REFUSED = [
   { step: 'B1670', before: 'de317a93d1d277403d2945a5361f1c76c70f8d25', head: '412ee861e4a082c490f259f8c659e1b8dae01b9a', failed: 'test/redrawKeys.test.mjs', named: false, hub: 'board.js' },
   { step: 'B1692', before: '03adb1b33c894da101c32b8586712230c58b6b2d', head: '1c16ac1529a5c9761dfee58531ba44aa6ce4e25f', failed: 'test/firstCheckRoles.test.mjs', named: true },
   { step: 'B1640', before: 'ba9ec2ebf197d541e647239923c58eb71a941ac5', head: 'd6c4e683699cb4310e54b23345284422241bd3f8', failed: 'test/work/check.test.mjs', named: true },
+  // Chat 1's live case of 2026-12-10 02:42: tempLeaks names no changed file, it reads every test file (READS_TESTS).
+  { step: 'B1736', before: 'fd7b645f98f59751266b70efe2051ea6758a86b5', head: 'b3ba913e8d0858c6d86f6ff119718b9953c93b1b', failed: 'test/tempLeaks.test.mjs', named: true },
 ]
 
-test('the 9 refused go-lives, replayed: the failing file is named in the 5 non-hub cases, not in the 2 hub ones nor the 2 unrelated ones', () => {
+test('the 10 refused go-lives, replayed: the failing file is listed in the 6 non-hub cases, not in the 2 hub ones nor the 2 unrelated ones', () => {
   for (const one of REFUSED) {
     const changed = git(ROOT, 'diff', '--name-only', one.before, one.head).split('\n').filter(Boolean)
     const tests = testsAt(one.head)
@@ -81,6 +84,24 @@ test('a test names a changed file by its file name, at a word start; a changed t
   assert.deepEqual(namedTests({ changed: ['test/d.test.mjs'], tests }).files, ['test/d.test.mjs'])
   assert.deepEqual(namedTests({ changed: ['test/gone.test.mjs'], tests }).files, [], 'a deleted test file is not run')
   assert.deepEqual(namedTests({ changed: ['src/other.mjs'], tests }).files, [])
+})
+
+test('a test that reads every test file is listed when the branch adds or changes a file under test/, and only then', () => {
+  const tests = new Map([
+    ['test/leaks.test.mjs', "const TEST = here\nfunction testFiles(dir = TEST) { return readdirSync(dir) }"],
+    ['test/apps.test.mjs', "const starts = walk(join(ROOT, 'test'))"],
+    ['test/guard.test.mjs', "const scripts = ['src', 'tools', 'test'].flatMap(dir => walk(join(ROOT, dir)))"],
+    ['test/plain.test.mjs', "import '../src/a.mjs'"],
+  ])
+  const readers = ['test/apps.test.mjs', 'test/guard.test.mjs', 'test/leaks.test.mjs']
+  assert.deepEqual(namedTests({ changed: ['test/plain.test.mjs'], tests }).files, [...readers, 'test/plain.test.mjs'])
+  assert.deepEqual(namedTests({ changed: ['test/helper.mjs'], tests }).readers, readers, 'a helper under test/ counts too')
+  assert.deepEqual(namedTests({ changed: ['src/a.mjs'], tests }), { files: ['test/plain.test.mjs'], hubs: [], readers: [] })
+  // Today's tree: the kind chat 1 named.
+  const here = testsHere(ROOT)
+  const found = namedTests({ changed: ['test/x.mjs'], tests: here }).readers
+  for (const one of ['test/tempLeaks.test.mjs', 'test/testApps.test.mjs', 'test/testOwner.test.mjs']) assert.ok(found.includes(one), `${one} reads every test file`)
+  assert.ok(found.length <= 20, `${found.length} readers: the pattern stays narrow`)
 })
 
 test('a changed file named by more than HUB_MOST test files is a hub: left out, and said with its count', () => {
