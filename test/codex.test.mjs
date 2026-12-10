@@ -162,3 +162,22 @@ test('a picture Codex drew but could not copy is kept from its own folder; none,
   assert.ok(none.why.includes(generated) && /no picture/.test(none.why), none.why)
   assert.deepEqual((await readdir(out)).sort(), ['1.png', '1.prompt.txt'])
 })
+
+test('F156: the reason Codex gave is read to its end, also when Node gives the exit before the error stream is read', async t => {
+  const out = await folder(t)
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdin: new PassThrough(), stderr: new PassThrough() })
+  const spawnChild = () => {
+    setImmediate(async () => {
+      child.emit('exit', 3)
+      child.stderr.end('I could not make that.\n')
+      await new Promise(resolve => setImmediate(resolve))
+      child.emit('close', 3)
+    })
+    return child
+  }
+  const made = await makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild })
+  assert.equal(made.ok, false)
+  assert.match(made.why, /made no picture \(it ended with code 3\)\. It said: I could not make that\./)
+})

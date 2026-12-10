@@ -184,15 +184,18 @@ export async function generatedSince({ home = cleanCodexHome(), since }) {
   return { folder, found: found.sort((a, b) => b.at - a.at).map(one => one.path) }
 }
 
+/** F156: how long a Codex that ended waits for its error stream's end ('close') before it answers with what it has. */
+const EXIT_GRACE_MS = 2000
+
 const lastLine = text => text.split('\n').map(line => line.trim()).filter(line => line !== '').pop() ?? ''
 
 /**
  * Makes one picture. `command` starts Codex (its path, and for the tests a stand-in), `prompt` is what it is told,
  * `images` the pictures attached in order, `to` where the picture is copied (a prompt file goes beside it), and
  * `seconds` how long it may take. Answers `{ ok: true, seconds }` or `{ ok: false, why, seconds }`; it never
- * throws. `onChild` is handed the way to stop it, and its folder.
+ * throws. `onChild` is handed the way to stop it, and its folder. `spawnChild` (node's `spawn`) for tests.
  */
-export async function makePicture({ command, prompt, images, to, seconds, now = Date.now, onChild = () => {}, codexHome = cleanCodexHome(), userHome = userCodexHome() }) {
+export async function makePicture({ command, prompt, images, to, seconds, now = Date.now, onChild = () => {}, codexHome = cleanCodexHome(), userHome = userCodexHome(), spawnChild = spawn }) {
   const began = now()
   const took = () => Math.round((now() - began) / 1000)
   let dir = null
@@ -203,7 +206,7 @@ export async function makePicture({ command, prompt, images, to, seconds, now = 
     const home = await prepareCodexHome({ home: codexHome, userHome })
     const args = [...command.slice(1), 'exec', '-C', dir, '-s', 'workspace-write', '--skip-git-repo-check', '--color', 'never', ...images.flatMap(image => ['-i', image.replace(/\\/g, '/')]), '-o', reply, '-']
     const ended = await new Promise(resolve => {
-      const child = spawn(command[0], args, { cwd: dir, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true })
+      const child = spawnChild(command[0], args, { cwd: dir, env: { ...process.env, CODEX_HOME: home }, stdio: ['pipe', 'ignore', 'pipe'], windowsHide: true })
       let said = ''
       let isLate = false
       const late = setTimeout(() => {
@@ -219,10 +222,19 @@ export async function makePicture({ command, prompt, images, to, seconds, now = 
         clearTimeout(late)
         resolve({ code: null, isLate, said: 'Codex could not be started.' })
       })
-      child.once('exit', code => {
+      // F156: the end is read at 'close', when its error stream is read to the end: Node may give 'exit' before that, and the reason
+      // Codex gave was cut or empty. Not on the board's one child runner: `onChild` needs the child itself, to stop it. A grandchild
+      // that keeps the stream open holds nothing: 2 s after 'exit' it answers with what it has.
+      let grace = null
+      const ended = code => {
         clearTimeout(late)
+        clearTimeout(grace)
         resolve({ code, isLate, said })
+      }
+      child.once('exit', code => {
+        grace = setTimeout(() => ended(code), EXIT_GRACE_MS)
       })
+      child.once('close', code => ended(code))
       child.stdin.on('error', () => {})
       child.stdin.end(prompt)
     })

@@ -95,16 +95,24 @@ export function loadStats(rows) {
   }
 }
 
-/** Starts the load sampler (Windows only): `{ stop() }` resolves to its rows. Elsewhere it gives none. */
-export function startSampler({ seconds = SAMPLE_S, platform = process.platform } = {}) {
+/**
+ * Starts the load sampler (Windows only): `{ stop() }` resolves to its rows. Elsewhere it gives none. `spawnChild` (node's `spawn`) for
+ * tests. F156: `stop` reads the rows after the sampler's 'close' (its output read to the end), not right after the kill: what it had
+ * written but was not read yet was lost. A grandchild that keeps the stream open holds nothing: 2 s after the kill it answers.
+ */
+export function startSampler({ seconds = SAMPLE_S, platform = process.platform, spawnChild = spawn } = {}) {
   if (platform !== 'win32') return { stop: async () => [] }
   let out = ''
-  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', samplerScript(seconds)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  const child = spawnChild('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', samplerScript(seconds)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
   child.stdout.on('data', data => (out += data))
   child.on('error', () => {})
+  const closed = new Promise(resolve => { child.once('close', resolve).once('error', resolve) })
   return {
     stop: async () => {
       child.kill()
+      let grace = null
+      await Promise.race([closed, new Promise(resolve => { grace = setTimeout(resolve, 2000) })])
+      clearTimeout(grace)
       return counterRows(out)
     },
   }

@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { counterRows, latenessStats, loadStats, quantile, samplerScript, tickLoop } from '../../tools/perf/lag-probe.mjs'
+import { counterRows, latenessStats, loadStats, quantile, samplerScript, startSampler, tickLoop } from '../../tools/perf/lag-probe.mjs'
 import { CASES, MASKS, caseOf, folderOf, loadCommand, queuedCaseArgs, tableOf, unfenceSelf, withoutFence } from '../../tools/perf/matrix.mjs'
 import { gateResults, gatesOf, groupOf, parseRuns, perDay, readAll, report, shareOf, stepShare, unionMs } from '../../tools/perf/run-share.mjs'
 import { clipArgs, edgeArgs, frameStats, serveProbe } from '../../tools/perf/video-probe/video-probe.mjs'
@@ -163,4 +163,20 @@ test('run share reproduces the plan\'s baseline from this PC\'s logs', { skip: h
   const three = report(all, { days: 3, now: Date.parse('2026-11-25T19:57:00+01:00') })
   assert.equal(Math.round(three.share.find(s => s.day === 'all').testPct), 54)
   assert.ok(tmpdir())
+})
+
+test('F156: the sampler\'s stop reads its rows after the close, also the lines written but not read yet at the kill', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough() })
+  child.kill = () => {
+    setImmediate(async () => {
+      child.emit('exit', 1)
+      child.stdout.end('{"lp0":10,"lp1":20,"lp2":30,"lp3":40,"lp_Total":25,"msmpeng":50}\n')
+      await new Promise(resolve => setImmediate(resolve))
+      child.emit('close', 1)
+    })
+  }
+  const sampler = startSampler({ platform: 'win32', spawnChild: () => child })
+  assert.deepEqual(await sampler.stop(), [{ lp: [10, 20, 30, 40], total: 25, msmpengCores: 0.5 }])
 })
