@@ -8,7 +8,7 @@
 import { noChangeOf } from './check.mjs'
 import { modelOf } from './effort.mjs'
 import { madeAtMs, newestReportOf, sinceMs, valueOf } from './item.mjs'
-import { takenForOf } from './reportLines.mjs'
+import { CLAIM_WORDS, moveOf, takenForOf, wordsOf } from './reportLines.mjs'
 import { fixesOf, reviewWaitOf } from './resultCheck.mjs'
 import { standardOf } from './standard.mjs'
 
@@ -19,8 +19,13 @@ export const QA_TITLE_CHARS = 200
 const CLOSED = ['done', 'dropped']
 /** A History line: `- <date time> <who>: <words>`. */
 const HISTORY_LINE = /^-\s+\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?\s+(.+?): (.*)$/
-/** The words of a History line that say a chat took the step: queued → taken, taken → in progress, claimed (in progress). */
-const TOOK = /(?:→ (?:taken|in progress)\b|^claimed \(in progress\))/
+/**
+ * A History line that says its writer took the step: its own move to taken or in progress, or its claim. B1715 (entry 12): the move as
+ * the line's own words (reportLines.mjs `moveOf`) and the claim's whole words (`CLAIM_WORDS`), never "→ taken" in a checkpoint, a plan or
+ * a why. Failing would look like: a chat that only wrote such words counts as a builder, so the step's Quality Assurance task is never
+ * given to it; or a real builder not counted, so its own step's check is given to it.
+ */
+const isTook = line => ['taken', 'in progress'].includes(moveOf(line)?.to) || wordsOf(line).trimEnd() === CLAIM_WORDS
 
 /** Whether the item is a Quality Assurance task: its head `Checks` names the step it checks. */
 export const isQaTask = item => valueOf(item, 'Checks') !== null
@@ -64,7 +69,7 @@ export function buildersOf(item) {
     // B1727: the board's own take for a chat only as its whole move, "queued → taken (for Worker 3)" (reportLines.mjs `takenForOf`);
     // no other line of the board's names a builder, whatever words it repeats.
     if (found[1] === 'server') add(takenForOf(line))
-    else if (TOOK.test(found[2])) add(found[1])
+    else if (isTook(line)) add(found[1])
   }
   return names
 }

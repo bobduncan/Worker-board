@@ -20,6 +20,7 @@ import { readyHold } from '../../src/work/guards.mjs'
 import { followUpOf } from '../../src/work/handOut.mjs'
 import { parseItem, valueOf } from '../../src/work/item.mjs'
 import { migrateBacklog, stamp } from '../../src/work/migrate.mjs'
+import { MIN, NOW, ago, freeLines, item, line, mapOf, step } from './historyLines.mjs'
 import { reconcile } from '../../src/work/reconcile.mjs'
 import { boardCheckOf, isReport, moveOf, saysOf, writerOf } from '../../src/work/reportLines.mjs'
 import { AGAIN_FAILED, AGAIN_START, backStandOf, endsRerun, isAgainFailed, isAgainStart, reviewWaitOf, unrefinedFixOf } from '../../src/work/resultCheck.mjs'
@@ -29,34 +30,7 @@ import { readStore, share, writeStore } from '../../src/work/store.mjs'
 
 share.ms = 0
 
-const MIN = 60_000
-const NOW = new Date(2026, 11, 9, 12, 0).getTime()
-const ago = minutes => NOW - minutes * MIN
-const line = (minutes, who, words) => `- ${stamp(ago(minutes))} ${who}: ${words}`
-const item = (head, sections = {}) => parseItem(`${Object.entries(head).map(([key, value]) => `${key}: ${value}`).join('\n')}\n${Object.entries(sections).map(([name, lines]) => `\n## ${name}\n${lines.join('\n')}\n`).join('')}`)
-const step = (id, state, more = {}, history = []) => item({ Id: id, Kind: 'step', Title: `Step ${id}`, State: state, Since: stamp(ago(300)), ...more }, { History: history })
-const mapOf = (...all) => new Map(all.map(one => [valueOf(one, 'Id'), one]))
-
-/** Every kind of line with free words in it, as the board writes them for a chat (api.mjs), and a check line that quotes. */
-const KINDS = [
-  ['a checkpoint with a commit', text => `checkpoint 1a2b3c4d · ${text}`],
-  ['a checkpoint with none', text => `checkpoint none · ${text}`],
-  ['a step of a plan', text => `step 2/4, ${text}, about 30 min left`],
-  ['a new plan', text => `a new plan, ${text}`],
-  ['a wait on a chat', text => `waits on Lead · ${text}`],
-  ['a wait that is over', text => `no longer waits on Lead (${text}, since 2026-12-09 11:00)`],
-  ['a hold', text => `held: waits for ${text}`],
-  ['a hold that is over', text => `no longer waits for: ${text}`],
-  ['a block', text => `blocked by B9 (${text})`],
-  ['Touches', text => `Touches corrected: "a" → "${text}"`],
-  ['a check line that quotes', text => `check passed with warnings: merged | warnings: ${text}`],
-  ['the why of a move', text => `in progress → waiting on you (${text})`],
-]
-/** A phrase alone, at the start, in the middle and at the end of the free words. */
-const placed = phrase => [phrase, `${phrase} (the last part)`, `${phrase}, then wait`, `mend it, ${phrase}, then wait`, `mend it ${phrase} then wait`, `mend it: ${phrase}`, `mend it ${phrase}`]
-/** Every free line with these phrases, `minutes` ago, by `who`: `{ kind, line }`. `skip`: kinds left out (a reader's own kind of line). */
-const freeLines = (phrases, minutes, who = 'Digger', skip = []) => KINDS.filter(([kind]) => !skip.includes(kind))
-  .flatMap(([kind, words]) => phrases.flatMap(placed).map(text => ({ kind, line: line(minutes, who, words(text)) })))
+// B1715: the lines, the steps and the kinds of free words are shared with historyReaders2.test.mjs (historyLines.mjs).
 
 // ---- The shared functions ----
 

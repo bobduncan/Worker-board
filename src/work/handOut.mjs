@@ -12,7 +12,8 @@ import { putDownOf } from './holderTimers.mjs'
 import { isFix, sinceMs, valueOf } from './item.mjs'
 import { barredFrom, isQaTask, notDueWhy } from './qaTask.mjs'
 import { isReturned, lineBuilderOf } from './goliveLine.mjs'
-import { moveOf } from './reportLines.mjs'
+import { givenToOf, moveOf, ownWordsOf } from './reportLines.mjs'
+import { failedFixesOf, isSendBackLine } from './resultCheck.mjs'
 
 /**
  * The settings' defaults (config.mjs): minutes a follow-up is kept for its worker (0: a preference only, the review of
@@ -35,8 +36,13 @@ const bare = (name, prefix = '') => {
 const plain = (name, prefix = '') => bare(name, prefix).toLowerCase()
 
 const HISTORY_AT = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
-/** The board's sync check took a Blocked by off (api.mjs `blockOn`): the ids it named still count for the follow-up. */
-const UNBLOCKED = /: no longer (?:blocked by|waits for:) ([^(]*)/
+/**
+ * The board's sync check took a Blocked by off (api.mjs `blockOn`): the ids it named still count for the follow-up. B1715 (entry 23):
+ * from the start of the line's words (reportLines.mjs `ownWordsOf`), by any writer (a chat's own unblock, the board's at a take or its
+ * sync check), never the words quoted in a checkpoint, a plan or a why. Failing would look like: a quote names one more step this one
+ * follows, so it is kept for that step's worker; or a real unblock's step no longer counts.
+ */
+const UNBLOCKED = /^no longer (?:blocked by|waits for:) ([^(]*)/
 const historyOf = item => item.sections?.get('History') ?? []
 const idsIn = words => String(words ?? '').match(/\bB\d+\b/g) ?? []
 
@@ -60,7 +66,7 @@ function finishedAt(item) {
 export function followUpOf(item, items, { now, followUpMs, prefix = '' }) {
   if (!(followUpMs > 0)) return null
   const named = new Set([...idsIn(valueOf(item, 'Blocked by')), ...idsIn(valueOf(item, 'Waits for'))])
-  for (const line of historyOf(item)) for (const id of idsIn(line.match(UNBLOCKED)?.[1])) named.add(id)
+  for (const line of historyOf(item)) for (const id of idsIn(ownWordsOf(line, UNBLOCKED)?.[1])) named.add(id)
   const found = []
   for (const id of named) {
     const other = items.get(id)
@@ -206,23 +212,30 @@ export const NEARLY_RANK = -0.5
 /**
  * F74: a fix ROUND of a built step is nearly finished work: `Fix of` a root in review or done whose History says the result check failed and made
  * this fix (api.mjs `checked`), or that the person sent it back for this next try (`acceptAnswer`). A next try of a step never built, or of a
- * dropped root, is new work and ranks as its chain does (chat 1's review of 2026-11-27).
+ * dropped root, is new work and ranks as its chain does (chat 1's review of 2026-11-27). B1715 (entry 22): the root's failed result check
+ * by its whole line, as resultCheck.mjs reads the fix it made (`failedFixesOf`, B1727's strict form), and the fix's Send back line by its
+ * own first words (`isSendBackLine`); never those words quoted in a checkpoint, a hold or inside a checker's score. Failing would look
+ * like: a quote ranks a fix as nearly finished (before the board's repairs); or a real fix round ranks as new work.
  */
 export const isNearlyFinished = (item, items) => {
   const rootId = String(valueOf(item, 'Fix of') ?? '').match(/\bB\d+\b/)?.[0] ?? null
   const root = rootId === null ? undefined : items.get(rootId)
   if (root === undefined || !['review', 'done'].includes(stateOf(root))) return false
-  const id = idOf(item)
-  const made = new RegExp(`result check failed:.*\\bfix ${id}\\b`, 'i')
   // The person's Send back writes its words on the FIX (api.mjs `acceptAnswer`: "made by your Send back in Q<n>"), the check's on the root.
-  return (root.sections?.get('History') ?? []).some(line => made.test(String(line))) || (item.sections?.get('History') ?? []).some(line => /\bmade by .*\bSend back\b/i.test(String(line)))
+  return failedFixesOf(root).includes(idOf(item)) || historyOf(item).some(isSendBackLine)
 }
 
-/** The History line of the board's give (api.mjs `give`). */
-export const GIVE_LINE = / → queued \(given by the board to /
+/**
+ * The History line of the board's give (api.mjs `give`: "refined → queued (given by the board to <chat>)"). B1715 (entries 16 and 29):
+ * the board's whole move (reportLines.mjs `givenToOf`, B1727), never the words quoted in a checkpoint or another line of the board's;
+ * a move to queued as the line's own words (`moveOf`). Failing would look like: a quote after an old placement reads as the board's give
+ * (an old queue never put back on the list), or after a give as its newest move to queued (`strandedGives`), and counts one give more
+ * (an envelope tied to a give that never was); or a real give not seen.
+ */
+const isGiveLine = line => givenToOf(line) !== null
 /** B1703: how many times the board gave this step (its give lines): a number unique per give, which ties an envelope to its give. */
-export const giveCountOf = item => (item === undefined || item === null ? 0 : historyOf(item).filter(line => GIVE_LINE.test(line)).length)
-const QUEUED_LINE = / → queued(?:\s|$)/
+export const giveCountOf = item => (item === undefined || item === null ? 0 : historyOf(item).filter(isGiveLine).length)
+const isQueuedLine = line => moveOf(line)?.to === 'queued'
 
 /**
  * A History line that placed a step with a worker before the redesign: Main's or the person's queue and requeue, a
@@ -233,8 +246,8 @@ const PLACED_LINE = /^-\s+\S+ \S+ [^:]+: (?:queued for |requeued for |queued by 
 /** A queued step whose newest placement is one of before the redesign, not the board's give. */
 export function isPlacedBefore(item) {
   if (stateOf(item) !== 'queued') return false
-  const last = historyOf(item).findLast(line => PLACED_LINE.test(line) || (QUEUED_LINE.test(line) && GIVE_LINE.test(line)))
-  return last !== undefined && !GIVE_LINE.test(last)
+  const last = historyOf(item).findLast(line => PLACED_LINE.test(line) || isGiveLine(line))
+  return last !== undefined && !isGiveLine(last)
 }
 
 /**
@@ -293,7 +306,7 @@ export function strandedGives({ items, lanes = [], now, waitMs, prefix = '', sen
   if (workers.length === 0) return backs
   const inFlight = sent.filter(isEnvelopeInFlight)
   const queued = [...items.values()].filter(item => kindOf(item) === 'step' && stateOf(item) === 'queued' && valueOf(item, 'Owner') !== null
-    && GIVE_LINE.test(historyOf(item).findLast(line => QUEUED_LINE.test(line)) ?? ''))
+    && isGiveLine(historyOf(item).findLast(isQueuedLine) ?? ''))
   for (const item of queued.sort((a, b) => byId(idOf(a), idOf(b)))) {
     const owner = bare(valueOf(item, 'Owner'), prefix)
     const lane = workers.find(one => plain(one.name, prefix) === plain(owner, prefix))

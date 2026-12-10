@@ -253,7 +253,8 @@ test('27: the Focus page\'s former worker of a stopped step: the board\'s take c
     one.head.set('Waits for', 'the rethink of G1 "Part A" (2026-10-27 09:00)')
     return one
   }
-  const STOP = [20 * MIN, HOLDER, 'stopped for the rethink of G1 (Part A)']
+  // B1715 (entry 14): the stop only as the board's own give-back with its why, as api.mjs `giveBackStopped` writes it.
+  const STOP = [20 * MIN, 'server', 'in progress → refined (stopped for the rethink of G1 "Part A" (2026-10-27 09:00): its stop checkpoint is in)']
   const landing = held([[2 * MIN, 'server', `queued → taken (for ${HOLDER})`], [9 * MIN, 'server', LINES["the landing's line (a wait's words)"](BAD['a take for another chat'])], STOP])
   assert.deepEqual(rethinkFocusOf({ node, items: [landing] }).freed.map(one => one.worker), [HOLDER])
   const real = held([[2 * MIN, 'server', `queued → taken (for ${HOLDER})`], [9 * MIN, 'server', `queued → taken (for ${OTHER})`], STOP])
