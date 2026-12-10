@@ -13149,3 +13149,23 @@ missing from the file times; a sleep pool in a Low or unfenced gate; a listed fi
 its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
 against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
 test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.
+
+## F160: a picture shot that gets no answer starts over once (2026-12-10, chat 2; chat 1's go on the cause and the plan)
+
+The gates of 2026-12-10 11:31 (B1811) and 16:03 (F154 part 2) were refused by test/evidence.test.mjs, "it renders" (409 gate runs:
+median 7.9 s, p90 17.8 s; these two 73-74 s): its second shot ended "No picture: The browser went away or took too long". It ended at
+the screenshot line, so the page had loaded and been laid out, and the connection closed while Page.captureScreenshot waited. The time,
+one shot plus a start plus 60 s twice, is the shot's own limit (`timeoutMs`, counted from the DevTools connection since F149b), not a
+browser that died. About one shot in 400 under a gate's load gets no screenshot answer.
+- **Named** (tools/evidence.mjs shootOnce): the error says what was waited for and who ended it, "`<call>` took too long: no answer
+  within the shot's N s" (the shot's limit, `stalled`) or "The browser closed the connection while `<call>` waited". A call made after
+  the connection ended is answered at once with that reason (before, it waited forever: a closed socket sends nothing).
+- **Once more** (shootPage): a stalled shot starts over once through the same start (shootOnce, F149b's start with its own retry), in
+  a fresh folder with a fresh browser. The first browser has ended (its tree, and any process of its profile) and its folder is gone
+  by then: the end every shot has. A page that cannot be laid out, a browser that closed the connection or one that did not start is
+  not tried again. Every check of the picture stays.
+- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
+Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket): a screenshot that never
+answers starts over once with the first browser ended and its folder gone before the second launch; a second stall, a layout error, a
+browser that closes the connection (during the screenshot or between calls) and a layout past the limit, each with its message and
+its count of starts.

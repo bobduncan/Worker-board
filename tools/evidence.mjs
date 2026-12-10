@@ -215,12 +215,28 @@ export async function browserFolder(prefix, env = process.env) {
  */
 export const browserArgs = profile => ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank']
 
+/** F160: why a shot ended early; `stalled` when the shot's own limit ran out (shootPage then tries it once more). */
+const shotError = (message, stalled) => Object.assign(new Error(message), { stalled })
+
 /**
  * Draws `html` (a page of its own) into the picture `out` over a headless browser with a temporary profile, closed in the
  * same run also when it fails (B266). `layoutScript` runs in the page and answers { width, height }: the size of the
  * picture; `url` loads that address instead of `html` (B695: the step probe measures a running page); `viewport` is the size the page is laid out in first. B677: the goal demo draws through it too.
+ * F160: a shot whose own limit ran out before an answer (under a gate's load about one in 400 got no screenshot answer: 2026-12-10
+ * 11:31 and 16:03) starts over once, through the same start (shootOnce); by then its browser has ended and its folder is gone, as at
+ * every end. A page that cannot be laid out, a browser that closed the connection or one that did not start is not tried again.
  */
-export async function shootPage({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80 }) {
+export async function shootPage(options) {
+  try {
+    return await shootOnce(options)
+  } catch (error) {
+    if (error.stalled !== true) throw error
+    return await shootOnce(options)
+  }
+}
+
+/** One shot of shootPage: its browser started in a folder of its own, and both gone again at its end. */
+async function shootOnce({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80 }) {
   if (browser === null) throw new Error('No Edge or Chrome found; name one in EVIDENCE_BROWSER.')
   // The shot's folder (browserFolder): its profile, its page and the browser's TEMP; a retried start gets a new one (F149b review 4).
   let folder = await browserFolder('board-evidence-')
@@ -234,6 +250,8 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
   // F149b (chat 4's finding): the page's budget starts at the DevTools connection, not at the start: under load a file's second browser
   // took up to 30 s to start and ate the page's own waits ("No picture"). The start keeps its own limits.
   let deadline
+  // F160: whether the shot's own limit ended it.
+  let timedOut = false
   try {
     let port
     for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
@@ -262,30 +280,46 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     shake.catch(() => {})
     let shakeTimer
     await Promise.race([shake, new Promise((_, fail) => { shakeTimer = setTimeout(() => fail(new Error('No DevTools connection.')), startTries * 250) })]).finally(() => clearTimeout(shakeTimer))
-    deadline = setTimeout(() => socket.close(), timeoutMs)
+    // F160: what the shot waits for now, and why its connection ended: the shot's own limit (`stalled`) or the browser.
+    let waitingFor = 'the page'
+    let ended = null
+    deadline = setTimeout(() => { timedOut = true; socket.close() }, timeoutMs)
     let id = 0
     const waiting = new Map()
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined && waiting.has(message.id)) { waiting.get(message.id)(message); waiting.delete(message.id) }
     })
-    socket.addEventListener('close', () => { for (const [, answer] of waiting) answer({ error: { message: 'The browser went away or took too long.' } }); waiting.clear() })
-    const send = (method, params = {}) => new Promise(answer => { const n = ++id; waiting.set(n, answer); socket.send(JSON.stringify({ id: n, method, params })) })
+    socket.addEventListener('close', () => {
+      ended = timedOut
+        ? shotError(`${waitingFor} took too long: no answer within the shot's ${timeoutMs / 1000} s.`, true)
+        : shotError(`The browser closed the connection while ${waitingFor} waited.`, false)
+      for (const [, answer] of waiting) answer({ error: ended })
+      waiting.clear()
+    })
+    // A call after the end is answered at once with why it ended (a socket that closed sends nothing, so it would wait forever).
+    const send = (method, params = {}) => {
+      waitingFor = method
+      if (ended !== null) return Promise.resolve({ error: ended })
+      return new Promise(answer => { const n = ++id; waiting.set(n, answer); socket.send(JSON.stringify({ id: n, method, params })) })
+    }
     const loaded = new Promise((done, fail) => {
       socket.addEventListener('message', event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') done() })
-      socket.addEventListener('close', () => fail(new Error('The browser went away or took too long.')))
+      socket.addEventListener('close', () => fail(ended))
     })
     loaded.catch(() => {})
     await send('Page.enable')
     await send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false })
     await send('Page.navigate', { url: url ?? pathToFileURL(page()).href })
+    waitingFor = 'Page.load'
     await loaded
     const measured = await send('Runtime.evaluate', { expression: layoutScript, awaitPromise: true, returnByValue: true })
+    if (measured.error instanceof Error) throw measured.error
     const layout = measured.result?.exceptionDetails === undefined ? measured.result?.result?.value : undefined
     if (layout === undefined) throw new Error(`The page could not be laid out: ${measured.error?.message ?? measured.result?.exceptionDetails?.exception?.description ?? 'no answer'}`)
     await send('Emulation.setDeviceMetricsOverride', { width: layout.width, height: layout.height, deviceScaleFactor: 1, mobile: false })
     const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: layout.width, height: layout.height, scale: 1 }, captureBeyondViewport: true })
-    if (shot.result?.data === undefined) throw new Error(`No picture: ${shot.error?.message ?? 'the browser sent none'}`)
+    if (shot.result?.data === undefined) throw shotError(`No picture: ${shot.error?.message ?? 'the browser sent none'}`, shot.error?.stalled === true)
     await mkdir(dirname(resolve(out)), { recursive: true })
     await writeFile(out, Buffer.from(shot.result.data, 'base64'))
     await send('Browser.close')
