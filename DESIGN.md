@@ -13132,7 +13132,10 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
   file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
   file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
-  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  of a thread give only a bound (F152, chat 1, 2026-12-10: oldLimitBoard's looks differed by 0.68, 4.11 and 1.66 in three runs): the run's
+  busy threads less the QUIETER look, a bound only if the PC's own load during the run was not below both looks; the line says `≤ X threads
+  (bound from the quieter look; run R, idle looks A and B)`, never a measure, and the file counts as at most X. A bound over 0.5, or a
+  negative reading, mean not measured (no clamp): the old entry stays. Each line names the run's busy threads and both looks. Sleep-bound: passed, 20 s or longer, 0.5 of a
   thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date, time (`measuredAt`) and its band (10th to 90th
   percentile in the gates). An old entry stays only while its file is in today's strict set; one that left it is dropped, with the line
   `left the strict set: dropped <file>` (it could never be measured again; chat 1, 2026-12-08). The run logs go to one fixed folder in Temp
