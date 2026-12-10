@@ -302,7 +302,8 @@ describe('two PCs: save on A (the data branch, the step branch, the pictures, th
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, DATA_BRANCH])).length > 0, true, 'the data branch is on the remote')
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(wt, ['rev-parse', 'HEAD'])), 'the given-back step\'s branch is pushed at its commit')
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b20'])), '', 'the review step\'s merged branch has nothing to push')
-    assert.equal(line(await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH]).catch(() => ({ out: '' }))), '', 'no data branch in the game checkout itself')
+    // F156: line() throws for a failed call; git log of a branch that is not there fails, with no output.
+    assert.equal((await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH])).out.trim(), '', 'no data branch in the game checkout itself')
     const savedA = JSON.parse(await readFile(join(dataA, 'saved.json'), 'utf8'))
     assert.deepEqual([savedA.kind, savedA.branch, savedA.boardSteps.map(one => one.id), savedA.branchesPushed.map(one => one.branch), savedA.heldWords], ['final', DATA_BRANCH, ['B40'], ['b1149', 'fixb'], 1])
     assert.equal(line(await a.git(a.boardDir, ['ls-remote', '--heads', 'origin', 'fixb'])).slice(0, 40), line(await a.git(a.boardDir, ['rev-parse', 'fixb'])), 'the board step\'s branch went to the board origin')
@@ -660,6 +661,8 @@ test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data ho
   const c = await pc(root, 'C')
   await c.ok(c.project, ['clone', '-q', remote, c.gameRepo])
   await mkdir(join(c.boardDir, 'data'), { recursive: true })
+  // F156: as on a real PC the board folder is a repository (a failed git call there now stops the save, never reads as no branches).
+  await c.ok(c.boardDir, ['init', '-q', '-b', 'main'])
   await writeFile(join(c.boardDir, 'config.json'), JSON.stringify({ project: c.project, gameRepo: c.gameRepo, port: 4397 }))
   const rootsC = await rootsOf({ boardDir: c.boardDir, flags: { remote }, env: { ...c.env }, git: c.git })
   const mixedLoad = await load({ ...rootsC, config: rootsC.configGiven }, { log: () => {} }, { ...depsOf(c), recordFile: rootsC.recordFile })

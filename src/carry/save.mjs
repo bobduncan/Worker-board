@@ -10,7 +10,7 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, ensureDataClone, isAnonymouslyReadable, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
@@ -83,7 +83,7 @@ export async function save(roots, options = {}, deps) {
   // Review b: a branch that holds a data home (data/) is never saved onto from a PC without one: this save would prune it. Round 3 (minor): a
   // dry run with the folder on the other kind's branch looks at this branch's own tree when the folder has it (no fetch: a dry run touches nothing).
   const dataInBranch = async () => (!dryRun || clone.onBranch === true ? lines(await git(roots.dataDir, ['ls-files', '--', 'data']))
-    : clone.exists ? lines(await git(roots.dataDir, ['ls-tree', '-r', '--name-only', branch, '--', 'data'])) : [])
+    : clone.exists && await commitOf(git, roots.dataDir, `refs/heads/${branch}`) !== null ? lines(await git(roots.dataDir, ['ls-tree', '-r', '--name-only', branch, '--', 'data'])) : [])
   if (layoutOf(roots) === 'project' && (await dataInBranch()).length > 0) {
     const refusal = layoutRefusal('data', 'project')
     log(`Refused: ${refusal.text}`)
@@ -112,16 +112,17 @@ export async function save(roots, options = {}, deps) {
   for (const step of held) {
     // B1833: the one no-branch rule ('None' and '-' too).
     if (isNoBranch(step.branch)) continue
-    const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch)
+    const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch, fs)
     if (worktree === null) { noWorktree.push({ id: step.id, chat: step.chat, branch: step.branch }); warnings.push(`${step.id}: its branch ${step.branch} is checked out in no worktree here: uncommitted work there cannot be checked`); continue }
-    const changed = await trackedChanges(git, worktree).catch(() => [])
+    // F156 (chat 1's review): a failed status stops the save (trackedChanges throws); it is never read as "nothing changed".
+    const changed = await trackedChanges(git, worktree)
     if (changed.length > 0) dirtySteps.push({ id: step.id, chat: step.chat, folder: worktree, files: changed })
   }
   const pushes = noBranches ? [] : await branchPushes({ git, roots, items, boardBranches, warnings })
   const notFastForward = pushes.filter(one => !one.fastForward).map(one => ({ branch: one.branch, repo: basename(one.repo) }))
   const mainsDirty = []
   for (const repo of [roots.gameRepo, roots.boardDir]) {
-    const files = await trackedChanges(git, repo).catch(() => [])
+    const files = await trackedChanges(git, repo)
     const { count } = await commitsNotOnOrigin(git, repo)
     if (files.length > 0 || count > 0) mainsDirty.push({ repo: basename(repo), files, ahead: count })
   }
@@ -312,7 +313,9 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
     out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) not on origin/main${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
   }
   // The board repo's origin (public, board code only); a board checkout without one pushes no board-step branch, with a warning.
-  const boardOrigin = (await git(roots.boardDir, ['remote', 'get-url', 'origin'])).code === 0
+  // F156 (delta review): only git's own "No such remote" (code 2) is no origin; a cut or other failed call throws (line).
+  const askedOrigin = await git(roots.boardDir, ['remote', 'get-url', 'origin'])
+  const boardOrigin = askedOrigin.code === 2 && /no such remote/i.test(String(askedOrigin.err)) ? false : line(askedOrigin) !== ''
   for (const item of items.values()) {
     if (valueOf(item, 'Kind') !== 'step' || !open(item)) continue
     const branch = valueOf(item, 'Branch')
@@ -327,15 +330,23 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
   return out
 }
 
-/** The worktree of `repos` that is on `branch`, or null (`git worktree list --porcelain`). */
-async function worktreeOf(git, repos, branch) {
+/**
+ * The worktree of `repos` that is on `branch`, or null (`git worktree list --porcelain`). F156 (delta review): a cut or failed listing
+ * throws (lines), never "in no worktree"; a prunable block (its folder deleted) or a folder that is not there is skipped, so the step
+ * gets the "in no worktree here" warning instead of a git call in a folder that is gone.
+ */
+async function worktreeOf(git, repos, branch, fs) {
   for (const repo of repos) {
-    const listed = await git(repo, ['worktree', 'list', '--porcelain'])
-    if (listed.code !== 0) continue
-    let folder = null
-    for (const row of String(listed.out).split(/\r?\n/)) {
-      if (row.startsWith('worktree ')) folder = row.slice('worktree '.length)
-      else if (row === `branch refs/heads/${branch}` && folder !== null) return folder
+    const blocks = []
+    for (const row of lines(await git(repo, ['worktree', 'list', '--porcelain']))) {
+      if (row.startsWith('worktree ')) blocks.push({ folder: row.slice('worktree '.length), branch: null, prunable: false })
+      else if (blocks.length === 0) continue
+      else if (row.startsWith('branch ')) blocks.at(-1).branch = row.slice('branch '.length)
+      else if (row === 'prunable' || row.startsWith('prunable ')) blocks.at(-1).prunable = true
+    }
+    for (const one of blocks) {
+      if (one.branch !== `refs/heads/${branch}` || one.prunable) continue
+      if (await fs.stat(one.folder).then(() => true, () => false)) return one.folder
     }
   }
   return null

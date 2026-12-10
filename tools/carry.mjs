@@ -95,7 +95,8 @@ export async function rootsOf({ boardDir = HERE, flags = {}, env = process.env, 
   const gameRepo = placed.gameRepo
   const dataDir = flags.data ? resolve(flags.data) : join(gameRepo, '.workerboard')
   const isExplicitData = Boolean(flags.data)
-  const remote = flags.remote ?? line(await git(gameRepo, ['remote', 'get-url', 'origin']))
+  // F156: a repository without origin answers code 2 ("no such remote"): no remote, said below; any failed call is no remote either.
+  const remote = flags.remote ?? await git(gameRepo, ['remote', 'get-url', 'origin']).then(asked => (asked.code === 0 ? line(asked) : ''))
   if (!remote) throw new Error(`no data remote: ${gameRepo} has no origin; say --remote <url>`)
   const recordFile = recordFileFor({ boardDir, dataDir, isExplicit: isExplicitData })
   const record = await readRecord(recordFile, fs)
