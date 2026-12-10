@@ -114,6 +114,12 @@ test('1. handover-unanswered: a move, a give or the person\'s line after the net
   // B1703: the board's own take-back from that worker handles nothing; a chat's words that name one are no move either.
   assert.equal(found([line(1, 'server', 'queued → refined (taken back from Digger: its clear did not run)')]), 1)
   assert.equal(found([line(1, 'Digger', 'checkpoint none · queued → refined (taken back from Digger: x)')]), 1)
+  // B1849: only that line is left out, every other move still handles the step: the same move by a chat (only the board's counts as
+  // its take-back), the board's move whose why names a take-back after its first words, and the board's move to another state.
+  for (const other of [line(1, 'Lead', 'queued → refined (taken back from Digger: by hand)'), line(1, 'server', 'queued → refined (given back: was taken back from Digger: x)'),
+    line(1, 'server', 'in progress → queued (taken back from Digger: x)')]) {
+    assert.equal(found([other]), 0, other)
+  }
   // A move before the net does not count.
   assert.equal(found([line(5, 'Weeder', 'queued → taken')]), 1)
 })
