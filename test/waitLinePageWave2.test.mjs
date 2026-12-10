@@ -273,7 +273,7 @@ test('place 8, an incident waiting for the Supervisor\'s judgment: its line stan
   const waits = {
     'j1#X1': judge('X1', 'sent', `Sent ${hhmm(NOW - 3 * MIN)}`, 'waits for Supervisor to pick it up · next in its queue'),
     'j1#X2': judge('X2', 'picked-up', 'Supervisor is on it', `since ${hhmm(NOW - 2 * MIN)}`),
-    'j1#X3': judge('X3', 'done', `Done ${hhmm(NOW - MIN)}`, 'false alarm: no fault left', { at: NOW - MIN }),
+    'j1#X3': judge('X3', 'done', `Done ${hhmm(NOW - MIN)}`, 'closed: no fix needed', { at: NOW - MIN }),
   }
   const base = { ...asSent(build([], undefined)), supervisorChat: { name: 'Supervisor', isRunning: true, status: 'Free', state: 'free', isMain: false } }
   const page = await openPage({ state: { ...base, supervisor, waits }, now: NOW })
@@ -282,7 +282,7 @@ test('place 8, an incident waiting for the Supervisor\'s judgment: its line stan
     const rows = Object.fromEntries(page.all('#supervisor .inc-card .inc-wait').map(row => [row.dataset.incidentWait, row]))
     assert.deepEqual(Object.keys(rows).sort(), ['X1', 'X2', 'X3'])
     assert.deepEqual(['X1', 'X2', 'X3'].map(id => words(rows[id].querySelector('.wait-words'))), [
-      `Sent ${hhmm(NOW - 3 * MIN)} · waits for Supervisor to pick it up · next in its queue`, `Supervisor is on it · since ${hhmm(NOW - 2 * MIN)}`, `Done ${hhmm(NOW - MIN)} · false alarm: no fault left`])
+      `Sent ${hhmm(NOW - 3 * MIN)} · waits for Supervisor to pick it up · next in its queue`, `Supervisor is on it · since ${hhmm(NOW - 2 * MIN)}`, `Done ${hhmm(NOW - MIN)} · closed: no fix needed`])
     assert.ok(rows.X2.querySelector('.wait-line.is-picked-up .calm-spinner'))
     assert.equal(rows.X1.querySelector('.wait-line .pill')?.className.startsWith('pill is-'), true, 'the Supervisor\'s own pill beside it')
     assert.equal(page.all('#needs .wait-line').length, 0, 'never a Needs your attention card')
