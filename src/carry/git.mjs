@@ -36,10 +36,13 @@ export async function readIfThere(fs, file, encoding = undefined) {
   try {
     return encoding === undefined ? await fs.readFile(file) : await fs.readFile(file, encoding)
   } catch (error) {
-    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return null
+    if (isAbsent(error)) return null
     throw error
   }
 }
+
+/** The one rule for "not there" (readIfThere, save's worktree look): ENOENT or ENOTDIR; any other error is no answer and is thrown. */
+export const isAbsent = error => error?.code === 'ENOENT' || error?.code === 'ENOTDIR'
 
 /** F156: the most a carry git call may write, per stream (ls-files of the whole data folder stays far under it). */
 export const CARRY_MAX_BUFFER = 64 * 1024 * 1024
