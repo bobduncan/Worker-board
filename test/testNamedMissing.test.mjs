@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { cliOf, missingNamed } from '../tools/test.mjs'
+import { cliOf, missingNamed, valueOptions } from '../tools/test.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -41,4 +41,17 @@ test('a run that names a missing file, or a glob that matches nothing, ends with
   const glob = run('test/zz-f161-none/*.test.mjs')
   assert.equal(glob.status, 2, `F161: the run went on: ${glob.stdout.slice(-400)}${glob.stderr.slice(-400)}`)
   assert.match(glob.stderr, /no test file at: test\/zz-f161-none\/\*\.test\.mjs \(nothing was started\)/)
+})
+
+test('F162: the options that take a value come from node\'s own help: a value word after each is no file, a flag\'s next word is one', () => {
+  const help = ['Options:', '  -r, --require=...           CommonJS module to preload', '  --experimental-test-isolation, --test-isolation=...', '  --test-only                 run tests with only', '  --env-file=...              set environment variables', '                              --require-module is true'].join('\n')
+  assert.deepEqual([...valueOptions(help)].toSorted(), ['--env-file', '--experimental-test-isolation', '--require', '--test-isolation', '-r'])
+  assert.equal(valueOptions('').size, 0)
+  // This node's own help: every option chat 1 named, and those the runner already met, take their value as the next word.
+  const at = { cwd: ROOT }
+  for (const option of ['--env-file', '--test-coverage-include', '--test-coverage-exclude', '--test-isolation', '--watch-path', '--test-name-pattern', '--test-skip-pattern', '--test-shard', '--test-reporter', '--test-reporter-destination', '--test-concurrency', '--test-timeout', '--import', '--require', '-r']) {
+    assert.deepEqual(missingNamed([option, 'no-such-value-f162', 'test/childTemp.mjs'], at), [], `${option} takes the next word as its value`)
+  }
+  // A flag (no value) leaves the next word a file: one that is not there is named.
+  assert.deepEqual(missingNamed(['--experimental-test-module-mocks', 'test/nope-f162.test.mjs'], at), ['test/nope-f162.test.mjs'])
 })
