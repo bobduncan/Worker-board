@@ -337,11 +337,10 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   holds up every go-live (P4, 2026-11-27). A run started from the
   project folder names its step in the label (`yield:b<id>-mutant1`, `yield:check-b<id>`): the stale-checkpoint rule knows your
   queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
-- Board steps: merge main before your first queue run, and put all tests and mutants of the step in ONE queue run.
-- Board steps, before you send a head for a go: run the named tests, the test files that name a file you changed (hubs left out),
-  and those that read every test file when you changed one (`node tools/namedTests.mjs --run`, in that one queue run or as
-  `yield:named-b<id> -- node tools/namedTests.mjs --run`). Your self-check carries the point `named tests run, through the queue:
-  <N> files, fail 0` (F154: 6 of 10 refused go-lives failed on such a file that their builder had not run).
+- Board steps: merge main before your first queue run, and put all tests and mutants of the step in ONE queue run, the named tests
+  among them: the test files that reach a file you changed (`node tools/namedTests.mjs` lists them, `--run` runs them; F154: 11 of
+  15 refused go-lives failed on such a file that their builder had not run). Your self-check's evidence says what that one run
+  covered (`named tests: <N> files, fail 0`); it is no point of its own.
 - A mutant copy is a git repository (a detached worktree, or a copy with its own git), and its tests must pass unchanged before the first mutant. Otherwise the run doesn't count, however many mutants look caught.
 - The queue stops a run at 120 minutes: split work of over 100 minutes into more runs.
 - Never set GIT_DIR or another GIT_* variable that names a repository; give each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
