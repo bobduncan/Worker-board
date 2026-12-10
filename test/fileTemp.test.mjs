@@ -4,10 +4,10 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_END, ROOT_ENV, folderNameOf, insideOf, takeOwn, takesOwn } from '../tools/fileTemp.mjs'
-import { FILE_TEMP_ENV, leftCounts, leftLine, runTests } from '../tools/test.mjs'
+import { FILE_TEMP_ENV, OLD_ROOT_MS, leftCounts, leftLine, runTests, sweepOldRoots, sweptWords } from '../tools/test.mjs'
 import { execArgvOf, optionsOf } from '../tools/orderedRun.mjs'
 import { tempDir } from './tempDir.mjs'
 
@@ -187,6 +187,57 @@ test('F149: a run whose start is a stand-in gets the word and its root, writes n
   assert.match(calls[0].options.env[ROOT_ENV], /files-/)
   assert.equal(seen.text.includes('temp left by test files'), false)
   assert.deepEqual(roots(temp), [])
+})
+
+// Review 1 and 3: a killed run left its whole root (a leaked Edge's profile with it); the next run's start sweeps those of runs that are over.
+const oldRoot = (temp, name, { pid = null, ageMs = 2 * OLD_ROOT_MS } = {}) => {
+  const path = join(temp, name)
+  mkdirSync(join(path, 'kinds-1a2b3c', 'left-x'), { recursive: true })
+  if (pid !== null) writeFileSync(join(path, 'run.json'), JSON.stringify({ pid, at: 'then' }))
+  const then = new Date(Date.now() - ageMs)
+  utimesSync(path, then, then)
+  return path
+}
+
+test('F149, review 1: a run\'s start sweeps the roots of runs that are over: old, and their process gone or not named', async t => {
+  const temp = await tempDir(t, 'f149-sweep-')
+  const dead = oldRoot(temp, 'files-dEAd01', { pid: 2_000_000_001 })
+  const unnamed = oldRoot(temp, 'files-noNam1')
+  const young = oldRoot(temp, 'files-yOung1', { pid: 2_000_000_001, ageMs: 60_000 })
+  const live = oldRoot(temp, 'files-aLive1', { pid: process.pid })
+  const other = oldRoot(temp, 'files-abc', { pid: 2_000_000_001 })
+  const notOurs = oldRoot(temp, 'kinds-aBcDeF')
+  const alive = (pid) => pid === process.pid
+  assert.deepEqual(sweepOldRoots(temp, { alive }), { removed: 2, held: [] })
+  assert.deepEqual([dead, unnamed, young, live, other, notOurs].map((path) => existsSync(path)), [false, false, true, true, true, true])
+  assert.deepEqual(sweepOldRoots(join(temp, 'not-there')), { removed: 0, held: [] }, 'no temp folder: nothing')
+})
+
+test('F149, review 1: a root a process still holds stays, named once, for the next run', async t => {
+  const temp = await tempDir(t, 'f149-held-')
+  const held = oldRoot(temp, 'files-hELd01', { pid: 2_000_000_001 })
+  const remove = () => {
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+  }
+  assert.deepEqual(sweepOldRoots(temp, { remove, alive: () => false }), { removed: 0, held: [held] })
+  assert.equal(sweptWords(0), '')
+  assert.equal(sweptWords(2), '; old run roots swept: 2')
+})
+
+test('F149, review 1, a real run: its start sweeps a killed run\'s root, its line says so, and its own root names its process', { timeout: 120_000 }, async t => {
+  const { folder, temp, files } = await fixture(t)
+  const killed = oldRoot(temp, 'files-kILLd1', { pid: 2_000_000_001 })
+  const { seen, stream } = sink()
+  let own = null
+  const start = (program, args, options) => {
+    own = options.env[ROOT_ENV]
+    return realStart()(program, args, options)
+  }
+  const code = await runTests({ files, cores: 2, start, setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, env: { ...process.env, KEEP_TEST_TEMP: '1' } })
+  assert.equal(code, 0, seen.text)
+  assert.equal(existsSync(killed), false)
+  assert.ok(seen.text.includes(`${LINE}; old run roots swept: 1\n`), seen.text)
+  assert.equal(JSON.parse(readFileSync(join(own, 'run.json'), 'utf8')).pid, process.pid)
 })
 
 test('F149: a plain node --test of the same files (no tools/test.mjs) is as before: the folders land in its TMP', { timeout: 120_000 }, async t => {

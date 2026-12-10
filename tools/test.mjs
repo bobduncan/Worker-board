@@ -36,7 +36,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -127,6 +127,62 @@ export const ORDERED_RUN = fileURLToPath(new URL('./orderedRun.mjs', import.meta
 export const FILE_TEMP = fileURLToPath(new URL('./fileTemp.mjs', import.meta.url))
 export const FILE_TEMP_ENV = 'TEST_FILE_TEMP_ROOT'
 const FILE_NAME_END = '.file'
+/** F149, review 1: a run's root by its name (mkdtemp's six characters), and the file in it that names the run's process. */
+const ROOT_NAME = /^files-[A-Za-z0-9]{6}$/
+const RUN_FILE = 'run.json'
+/** F149, review 1: a root this old, whose run's process is gone, belongs to a run that is over (one the queue or land.ps1 killed). */
+export const OLD_ROOT_MS = 60 * 60 * 1000
+
+const running = (pid) => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code === 'EPERM'
+  }
+}
+
+/**
+ * F149, review 1 and 3: the roots in `temp` of runs that are over, taken away at a run's start: named as a run's root, untouched for
+ * OLD_ROOT_MS, and its run's process (its run.json) gone or not named. A run that was killed left its whole root (and a leaked Edge's
+ * profile in it); nothing else sweeps them. Resolves `{ removed, held }`: how many went, and the paths that could not (EBUSY: a
+ * process still holds them; the next run tries again).
+ */
+export function sweepOldRoots(temp, { list = readdirSync, stat = statSync, read = readFileSync, remove = rmSync, now = Date.now(), alive = running } = {}) {
+  const result = { removed: 0, held: [] }
+  let names = []
+  try {
+    names = list(temp)
+  } catch {
+    return result
+  }
+  for (const name of names) {
+    if (!ROOT_NAME.test(name)) continue
+    const path = join(temp, name)
+    try {
+      if (now - stat(path).mtimeMs < OLD_ROOT_MS) continue
+    } catch {
+      continue
+    }
+    let pid = null
+    try {
+      pid = JSON.parse(read(join(path, RUN_FILE), 'utf8')).pid
+    } catch {
+      // no run.json: a root whose run never wrote one
+    }
+    if (Number.isInteger(pid) && pid > 0 && alive(pid)) continue
+    try {
+      remove(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+      result.removed += 1
+    } catch {
+      result.held.push(path)
+    }
+  }
+  return result
+}
+
+/** F149, review 1: the end of the run's line for the roots its start swept; empty when none. PURE. */
+export const sweptWords = (removed) => (removed === 0 ? '' : `; old run roots swept: ${removed}`)
 
 /**
  * F149: what each test file left in its folder of `root`: `[{ file, n }]`, n the entries at its folder's top, one per `<name>.file`
@@ -455,7 +511,18 @@ export function runTests({
   // The sleep pool only through the ordered runner; anywhere else its files run with the rest, so none is ever left out.
   const pooled = ordered && sleep.length > 0 && sleepAt >= 1
   // F149: the run's root of the test files' own folders, in the run's temp (S12), gone with the run unless KEEP_TEST_TEMP=1.
-  const fileRoot = fileTemp !== null && existsSync(fileTemp) ? mkdtempSync(join(temp, 'files-')) : null
+  const preloaded = fileTemp !== null && existsSync(fileTemp)
+  // F149, review 1: first the roots of runs that are over (never this run's: it is made after).
+  const swept = preloaded ? sweepOldRoots(temp, { remove: removeFiles }) : { removed: 0, held: [] }
+  const fileRoot = preloaded ? mkdtempSync(join(temp, 'files-')) : null
+  if (fileRoot !== null) {
+    try {
+      writeFileSync(join(fileRoot, RUN_FILE), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+    } catch {
+      // unnamed, the root is swept by age alone once the run is over
+    }
+  }
+  if (swept.held.length > 0) out.write(`note: ${swept.held.length} old run root(s) held (a process still uses them), kept for the next run: ${swept.held.join(', ')}\n`)
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
@@ -559,7 +626,8 @@ export function runTests({
       if (fileRoot !== null) {
         try {
           const counts = leftCounts(fileRoot)
-          if (counts.length > 0) out.write(`${leftLine(counts)}\n`)
+          if (counts.length > 0) out.write(`${leftLine(counts)}${sweptWords(swept.removed)}\n`)
+          else if (swept.removed > 0) out.write(`old run roots swept: ${swept.removed}\n`)
         } catch (error) {
           out.write(`temp left by test files: not counted (${error.code ?? error.message})\n`)
         }

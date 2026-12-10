@@ -17,6 +17,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { keeperFence } from '../src/keeperStart.mjs'
+import { ROOT_ENV, folderNameOf } from '../tools/fileTemp.mjs'
 import { removeDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -52,6 +53,26 @@ const stateOf = pids => ps(`foreach ($id in @(${pids.join(',')})) { try { $p = G
 const startLow = (args, options = {}) => spawnSync('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '/WAIT', '""', process.execPath, ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options })
 /** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
 const inLike = text => text.replace(/'/g, "''").replace(/[[\]]/g, '[$&]')
+/**
+ * F24b, F149 review 2: the command-line patterns (PowerShell -like) of what a killed run of the CPU job case left (its keeper and board
+ * copy, which WMI started in no tree): under the temp folder, and, since a run of tools/test.mjs gives each test file a folder of its
+ * own in a new run root, under every run root beside this run's (`<their folder>\files-*\cpuStartIdle-*\...`). The run's start sweeps
+ * the old roots once these processes let go of them. PURE.
+ */
+const leftoverPatterns = ({ temp, root }) => [
+  `${inLike(temp)}\\board-idle-*\\kiwi-board\\server.mjs`,
+  ...(root ? [`${inLike(dirname(root))}\\files-*\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs`] : []),
+]
+
+test('F24b, F149 review 2: what a killed CPU job run left is found under the temp folder and under every run root beside this run\'s', () => {
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\T', root: undefined }), ['C:\\T\\board-idle-*\\kiwi-board\\server.mjs'], 'a plain node --test: as before')
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c', root: 'C:\\H\\files-ab12CD' }), [
+    'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c\\board-idle-*\\kiwi-board\\server.mjs',
+    'C:\\H\\files-*\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs',
+  ])
+  assert.match(folderNameOf('test/cpuStartIdle.test.mjs'), /^cpuStartIdle-[0-9a-f]{6}$/, 'the folder name the pattern looks for')
+  assert.deepEqual(leftoverPatterns({ temp: "C:\\O'Brien", root: undefined }), ["C:\\O''Brien\\board-idle-*\\kiwi-board\\server.mjs"], 'quoted for -like')
+})
 const killRunning = script => ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
 /** How many node.exe processes still run `script`. */
 const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' }).Count`)
@@ -161,8 +182,9 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
   // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
   // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
-  const leftover = `${inLike(tmpdir())}\\board-idle-*\\kiwi-board\\server.mjs`
-  ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+  for (const leftover of leftoverPatterns({ temp: tmpdir(), root: process.env[ROOT_ENV] })) {
+    ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+  }
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))
   const board = join(dir, 'kiwi-board')
   t.after(async () => {
