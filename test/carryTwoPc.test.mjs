@@ -616,6 +616,9 @@ test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data ho
     secrets: async () => [{ kind: 'bridge key', value: KEY }], driveFree: async () => 1e12, lacks: async () => [],
   })
   const rootsA = await rootsOf({ boardDir: a.boardDir, flags: { remote }, env, git: a.git })
+  assert.equal(rootsA.userSettingsFile, a.userSettingsFile, 'the person's Claude settings: the home's .claude')
+  const moved = await rootsOf({ boardDir: a.boardDir, flags: { remote }, env: { ...env, CLAUDE_CONFIG_DIR: join(a.home, 'cc') }, git: a.git })
+  assert.equal(moved.userSettingsFile, join(a.home, 'cc', 'settings.json'), 'B1811: where CLAUDE_CONFIG_DIR says, as the memory folder does')
   assert.deepEqual([rootsA.dataHome, rootsA.dataDir === rootsA.dataHome], [dataA, false], 'the data home is not the carry folder: no in-place refusal')
   const logsA = []
   let done = await save({ ...rootsA, config: rootsA.configGiven }, { log: text => logsA.push(text), now: 1794831000000 }, { ...depsOf(a), recordFile: rootsA.recordFile })

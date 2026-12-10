@@ -59,7 +59,7 @@ export function baseOf(env) {
 export const homeOf = (env, pid) => join(baseOf(env), String(pid))
 
 /**
- * `env` with APPDATA and LOCALAPPDATA under `home` (Roaming, Local), each only where it points outside Temp (or is not set) or into
+ * `env` with APPDATA, LOCALAPPDATA, CLAUDE_CONFIG_DIR and CODEX_HOME (HOME_VARS, B1811) under `home` (Roaming, Local, claude, codex), each only where it points outside Temp (or is not set) or into
  * another process's folder in baseOf(env) (one owner per folder: a board its launcher started never works in the launcher's folder,
  * which the launcher removes at its exit); the same object when it is no test's. A name in another letter case is replaced, not
  * doubled. PURE.

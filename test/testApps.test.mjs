@@ -489,7 +489,7 @@ test('clean-up 3 (the B1789 review\'s K): a KEEPS line covers exactly the lost s
 })
 
 // B1811: a test board never reads the person's ~/.claude or ~/.codex either. src/testApps.mjs gives it CLAUDE_CONFIG_DIR and CODEX_HOME in
-// its test folder; config.mjs claudeHomeOf is the one rule that every reader of ~/.claude follows; findCodex takes no Codex outside Temp.
+// its test folder; projectPaths.mjs claudeHomeOf is the one rule that every reader of ~/.claude follows; findCodex takes no Codex outside Temp.
 test('B1811: a test board gets CLAUDE_CONFIG_DIR and CODEX_HOME in its own folder, each only where it pointed outside Temp; a real board gets none', () => {
   const temp = 'C:\\Users\\p\\AppData\\Local\\Temp'
   const person = { TEMP: temp, CLAUDE_CONFIG_DIR: 'C:\\Users\\p\\.claude-other', CODEX_HOME: 'D:\\codex' }

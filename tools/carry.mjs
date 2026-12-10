@@ -20,7 +20,7 @@ import { dirname, join, resolve, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { expandEnv, loadConfig, settingsFileOf, transcriptsOf, workFolder } from '../src/config.mjs'
-import { chatFile, chatHomeOf, dataOf } from '../src/projectPaths.mjs'
+import { chatFile, chatHomeOf, claudeHomeOf, dataOf } from '../src/projectPaths.mjs'
 import { boardsFile, readBoards, readOwnPort, whoseBoard } from '../src/ports.mjs'
 import { LIST_SCRIPT, keepersOf, powershell, readProcessList } from '../src/keeperStart.mjs'
 import { landingRestarts, lockHolder } from '../src/landing.mjs'
@@ -105,7 +105,7 @@ export async function rootsOf({ boardDir = HERE, flags = {}, env = process.env, 
   const projectSettingsFile = rawConfig === null ? null : settingsFileOf(rawConfig, boardDir, env)
   const memoryDir = join(placed.transcripts, 'memory')
   const bridgeFile = chatFile(placed, 'board.json')
-  const userSettingsFile = join(homedir(), '.claude', 'settings.json')
+  const userSettingsFile = join(claudeHomeOf(env, homedir()), 'settings.json')
   return { boardDir, project, chatHome, dataHome, bridgeFile, projectSettingsFile, config: hasConfig ? placed : null, configGiven: placed, gameRepo, workDir: workFolder(placed), dataDir, isExplicitData, remote, picturesFolder, keepSetFile, memoryDir, userSettingsFile, recordFile }
 }
 

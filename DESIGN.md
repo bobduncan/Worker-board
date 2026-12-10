@@ -12226,7 +12226,7 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
   already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or
   the PATH (a stand-in in Temp works). A real board (no marker) is unchanged: with both variables unset every path it reads is as before. Still
-  the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used only with Away on) and `tools/carry.mjs` (no board).
+  the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used with Away on and by the F148 `work` pair, never read by a test board's setup check) and `tools/carry.mjs` (no board).
 - **The tests:** test/testApps.test.mjs (in test/guard-files.json): the swap, one owner per folder and the guard on made-up folders, the
   keeper's argument (a real command line as on main), the runner's marker (also when its events folder cannot be taken away), the import
   order of both boards, a start under a direct run (its folders, its threads and git, nothing left after it), and the start check

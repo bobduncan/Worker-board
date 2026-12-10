@@ -20,7 +20,7 @@
     "project: to: inProject(config.project, picture),"
   ],
   "src/assets.mjs": [
-    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` \u2192 `.claude/assets`). */",
+    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` → `.claude/assets`). */",
     "claude: // request in a folder of its own, `.claude/assets/A<n>/` of the project (beside the work store's `.claude/work`):"
   ],
   "src/bridge.mjs": [
@@ -78,9 +78,7 @@
     "project: const abs = typeof project === 'string' ? path => join(project, ...path.split('/')) : project.abs"
   ],
   "src/landingSetup.mjs": [
-    "claude: const file = join(home, '.claude', 'settings.json')",
     "claude: const local = join(project, '.claude', 'settings.local.json')",
-    "claude: const settings = join(home, '.claude', 'settings.json')",
     "project: const local = join(project, '.claude', 'settings.local.json')"
   ],
   "src/newProject.mjs": [
@@ -145,7 +143,6 @@
     "project: return entries === null ? null : entries.filter(entry => entry.isDirectory() && !entry.isSymbolicLink()).map(entry => ({ name: entry.name, path: join(project, e"
   ],
   "tools/carry.mjs": [
-    "claude: const userSettingsFile = join(homedir(), '.claude', 'settings.json')",
     "claude: else if (flags.project && flags.game) config = { project: resolve(flags.project), gameRepo: resolve(flags.game), work: '.claude/work', pictureRoots: ['pictures'",
     "project: else if (flags.project && flags.game) config = { project: resolve(flags.project), gameRepo: resolve(flags.game), work: '.claude/work', pictureRoots: ['pictures'"
   ],
