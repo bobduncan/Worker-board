@@ -1222,6 +1222,15 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
     else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
     the work by it. A reset older than a figure says nothing of it.
+  - *A sample just after a reset (B1869, F158: the app wrote its old 100% 0.4 s after the 14:20 reset of 2026-12-10, and the stop
+    word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
+    the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
+    has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gaps (chat 1's delta checks): a switch to
+    account B around A's reset while the board still shows A (its account read is cached a few seconds, and an unread read is kept for
+    a minute) tags B's sample as A's (the old window) until B's next figure; and a board start or a read gap between the stale sample
+    and the first build that reads it gives the sample no account (the board sees the app only from the start or the gap's end), so
+    its stop stays until the next usage lookup (about 2 min), as before this rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
@@ -3116,7 +3125,11 @@ files until it has read them; its start never ends on it (the page would be down
 4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
    the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
    real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
-   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again.
+   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again. B1862: once read, the
+   gate's no stands up to a second more (its cached answer, or a gain that failed): every no of these three, of the start's console
+   line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
+   its loops yet: try again in a moment." (one rule,
+   src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -10674,7 +10687,7 @@ branch pushes, the board steps, the backup and the PC-local record; B2 (chat 2, 
 src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16-t5-brief-chat3.md`.
 
 - **Roots** come from the board folder the command runs in: its config.json (read only), the store (`work`), its data, memory at
-  `<USERPROFILE>\.claude\projects\<project key>\memory` (config.mjs `transcriptsOf`), the user's settings; never from boards.json or
+  `<project key>\memory` in the chats' transcripts folder (config.mjs `transcriptsOf`: the `transcripts` setting first, else `CLAUDE_CONFIG_DIR\projects`, else `~\.claude\projects`), the user's settings; never from boards.json or
   another checkout. The PC-local record is `data/carry.json` (ignored by the board repo), or `<data folder>.carry.json` beside an
   explicit `--data`, so a rehearsal on scratch roots never becomes the live defaults; it keeps the Drive folder and the keep set
   from their last use and the last sync (kind, time, branch, commit, the blob ids written).
@@ -11939,6 +11952,21 @@ Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (th
 names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
 fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
 
+**Part 2: one mutant per behaviour point** (chat 1's go on the plan, 2026-12-10). Of the brief's 6 failed first checks, 2 failed on
+"tests do not bite" (B1714, B1640): a point whose bite the builder never tried alone. No code and no new point; the B527 rule grows:
+- **The builder** (roles/worker.md, the Tests bite rule): on a step with agreed points, one mutant per point that changes behaviour
+  (no look, doc or ask point), in the step's one queue run; one result line each, `Tests bite: <the point's first words> · <what was
+  undone in a copy> → <the assertion that failed>`, or `· none (<why>)` for a point no test can fail. Lines that would pass the
+  result's 2000 characters go to the project folder's `logs/b<id>-bite.txt`, and the result keeps one line,
+  `Tests bite: <n> behaviour points, each in logs/b<id>-bite.txt → all caught` (or `→ <k> survived: ...`).
+- **The checker** (the Quality Assurance task, step 1): starts from those lines, repeats any it doubts, and makes its own for a
+  behaviour point with none or a weak one; a surviving mutant stays a `fail:` point.
+- **One place:** the form stands in roles/worker.md only; roles/protocol.md points to it. src/work/check.mjs `hasBite` already reads
+  every form with an arrow (a `none (<why>)` line alone does not count, so a step whose points no test can fail still gets the
+  board's warning), and `BITE_LINE`, the warning's example, stays the form for a change without points.
+Test: test/work/check.test.mjs (the worker's role holds the per-point form and the logs line; the protocol points to it and no
+longer holds the form).
+
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 
 A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
@@ -12377,7 +12405,7 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   `<its folder>/claude` and CODEX_HOME `<its folder>/codex`, each only where it points outside Temp (a test's own value in Temp stays), and the
   exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/projectPaths.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
   and every reader goes through it: the setup check's allow rules and stored routines (`readCodeJobs`, `scheduledTaskOf`), the weekly retrospective's
-  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
+  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`, in this order: the `transcripts` setting, then `CLAUDE_CONFIG_DIR/projects`, then `~/.claude/projects`; under test the second is the test board's own folder). `userCodexHome`
   already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or
   the PATH (a stand-in in Temp works). A real board (no marker) is unchanged: with both variables unset every path it reads is as before. Still
   the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used with Away on and by the F148 `work` pair, never read by a test board's setup check) and `tools/carry.mjs` (no board).
@@ -12462,7 +12490,11 @@ in one commit.
   check read matched "server: check ..." anywhere in a line. B1714 made those strict too: see "Free words in the other readers of a
   step's History" below. B1715 did the rest of the step readers ("Free words in the readers of takes, waits, hand-outs, ends and
   refines"), and its early core review found three more and moved them too (goliveLine.mjs `leftLineByHistory`, the copies of "went
-  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). No step reader known on 2026-12-10 is left on a pattern of its own;
+  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). B1854 moved the last two (watch.mjs `takenAtOf`, goliveLine.mjs
+  `lineBuilderOf`) onto `queuedTakeOf` and `moveOf`/`writerOf`, and made the board's own take for a chat ("server: queued → taken (for
+  X)") X's take in `queuedTakeOf` (read as `takenForOf`, the whole line, writer "server"; the same words in a chat's line or a why stay
+  that chat's or none): the hand-over's "not offered again" and the lane's "did not resume" see it. On the live store 7 October lines read
+  that way (B243, B258, B259, B286, B287, B288, B303: Features, Support, Board, Units) and no answer of a lane or hand-out changed. No step reader is left on a pattern of its own;
   B1728 did the asks' and incidents' readers (entries 32 to 37): "Free words in the readers of asks and incidents". Nothing of the list
   is left unchanged.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a

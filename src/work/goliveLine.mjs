@@ -17,7 +17,7 @@ import { landingCapMs } from '../landing.mjs'
 import { again, moveInPlace } from '../write.mjs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { moveOf } from './reportLines.mjs'
+import { moveOf, writerOf } from './reportLines.mjs'
 
 /** The line's file in the board's data folder. */
 export const LINE_FILE = 'golive-line.json'
@@ -332,10 +332,16 @@ export function landingsOf(words) {
   return lines
 }
 
-/** The History line of a step's move into the line, by its builder. */
-const INTO_LINE = /^-\s+\S+ \S+ ([^:]{1,80}): in progress → in line\b/
-/** The builder of a step that went through the line: who moved it in, last; null for none. */
-export const lineBuilderOf = item => (item?.sections?.get('History') ?? []).map(one => INTO_LINE.exec(String(one))?.[1]).filter(Boolean).at(-1) ?? null
+/**
+ * The builder of a step that went through the line: who moved it in, last; null for none. B1854: the move as reportLines.mjs `moveOf` reads
+ * it (from "in progress", to "in line"), its writer as `writerOf`: no pattern of its own, so "in progress → in line" in a checkpoint, a
+ * plan step or a why is none.
+ */
+const intoLineBy = one => {
+  const move = moveOf(one)
+  return move?.from === 'in progress' && move.to === 'in line' ? writerOf(one) : null
+}
+export const lineBuilderOf = item => (item?.sections?.get('History') ?? []).map(intoLineBy).filter(Boolean).at(-1) ?? null
 /** Whether a step came back from the line (its `Returned` field). */
 export const isReturned = item => {
   const value = item?.head?.get('Returned')

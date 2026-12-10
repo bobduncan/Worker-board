@@ -21,7 +21,7 @@
 //
 // It imports nothing, so a reader in any folder takes it without a loop. PURE.
 
-const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
+const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?\s+/
 
 /**
  * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
@@ -191,7 +191,8 @@ const LINE_HEAD = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}):\s/
 
 /**
  * B1715 (chat 1's early core review, 2 and 4): THE take from the queue, read here once: a move (`moveOf`) from queued to taken or in
- * progress, by any writer: `{ at, who }` (its time as written, and its writer), or null. Read by handover.mjs `lastTakeAt` and
+ * progress, by any writer: `{ at, who }` (its time as written, and its writer; B1854: the chat the board took it for, when that is the
+ * board's own line "server: queued → taken (for <chat>)", `takenForOf`), or null. Read by handover.mjs `lastTakeAt` and
  * holderTimers.mjs (`lastTakenAt`, `givenBackFrom`; before, its own copy TAKE_LINE). A cheap look for ": queued → " goes first: the
  * hand-out asks it of every line of every step (about 4 ms a pass again instead of 20). Never those words in a checkpoint or a why.
  */
@@ -201,7 +202,10 @@ export function queuedTakeOf(line) {
   const move = moveOf(text)
   if (move?.from !== 'queued' || !['taken', 'in progress'].includes(move.to)) return null
   const head = LINE_HEAD.exec(text)
-  return head === null ? null : { at: head[1], who: head[2].trim() }
+  if (head === null) return null
+  // B1854: the board's own take FOR a chat ("server: queued → taken (for X)", `takenForOf`, the whole line) is X's take; the same words
+  // in a chat's line or a why stay that chat's (or none), and any other take by the board stays the server's.
+  return { at: head[1], who: takenForOf(text) ?? head[2].trim() }
 }
 
 /**
