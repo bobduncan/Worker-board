@@ -113,7 +113,8 @@ export function keptReadingsOf(value) {
   const out = []
   for (const one of Array.isArray(value) ? value : []) {
     if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
-    const account = typeof one.account === 'string' && /^[0-9a-f]{6,16}$/.test(one.account) ? { account: one.account } : {}
+    const account = typeof one.account === 'string' && /^[0-9a-f]{6,16}$/.test(one.account) ? { account: one.account }
+      : isSeenAs(one.seenAs) ? { seenAs: one.seenAs } : {}
     // B1725 (chat 1's review): when it arrived, an app's stop of a chat, a sample.
     const marks = { ...(Number.isFinite(one.gotAt) && one.gotAt > one.at ? { gotAt: one.gotAt } : {}), ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) }
     const [fiveHour, week] = [window(one.fiveHour), window(one.week)]
@@ -350,6 +351,19 @@ export function readingAccount(at, account, seen, gotAt = at) {
   return at - SETTLE_MS >= seen.from && seen.at >= until + SETTLE_MS ? app : null
 }
 
+/** B1869: an account key as the kept file holds it (a short hex key, never the account's id). */
+const isSeenAs = key => typeof key === 'string' && /^[0-9a-f]{6,16}$/.test(key)
+
+/**
+ * B1869 (chat 1's review, finding 1): the account the board saw the app on at `at` (`seen` covers it), before readingAccount's minute of
+ * settle confirms it, or null. Used only to place a figure with no reset of its own in the window that just ended (`limitOf`'s endOf):
+ * it never makes a reading the account's for anything else, and never ends or starts a stop by itself.
+ */
+const seenAsOf = (at, seen) => {
+  const app = seen?.app
+  return typeof app === 'string' && app !== '' && Number.isFinite(seen.from) && Number.isFinite(seen.at) && seen.from <= at && at <= seen.at ? app : null
+}
+
 /** The app's samples (`usageSamples`' form, figures as numbers) as readings (`readingOfAnswer`'s form): a sample names no reset. */
 const samplesAsReadings = samples => (samples ?? []).filter(one => Number.isFinite(one?.at)).map(one => ({
   at: one.at,
@@ -372,13 +386,15 @@ function entriesOf(kind, { readings, stops, seen }) {
     const key = `${entry.at}|${entry.used}|${entry.resetsAt}|${entry.isNone === true}|${entry.isAppStop === true}|${entry.bySample === true}`
     const before = found.get(key)
     if (before === undefined) return found.set(key, entry)
-    found.set(key, { ...before, account: before.account ?? entry.account, gotAt: Math.max(before.gotAt, entry.gotAt), ...(entry.isNone ? { since: Math.min(before.since, entry.since) } : {}) })
+    found.set(key, { ...before, account: before.account ?? entry.account, seenAs: before.seenAs ?? entry.seenAs, gotAt: Math.max(before.gotAt, entry.gotAt), ...(entry.isNone ? { since: Math.min(before.since, entry.since) } : {}) })
   }
   for (const one of readings ?? []) {
     if (one === null || typeof one !== 'object' || !Number.isFinite(one.at)) continue
     const gotAt = Number.isFinite(one.gotAt) && one.gotAt > one.at ? one.gotAt : one.at
     const account = readingAccount(one.at, one.account, seen, gotAt)
-    const marks = { ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) }
+    // B1869: with no account yet, the one the board saw the app on at that moment (kept with the reading, or seen now).
+    const seenAs = account !== null ? null : isSeenAs(one.seenAs) ? one.seenAs : seenAsOf(one.at, seen)
+    const marks = { ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}), ...(seenAs !== null ? { seenAs } : {}) }
     const figure = one[kind]
     if (figure !== null && typeof figure === 'object' && Number.isFinite(figure.used)) add({ at: one.at, gotAt, used: figure.used, resetsAt: Number.isFinite(figure.resetsAt) ? figure.resetsAt : null, account, ...marks })
     else if (kind === 'fiveHour' && one.isNone === true) add({ at: one.at, gotAt, used: null, resetsAt: null, account, isNone: true, since: Number.isFinite(one.since) && one.since <= one.at ? one.since : one.at })
@@ -422,8 +438,10 @@ function limitOf(kind, { readings, stops, seen, now, warnAt, stopAt, minutes }) 
   const endOf = one => {
     if (inWindow(one.resetsAt, one.at)) return { at: one.resetsAt, known: true }
     // B1869 (F158): a figure with no reset of its own, taken within RESET_SETTLE_MS after a reset the same account named, is the old window's.
+    // Chat 1's review, finding 1: in its first minute a sample has no account yet; the account the board saw the app on then stands in.
+    const whose = one.account ?? one.seenAs ?? null
     const ended = one.resetsAt !== null ? [] : figures
-      .filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, other.at) && other.resetsAt <= one.at && one.at - other.resetsAt < RESET_SETTLE_MS)
+      .filter(other => isSame(other.account, whose) && inWindow(other.resetsAt, other.at) && other.resetsAt <= one.at && one.at - other.resetsAt < RESET_SETTLE_MS)
       .map(other => other.resetsAt)
     if (ended.length > 0) return { at: Math.max(...ended), known: true }
     const named =figures.filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, one.at)).map(other => other.resetsAt)
@@ -472,7 +490,7 @@ export function keptReadings({ readings = [], samples = [], stops = [], seen = n
   const all = [...samplesAsReadings(samples), ...(readings ?? [])]
   const out = []
   // The marks a kept reading carries: when it arrived (finding 1), the app's stop of a chat (finding 2), a sample (finding 4).
-  const marksOf = one => ({ ...(one.gotAt > one.at ? { gotAt: one.gotAt } : {}), ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}) })
+  const marksOf = one => ({ ...(one.gotAt > one.at ? { gotAt: one.gotAt } : {}), ...(one.isAppStop === true ? { isAppStop: true } : {}), ...(one.bySample === true ? { bySample: true } : {}), ...(one.account === null && isSeenAs(one.seenAs) ? { seenAs: one.seenAs } : {}) })
   for (const kind of ['fiveHour', 'week']) {
     const stopAt = stopLevel(kind, { weekStopAt, fiveHourStopAt })
     // Chat 1's review, finding 2: the app's stops of a chat are kept too (at 100%, with their reset and account): the chat works again

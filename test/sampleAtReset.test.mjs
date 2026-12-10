@@ -8,8 +8,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { RESET_SETTLE_MS, SETTLE_MS, keptReadings, limitsOf } from '../src/limits.mjs'
-import { fiveHourStopDue } from '../src/say.mjs'
+import { RESET_SETTLE_MS, SETTLE_MS, keptReadings, keptReadingsOf, limitsOf } from '../src/limits.mjs'
+import { fiveHourStopDue, weekStopDue } from '../src/say.mjs'
 
 const SEC = 1000
 const MIN = 60 * SEC
@@ -17,7 +17,9 @@ const HOUR = 60 * MIN
 const DAY = 24 * HOUR
 const R = Date.UTC(2026, 11, 10, 13, 20)
 const WEEK_R = Date.UTC(2026, 11, 7, 8, 0)
-const A = 'acct-a'
+// Accounts as the kept file holds them: short hex keys (keptReadingsOf drops anything else).
+const A = 'a1b2c3d4e5f6'
+const B = 'b6f5e4d3c2a1'
 
 /** The board saw the app on account A from 3 h before the reset until `now`. */
 const seenA = now => ({ app: A, from: R - 3 * HOUR, at: now })
@@ -83,16 +85,78 @@ test('a sample of 100 taken after the settle time is a real full window and stil
 
 test('only a reset named for the same account: one named by another account leaves the sample its own window', () => {
   const now = R + 10 * MIN
-  const other = { ...named, account: 'acct-b' }
+  const other = { ...named, account: B }
   const limits = limitsOf({ samples: [stale], readings: [other], stops: [], seen: seenA(now), now })
   assert.equal(limits.fiveHour.level, 'full')
 })
 
-test('a board restart: the kept readings still hold the reading that named the reset, and the sample\'s window still ends there', () => {
-  const now = R + 258_331
-  const kept = keptReadings({ readings: [named], samples: [stale], stops: [], seen: seenA(now), now })
-  assert.ok(kept.some(one => one.fiveHour?.resetsAt === R && one.account === A), 'the reading that named the reset is kept')
-  const limits = limitsOf({ readings: kept, stops: [], seen: seenA(now), now })
+/** A board with one working worker on an open step, at these limits. */
+const boardAt = (limits, now) => ({
+  restart: { main: 'Main' },
+  chats: [{ name: 'Main', isMain: true, state: 'working' }, { name: 'Worker 1', isMain: false, isLeftover: false, state: 'working', isRunning: true, storeSteps: [{ id: 'B1', title: 'A step', state: 'in progress' }] }],
+  limits,
+  pause: { state: 'running', since: now - 5 * HOUR },
+})
+
+test('chat 1\'s review, finding 1: in the first minute after the reset the sample has no account yet; the account the board sees stands in', () => {
+  for (const after of [2 * SEC, 30 * SEC, 59 * SEC]) {
+    const now = R + after
+    const limits = the1420Case(now)
+    assert.equal(limits.fiveHour.level, 'ok', `5-hour at R+${after / SEC} s`)
+    assert.deepEqual(fiveHourStopDue(boardAt(limits, now), []), [], `no 5-hour word at R+${after / SEC} s`)
+    // A stale 97% (under 100, over the line) turns no warn into full either.
+    const ninetySeven = limitsOf({ samples: [{ ...stale, fiveHour: 97 }], readings: [{ ...named, fiveHour: { used: 90, resetsAt: R } }], stops: [], seen: seenA(now), now })
+    assert.notEqual(ninetySeven.fiveHour.level, 'full', `97% at R+${after / SEC} s`)
+  }
+  // The board saw the app on another account then: no match, the sample keeps its own window.
+  const now = R + 30 * SEC
+  const onB = limitsOf({ samples: [stale], readings: [named], stops: [], seen: { app: B, from: R - 3 * HOUR, at: now }, now })
+  assert.equal(onB.fiveHour.level, 'full')
+})
+
+test('chat 1\'s review, finding 1: the week in its first minute, with no week stop word', () => {
+  const seen = now => ({ app: A, from: WEEK_R - DAY, at: now })
+  const reading = { at: WEEK_R - HOUR, fiveHour: null, week: { used: 99, resetsAt: WEEK_R }, account: A }
+  for (const after of [2 * SEC, 30 * SEC, 59 * SEC]) {
+    const now = WEEK_R + after
+    const limits = limitsOf({ samples: [{ at: WEEK_R + 434, fiveHour: null, week: 99 }], readings: [reading], stops: [], seen: seen(now), now })
+    assert.equal(limits.week.level, 'ok', `week at R+${after / SEC} s`)
+    assert.deepEqual(weekStopDue(boardAt(limits, now), []), [], `no week word at R+${after / SEC} s`)
+  }
+})
+
+/** The kept file written at `keptAt` and read back after a board restart (JSON, keptReadingsOf). */
+const restart = keptAt => keptReadingsOf(JSON.parse(JSON.stringify(keptReadings({ readings: [named], samples: [stale], stops: [], seen: seenA(keptAt), now: keptAt }))))
+
+test('a board restart: the kept file still holds the reading that named the reset, and the sample\'s window still ends there', () => {
+  const kept = restart(R + 258_331)
+  assert.ok(kept.some(one => one.fiveHour?.resetsAt === R && one.account === A), 'the reading that named the reset is kept with its account')
+  // After the restart the board sees the app anew (from the restart); the app's file still holds the stale sample.
+  const now = R + 2 * HOUR
+  const seen = { app: A, from: now - 30 * SEC, at: now }
+  const limits = limitsOf({ samples: [stale], readings: kept, stops: [], seen, now })
   assert.equal(limits.fiveHour.level, 'ok')
   assert.equal(limits.fiveHour.resetAt, R)
+})
+
+test('chat 1\'s review, finding 1: a board restart inside the first minute keeps the account the board saw with the sample', () => {
+  const kept = restart(R + 20 * SEC)
+  assert.ok(kept.some(one => one.bySample === true && one.seenAs === A), 'the sample is kept with the account the board saw')
+  const now = R + 2 * HOUR
+  const limits = limitsOf({ samples: [stale], readings: kept, stops: [], seen: { app: A, from: now - 30 * SEC, at: now }, now })
+  assert.equal(limits.fiveHour.level, 'ok')
+  assert.deepEqual(fiveHourStopDue(boardAt(limits, now), []), [])
+})
+
+test('chat 1\'s review, finding 3: the settle window\'s lower edge', () => {
+  // A sample exactly at the reset belongs to the window that ended there.
+  const now = R + 10 * MIN
+  assert.equal(limitsOf({ samples: [{ ...stale, at: R }], readings: [named], stops: [], seen: seenA(now), now }).fiveHour.level, 'ok')
+  // A reset named after the sample's own window (read 6 h later) never pulls the sample into it: the sample's window still ends 5 h after it.
+  const S = R + 434
+  const later = { at: S + 6 * HOUR, fiveHour: { used: 96, resetsAt: S + 6 * HOUR + 8 * MIN }, week: null, account: A }
+  const atLater = S + 6 * HOUR + MIN
+  const limits = limitsOf({ samples: [{ at: S, fiveHour: 100, week: null }], readings: [later], stops: [], seen: { app: A, from: R - 3 * HOUR, at: atLater }, now: atLater })
+  assert.equal(limits.fiveHour.level, 'warn')
+  assert.equal(limits.fiveHour.used, 96)
 })
