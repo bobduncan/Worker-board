@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import { gapsOf, parseHistory } from '../src/history.mjs'
-import { MINUTES_KEEP_MS, NO_PROOF_WHY, alarmsOf, dayLineOf, idleMinutesOf, interventionsOf, mergedOutbox, minuteKeeper, measuredOf, minuteOf, pausesOf, recordStability, tailLines, viewOf } from '../src/stability.mjs'
+import { ALARMS_VERSION, MINUTES_KEEP_MS, NO_PROOF_WHY, alarmsOf, dayLineOf, idleMinutesOf, interventionsOf, mergedOutbox, minuteKeeper, measuredOf, minuteOf, pausesOf, recordStability, tailLines, viewOf } from '../src/stability.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { turnCpu } from './loopCpu.mjs'
 
@@ -361,6 +361,10 @@ test('idle-with-work counts distinct whole minutes of the day: gaps, double line
 const X2 = parseItem(text('X2.md'))
 const X162 = parseItem(text('X162.md'))
 const X162_CLOSED = parseItem(text('X162-closed-after.md'))
+// B1728: X162's real close after its comeback says "No fault left" (a fault that is gone now): a real alarm by today's rule. The same
+// close as "No fault:" is a false one.
+const noFault = item => parseItem(text(item).replace(/closed: No fault left:/g, 'closed: No fault:'))
+const X162_NO_FAULT = noFault('X162-closed-after.md')
 const brief = alarms => ({ real: alarms.real, false: alarms.false, ids: alarms.ids, cameBack: alarms.cameBack })
 
 test('X2 (raised 24 Oct, came back 8 Nov 22:41, state fix) is a real alarm on 8 Nov, once, with its comeback; not on 9 Nov', () => {
@@ -375,14 +379,18 @@ test('X2 (raised 24 Oct, came back 8 Nov 22:41, state fix) is a real alarm on 8 
 
 test('X162 (raised 9 Nov 08:35, closed No fault 08:38, back 10:40) counts once on 9 Nov: real while open, false once a No fault close follows the comeback', () => {
   assert.deepEqual(brief(alarmsOf([X162], '2026-11-09')), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] })
-  assert.deepEqual(brief(alarmsOf([X162_CLOSED], '2026-11-09')), { real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] })
+  assert.deepEqual(brief(alarmsOf([X162_NO_FAULT], '2026-11-09')), { real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] })
+  // B1728: its real close "No fault left: ..." is real by today's rule (version 3), false only by version 2's.
+  assert.equal(ALARMS_VERSION, 3)
+  assert.deepEqual(brief(alarmsOf([X162_CLOSED], '2026-11-09')), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] })
+  assert.deepEqual(brief(alarmsOf([X162_CLOSED], '2026-11-09', 2)), { real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] })
   // A state closed whose only No fault close is BEFORE the comeback stays real.
   const stillClosed = parseItem(text('X162.md').replace('State: fix', 'State: closed'))
   assert.deepEqual(brief(alarmsOf([stillClosed], '2026-11-09')), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] })
   assert.deepEqual(brief(alarmsOf([X2, X162], '2026-11-09')), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] })
   // stability-row-clean (2026-11-11): the real ones by id, for the details' rows; a false one is left out.
   assert.deepEqual(alarmsOf([X162], '2026-11-09').realIds, ['X162'])
-  assert.deepEqual(alarmsOf([X162_CLOSED], '2026-11-09').realIds, [])
+  assert.deepEqual(alarmsOf([X162_NO_FAULT], '2026-11-09').realIds, [])
 })
 
 test('the shown closed lines follow the records on every pass: only their alarms change, never with an empty store', async () => {
@@ -399,15 +407,45 @@ test('the shown closed lines follow the records on every pass: only their alarms
     await recordStability({}, { dir, items: new Map([['X2', X2]]), clock: () => now })
     const [seven, eight] = await linesOf(file)
     assert.deepEqual(seven, { ...seventh, alarms: { real: 0, false: 0, ids: [], realIds: [], cameBack: [] } }, 'a shown line follows the records, at version 2 too')
-    assert.deepEqual(eight, { ...old, alarms: { real: 1, false: 0, ids: ['X2'], realIds: ['X2'], cameBack: ['X2'] }, alarmsVersion: 2 }, 'only the alarms and the version change')
+    assert.deepEqual(eight, { ...old, alarms: { real: 1, false: 0, ids: ['X2'], realIds: ['X2'], cameBack: ['X2'] }, alarmsVersion: ALARMS_VERSION }, 'only the alarms and the version change (B1728: a line without one gets today\'s)')
     // The 9th closes with X162 open (real); a later "closed: No fault" after its comeback turns it false on the next pass.
     await recordStability({}, { dir, items: new Map([['X2', X2], ['X162', X162]]), clock: () => now + 60_000 })
     assert.deepEqual(brief((await linesOf(file))[2].alarms), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] })
     const tenth = new Date(2026, 10, 10, 9, 0).getTime()
+    // B1728: its real "No fault left" close keeps it real on the 9th, a day without a version (today's rule)...
     await recordStability({}, { dir, items: new Map([['X2', X2], ['X162', X162_CLOSED]]), clock: () => tenth })
-    const [, , ninth] = await linesOf(file)
+    let [, , ninth] = await linesOf(file)
     assert.equal(ninth.closed, true)
-    assert.deepEqual(brief(ninth.alarms), { real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] }, 'the closed 9th follows the later No fault close')
+    assert.deepEqual([brief(ninth.alarms), ninth.alarmsVersion], [{ real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] }, ALARMS_VERSION], '"No fault left" is a real alarm')
+    // ... and a "No fault:" close turns it false at the next pass.
+    await recordStability({}, { dir, items: new Map([['X2', X2], ['X162', X162_NO_FAULT]]), clock: () => tenth + 60_000 });
+    [, , ninth] = await linesOf(file)
+    assert.deepEqual([brief(ninth.alarms), ninth.alarmsVersion], [{ real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] }, ALARMS_VERSION], 'the closed 9th follows the later No fault close')
+  } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+test('B1728: a day recorded with version 2 keeps the old rule over several passes, also after a later close; the go-live\'s day gets the new one, open and once closed', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'stability-version-'))
+  try {
+    const file = join(dir, 'stability.jsonl')
+    // The 9th, recorded before the change with version 2: X162 open, real.
+    const ninth = { day: '2026-11-09', idleWithWorkMinutes: 0, idleEstimated: false, interventions: [], unsure: [], alarms: { real: 1, false: 0, ids: ['X162'], realIds: ['X162'], cameBack: ['X162'] }, writtenAt: 1, closed: true, measured: true, pausedMinutes: 0, offMinutes: 0, alarmsVersion: 2 }
+    await writeFile(file, `${JSON.stringify(ninth)}\n`)
+    const tenth = new Date(2026, 10, 10, 9, 0).getTime()
+    // Closed later with "No fault left" (as the real X162): by version 2 that is false, and stays so pass after pass.
+    for (const at of [tenth, tenth + 60_000, tenth + 2 * 60_000]) {
+      await recordStability({}, { dir, items: new Map([['X162', X162_CLOSED]]), clock: () => at })
+      const [kept] = await linesOf(file)
+      assert.deepEqual([brief(kept.alarms), kept.alarmsVersion], [{ real: 0, false: 1, ids: ['X162'], cameBack: ['X162'] }, 2], 'version 2 keeps its rule')
+    }
+    // The go-live's day (the 10th, no version yet): X162 again, came back on it and closed "No fault left": real, now and once closed.
+    const back = parseItem(text('X162-closed-after.md').replace(/2026-11-09 10:(40|50)/g, '2026-11-10 09:$1').replace(/2026-11-09/g, '2026-11-10'))
+    await recordStability({}, { dir, items: new Map([['X162', back]]), clock: () => tenth + 3 * 60_000 })
+    const today = (await linesOf(file)).find(one => one.day === '2026-11-10')
+    assert.deepEqual(brief(today.alarms), { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] }, 'the go-live\'s day, open: today\'s rule')
+    await recordStability({}, { dir, items: new Map([['X162', back]]), clock: () => new Date(2026, 10, 11, 9, 0).getTime() })
+    const closedDay = (await linesOf(file)).find(one => one.day === '2026-11-10')
+    assert.deepEqual([closedDay.closed, brief(closedDay.alarms), closedDay.alarmsVersion], [true, { real: 1, false: 0, ids: ['X162'], cameBack: ['X162'] }, ALARMS_VERSION], 'closed, it gets version 3 and keeps today\'s rule')
   } finally { await rm(dir, { recursive: true, force: true }) }
 })
 
@@ -470,7 +508,7 @@ test('recordStability writes tonight\'s line; at the first pass of the next day 
     now = t(0, 1, 0, 6)
     const next = await recordStability({}, { dir, items: itemsOf(), clock: () => now })
     const [closed, fresh] = await linesOf(file)
-    assert.deepEqual(closed, { ...lastOfDay, closed: true, alarms: alarmsOf(incidents, TODAY), alarmsVersion: 2 }, 'closed once; its alarms counted anew once with the comeback rule')
+    assert.deepEqual(closed, { ...lastOfDay, closed: true, alarms: alarmsOf(incidents, TODAY), alarmsVersion: ALARMS_VERSION }, 'closed once; its alarms counted anew once with today\'s rule (B1728: version 3)')
     assert.equal(fresh.day, '2026-11-06')
     assert.equal(fresh.closed, false)
     assert.equal(fresh.interventions.length, 0)

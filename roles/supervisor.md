@@ -223,7 +223,9 @@ A note the board files for the person about an incident names it (`Incidents: X1
    - **No fault: a false alarm, or no fault left (B685)**: the board behaves as it should, the case was handled already with no step
      of its own, or it is one of "What is no incident" (above): close it, `work drop X<n>` with `why` (one line: what made
      it no fault). The board shows it closed and counts it as no fix needed; a sighting of a case newer than the close opens
-     it again as came back (an older one only counts). X104 and X105 were such: no fault left, closed with why.
+     it again as came back (an older one only counts). X104 and X105 were such: no fault left, closed with why. How the `why`
+     starts counts in the stability record (B1728): "No fault: ..." (or "No fault," "No fault." "No fault (" "obsolete: ...")
+     counts as a false alarm; "No fault left: ..." does not (there was a fault, gone now), nor any other words.
    - **A fault**: file its fix step, `work new` with `title` "Fix of X<n>: <what>", `activity` (the board's activity), the
      `goal` it serves when you know it, `text` (one or two lines: the evidence and why it is a fault) and `priority` fix (a
      fix for the worker board: first on the board's list). Never a `what`: the Advisor refines the step as any new step.

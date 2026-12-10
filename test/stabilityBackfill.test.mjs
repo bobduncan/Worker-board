@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { dayOf } from '../src/stability.mjs'
+import { ALARMS_VERSION, dayOf } from '../src/stability.mjs'
 import { mergeLines } from '../tools/stability-backfill.mjs'
 
 const TOOL = fileURLToPath(new URL('../tools/stability-backfill.mjs', import.meta.url))
@@ -55,6 +55,21 @@ test('the 3 days are closed and backfilled; idle is null (not known); rollback a
     assert.match(output, /^# resume-all: not known before/m)
     // The default target is the data folder's stability.jsonl.
     assert.deepEqual((await readFile(join(data, 'stability.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line).day), lines.map(line => line.day))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('B1728: a backfilled day counts by today\'s rule and carries its version: "No fault left" is real, "No fault:" false', async () => {
+  const { root, data, store } = await fixture()
+  try {
+    const closed = (id, why) => `Id: ${id}\nKind: incident\nTitle: an alarm\nState: closed\nSince: ${stamp(2, 11)}\nFirst seen: ${stamp(2, 10)}\n\n## History\n- ${stamp(2, 10)} server: opened by the rule stale\n- ${stamp(2, 11)} Supervisor: closed: ${why}\n`
+    await writeFile(join(store, 'X2.md'), closed('X2', 'No fault left: it went'))
+    await writeFile(join(store, 'X3.md'), closed('X3', 'No fault: the PC slept'))
+    const lines = linesOf(run(data, store))
+    assert.deepEqual(lines.map(line => line.alarmsVersion), [ALARMS_VERSION, ALARMS_VERSION, ALARMS_VERSION])
+    assert.equal(ALARMS_VERSION, 3)
+    assert.deepEqual(lines[1].alarms, { real: 2, false: 1, ids: ['X1', 'X2', 'X3'], realIds: ['X1', 'X2'], cameBack: [] })
   } finally {
     await rm(root, { recursive: true, force: true })
   }

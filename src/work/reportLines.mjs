@@ -8,7 +8,8 @@
 // its own in one of them is the old fault. B1714: twelve more readers (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md,
 // handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `roundOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
 // words in the other readers of a step's History"); B1715: entries 11 to 24 and 28 to 30 (takes, waits, hand-outs, finished times,
-// refines and hand-backs) ask them too, with `ownWordsOf` and `isTakeLine` below; entries 32 to 37 (asks and incidents) are a later step's.
+// refines and hand-backs) ask them too, with `ownWordsOf` and `isTakeLine` below. B1728: entries 32 to 37 (asks and incidents) ask
+// `routedToOf`, `cameBackAt`, `wordsOf` and `saysOf` (DESIGN.md, "Free words in the readers of asks and incidents").
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
@@ -276,3 +277,24 @@ export function givenToOf(line) {
   const chat = move === null || move.why === null ? null : GIVEN_TO_WHY.exec(move.why)?.[1].trim() ?? null
   return chat === null ? null : { at: move.at, chat }
 }
+
+/**
+ * B1728 (entry 32 of logs/b1642-other-patterns.md): the route the board gave an ask (api.mjs `makeAsk` and `routeAsk`: "server: autopilot:
+ * routed to <route>", keptLook.mjs `routedWords`), read whole: its words are exactly those, written by the board ("server"); the route,
+ * or null. Read by autopilot.mjs `isAutopilotRouted` and `routedAt`, and stepAsks.mjs (an ask kept for the recap). Before, " autopilot:
+ * routed to <word>" at the end of any line: another chat's question that joined the ask ("also from <chat>: ...") or a hand-over's why
+ * ("to the person: ...") could end so, and Autopilot took the ask for routed and left it, or gave it another routing time.
+ */
+const ROUTED_WORDS = /^autopilot: routed to (\w+)$/
+export const routedToOf = line => ownWordsOf(line, ROUTED_WORDS, 'server')?.[1] ?? null
+
+/**
+ * B1728 (entry 36, and stability.mjs COMEBACK_LINE: one rule for the three readers): an incident's "came back" as api.mjs `reportIncident`
+ * writes it, read whole: "came back (seen <n> times)", or with "; old case outlived its close" or "its fix" before the bracket closes. By
+ * any writer: the one that files the finding writes it (the board's rules as "server", the Supervisor's sweep as its own chat, whose
+ * name the project's settings give). Its time as written (seconds too), or null. Read by supervisor/incidents.mjs (when it was last
+ * found), supervisor/rules/watch.mjs `obsoleteWrong` and stability.mjs (the day it came back). Before, ": came back" anywhere: the why of a
+ * close ("closed: no fault: came back once") gave the incident a later found time, or filed a false obsolete-wrong.
+ */
+const CAME_BACK_WORDS = /^came back \(seen \d+ times(?:; old case outlived its (?:close|fix))?\)$/
+export const cameBackAt = line => (ownWordsOf(line, CAME_BACK_WORDS) === null ? null : LINE_HEAD.exec(String(line))?.[1] ?? null)

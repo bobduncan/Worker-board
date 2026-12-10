@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { boardCheckOf, doneMoveAt, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
+import { boardCheckOf, cameBackAt, doneMoveAt, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -2077,7 +2077,8 @@ function obsoleteWrong(view) {
     if (!Number.isFinite(closedAt) || view.now - closedAt > DAY) continue
     const id = idOf(item)
     if (kind === 'incident') {
-      const back = history.slice(at + 1).find(line => /:\s+came back\b/.test(line))
+      // B1728 (entry 36): its "came back" line read whole (reportLines.mjs `cameBackAt`); before, ": came back" anywhere, also in a close's why.
+      const back = history.slice(at + 1).find(line => cameBackAt(line) !== null)
       if (back === undefined) continue
       found.push({
         rule: 'obsolete-wrong', key: `obsolete-wrong ${id}`, subject: id,
