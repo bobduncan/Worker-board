@@ -198,27 +198,48 @@ export const browserEnv = (work, env = process.env) => {
 }
 
 /**
+ * F149b: the one rule for every browser the board starts (shootPage, tools/perf/video-probe, the tests that drive Edge themselves): a
+ * new folder `work` in the temp folder named `prefix`, its profile inside, and the browser's environment (browserEnv) with its TEMP
+ * made, so that removing `work` takes away all the browser left (Cr24 packages, cv_debug.log, Importer_* and msedge*BITS folders).
+ */
+export async function browserFolder(prefix, env = process.env) {
+  const work = await mkdtemp(join(tmpdir(), prefix))
+  const own = browserEnv(work, env)
+  await mkdir(own.TEMP, { recursive: true })
+  return { work, profile: join(work, 'profile'), env: own }
+}
+
+/**
  * Draws `html` (a page of its own) into the picture `out` over a headless browser with a temporary profile, closed in the
  * same run also when it fails (B266). `layoutScript` runs in the page and answers { width, height }: the size of the
  * picture; `url` loads that address instead of `html` (B695: the step probe measures a running page); `viewport` is the size the page is laid out in first. B677: the goal demo draws through it too.
  */
-export async function shootPage({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000 }) {
+export async function shootPage({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80 }) {
   if (browser === null) throw new Error('No Edge or Chrome found; name one in EVIDENCE_BROWSER.')
-  const work = await mkdtemp(join(tmpdir(), 'board-evidence-'))
-  const profile = join(work, 'profile')
+  const { work, env } = await browserFolder('board-evidence-')
+  let profile = join(work, 'profile')
   const page = join(work, 'evidence.html')
   if (url === undefined) await writeFile(page, html)
-  const env = browserEnv(work)
-  await mkdir(env.TEMP, { recursive: true })
   // 2026-11-13 (the rule browsers): no compat-layer relaunch, so this process stays the browser's parent (a relaunched Edge has a dead stub for one).
-  const child = spawn(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore', windowsHide: true, env })
+  const start = () => launch(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore', windowsHide: true, env })
+  let child = start()
   let socket
-  const deadline = setTimeout(() => socket?.close(), timeoutMs)
+  // F149b (chat 4's finding): the page's budget starts at the DevTools connection, not at the start: under load a file's second browser
+  // took up to 30 s to start and ate the page's own waits ("No picture"). The start keeps its own limits.
+  let deadline
   try {
     let port
-    for (let i = 0; i < 80 && port === undefined; i++) {
-      await sleep(250)
-      try { port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0].trim() } catch { /* not up yet */ }
+    for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
+      if (attempt === 2) {
+        // F149b: a start that failed is tried once more, with a fresh profile; the first browser and its profile end first.
+        closeLeft(child, profile)
+        profile = join(work, 'profile-2')
+        child = start()
+      }
+      for (let i = 0; i < startTries && port === undefined; i++) {
+        await sleep(250)
+        try { port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0].trim() } catch { /* not up yet */ }
+      }
     }
     if (port === undefined) throw new Error('The browser did not start.')
     let target
@@ -229,6 +250,7 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     if (target === undefined) throw new Error('The browser has no page.')
     socket = new WebSocket(target.webSocketDebuggerUrl)
     await new Promise((open, fail) => { socket.addEventListener('open', open); socket.addEventListener('error', () => fail(new Error('No DevTools connection.'))) })
+    deadline = setTimeout(() => socket.close(), timeoutMs)
     let id = 0
     const waiting = new Map()
     socket.addEventListener('message', event => {

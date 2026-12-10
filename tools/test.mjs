@@ -51,7 +51,7 @@ import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { fencePriority } from '../src/fencePriority.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
-import { startedDirectly } from './one-at-a-time.mjs'
+import { HOLD_MAX_MS, startedDirectly } from './one-at-a-time.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -147,11 +147,13 @@ const running = (pid) => {
 
 /**
  * F149, round 2: the one rule of a run that is over, for every root in `temp`: named as a run's root, not `own` (this run's), not kept
- * (KEEP_TEST_TEMP=1 marks its run.json `kept`), and its run's process (run.json `pid`) gone or not named. The start-of-run sweep adds
- * its age; test/cpuStartIdle.test.mjs stops what a killed run of its CPU job left in exactly these roots, never in a live run's (both
- * test slots share the temp folder). The paths, in the listing's order; none when `temp` cannot be read.
+ * (KEEP_TEST_TEMP=1 marks its run.json `kept`), and its run's process (run.json `pid`) gone or not named. F149b: a run.json that cannot
+ * be read or parsed (a read error other than ENOENT, or one being written) counts as a live run's; a root with no run.json at all counts
+ * as over only once it is older than a run may hold the queue's slot (HOLD_MAX_MS), since every run writes one first. The start-of-run
+ * sweep adds its own age; test/cpuStartIdle.test.mjs stops what a killed run of its CPU job left in exactly these roots, never in a live
+ * run's (both test slots share the temp folder). The paths, in the listing's order; none when `temp` cannot be read.
  */
-export function finishedRoots(temp, { list = readdirSync, read = readFileSync, alive = running, own = null } = {}) {
+export function finishedRoots(temp, { list = readdirSync, read = readFileSync, stat = statSync, alive = running, own = null, now = Date.now() } = {}) {
   let names = []
   try {
     names = list(temp)
@@ -164,8 +166,14 @@ export function finishedRoots(temp, { list = readdirSync, read = readFileSync, a
     let run = {}
     try {
       run = JSON.parse(read(join(path, RUN_FILE), 'utf8')) ?? {}
-    } catch {
-      // no run.json: a root whose run never wrote one
+    } catch (error) {
+      if (error?.code !== 'ENOENT') return false
+      // No run.json: a root of an older checkout's run, or one killed before it wrote one; over once past any run's hold.
+      try {
+        return now - stat(path).mtimeMs >= HOLD_MAX_MS
+      } catch {
+        return false
+      }
     }
     if (run.kept === true) return false
     return !(Number.isInteger(run.pid) && run.pid > 0 && alive(run.pid))
@@ -179,7 +187,7 @@ export function finishedRoots(temp, { list = readdirSync, read = readFileSync, a
  */
 export function sweepOldRoots(temp, { list = readdirSync, stat = statSync, read = readFileSync, remove = rmSync, now = Date.now(), alive = running } = {}) {
   const result = { removed: 0, held: [] }
-  for (const path of finishedRoots(temp, { list, read, alive })) {
+  for (const path of finishedRoots(temp, { list, read, stat, alive, now })) {
     try {
       if (now - stat(path).mtimeMs < OLD_ROOT_MS) continue
     } catch {
