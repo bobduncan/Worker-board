@@ -920,6 +920,17 @@ const parses = text => {
 }
 
 async function main(args) {
+  // F157 (testOwner's orphan board): a board its keeper runs (a channel to it: B142's canRestart, the same test as before) ends with
+  // its keeper. Node says 'disconnect' once: the listener is in place before the first await and before the first word to the
+  // keeper, and a channel already gone by now (the keeper ended while this file loaded) ends the board at once. Before, the
+  // listener came after the start's awaits, so a keeper that ended in that time left a board with no keeper. No board is meant to
+  // outlive its keeper (on Windows the keeper's board is in its job and ends with it anyway): a restart, the watcher and land.ps1
+  // each start a new keeper.
+  const canRestart = typeof process.send === 'function'
+  if (canRestart) {
+    if (!process.connected) process.exit(0)
+    process.on('disconnect', () => process.exit(0))
+  }
   const isDemo = args.includes('--demo')
   // Signals change 5 (2026-11-02): the page's token the keeper kept from the board before, taken out of the env first, before
   // anything is started (git, a game, a chat), so it goes no further than this process. A board its keeper started again
@@ -2574,11 +2585,8 @@ async function main(args) {
   const offSince = Number.isFinite(lastAlive) && startedAt - lastAlive > 3 * 60_000 ? lastAlive : null
 
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
-  // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
-  const canRestart = typeof process.send === 'function'
-  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
-  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
-  if (canRestart) process.on('disconnect', () => process.exit(0))
+  // a newer one. A board its keeper runs (canRestart, at main's top) can be started anew from its page; it ends when its keeper
+  // is gone (main's top, F157).
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
   // B454: a new server version is started by the board itself at a safe moment (src/selfUpdate.mjs): what it waits for
