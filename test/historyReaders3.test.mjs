@@ -12,6 +12,7 @@ import { alarmsOf } from '../src/stability.mjs'
 import { isAutopilotRouted, isBoardRoutedPerson, routedAt } from '../src/work/autopilot.mjs'
 import { decidedTodayOf } from '../src/work/lists.mjs'
 import { cameBackAt, routedToOf } from '../src/work/reportLines.mjs'
+import { freedAsksOf } from '../src/work/stepAsks.mjs'
 import { item, line, mapOf, MIN, NOW, ago, placed } from './work/historyLines.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 
@@ -74,6 +75,13 @@ test('32: what the board then does: a board-routed person ask is judged anew onl
   assert.equal(isBoardRoutedPerson(quoted), false)
 })
 
+test('32, read a second time (stepAsks.mjs): a look kept for the recap later frees its step only by the board\'s own route line', () => {
+  const stepB1 = item({ Id: 'B1', Kind: 'step', Title: 'Step B1', State: 'in progress', Since: stamp(ago(400)) })
+  const look = last => ask('Q1', [asked, last], { Of: 'B1', Asks: 'look' })
+  assert.deepEqual(freedAsksOf(mapOf(stepB1, look(line(100, 'server', 'autopilot: routed to recap'))), stepB1), [{ id: 'Q1', since: stamp(ago(100)) }])
+  for (const who of ['Digger', 'person']) assert.deepEqual(freedAsksOf(mapOf(stepB1, look(line(100, who, 'autopilot: routed to recap'))), stepB1), [], who)
+})
+
 // -- 35: decided for the person today ----------------------------------------------------------------------------------------------
 
 test('35: an answered refine question whose last line is the board\'s "took the advice" counts as decided today; the person\'s quote does not', () => {
@@ -108,8 +116,10 @@ test('36: "came back" in a close\'s why, a re-key, a hand-over or the person\'s 
     assert.equal(incidentsOf(mapOf(found), NOW)[0].foundAt, Date.parse('2026-11-01T09:00:00'), one)
     assert.deepEqual(alarmsOf([found], day).ids, [], one)
   }
-  assert.equal(cameBackAt(line(10, 'server', 'came back (seen 3 times) and more')), null)
-  assert.equal(cameBackAt(line(10, 'server', 'came back')), null)
+  for (const words of ['came back (seen 3 times) and more', 'came back', 'came back once more']) {
+    assert.equal(cameBackAt(line(10, 'server', words)), null, words)
+    assert.deepEqual(alarmsOf([incident('X1', [line(10, 'server', words)], { 'First seen': '2026-11-01 09:00' })], day).ids, [], `a day's comeback: ${words}`)
+  }
 })
 
 test('36: obsolete-wrong: a close from the obsolete check followed by the board\'s "came back" is one finding; a later close or answer that says so is none', () => {
