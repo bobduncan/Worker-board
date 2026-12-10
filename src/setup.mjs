@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 
 import { appFolder } from './config.mjs'
+import { claudeHomeOf } from './projectPaths.mjs'
 
 /** The Workers mod's name, and the name of the board's marketplace that holds it (`mods/.claude-plugin`). */
 export const MOD = 'workers'
@@ -200,7 +201,7 @@ async function boardVersion(modsDir) {
 
 /** B319: the app's list of installed plugins: in the person's `.claude` folder, or where CLAUDE_CONFIG_DIR says. */
 export function pluginsFile(env = process.env) {
-  return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'plugins', 'installed_plugins.json')
+  return join(claudeHomeOf(env, homedir()), 'plugins', 'installed_plugins.json')
 }
 
 /**
@@ -224,7 +225,7 @@ export function installedVersion(text) {
 
 /** B319: the app's list of the marketplaces it knows, beside its list of installed plugins. */
 export function marketsFile(env = process.env) {
-  return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'plugins', 'known_marketplaces.json')
+  return join(claudeHomeOf(env, homedir()), 'plugins', 'known_marketplaces.json')
 }
 
 /**
