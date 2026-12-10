@@ -277,7 +277,7 @@ test('place 8, an incident that waits for the Supervisor\'s judgment: a line of 
   const state = { chats: [], advisor: null, supervisorChat: supervisor }
   const lines = waitsFor({ state, outbox: [judgeWord], items })
   assert.deepEqual(Object.keys(lines).sort(), ['j1#X1', 'j1#X2', 'j1#X3', 'j1#X5'], 'X4 came back after the word: it waits for the next one')
-  assert.deepEqual([lines['j1#X1'].state, lines['j1#X1'].lead, lines['j1#X1'].rest], ['done', `Done ${hhmm(at(2))}`, 'false alarm: no fault left'])
+  assert.deepEqual([lines['j1#X1'].state, lines['j1#X1'].lead, lines['j1#X1'].rest], ['done', `Done ${hhmm(at(2))}`, 'closed: no fix needed'])
   assert.deepEqual([lines['j1#X2'].lead, lines['j1#X2'].rest], [`Done ${hhmm(at(1))}`, 'went by itself'])
   assert.deepEqual([lines['j1#X3'].rest, lines['j1#X3'].link], ['fix step B40', { step: 'B40', text: 'See B40 →' }])
   assert.deepEqual([lines['j1#X5'].state, lines['j1#X5'].place, lines['j1#X5'].about, lines['j1#X5'].command, lines['j1#X5'].word], ['sent', 'judge', 'X5', 'judge', 'j1'])
@@ -311,7 +311,7 @@ test('place 8, an incident that waits for the Supervisor\'s judgment: a line of 
   assert.deepEqual([both['j1#X1'].state, both['j1#X1'].lead], ['sent', `Supervisor's turn ended at ${hhmm(at(50))} without it`])
   // Once judged (or ended by code) it is Done, whichever word names it.
   const judged = waitsFor({ state, outbox: [older, elsewhere], items: new Map([['X1', incident('X1', 'closed', at(1))], ['X2', waiting.get('X2')]]) })
-  assert.deepEqual([judged['j1#X1'].state, judged['j1#X1'].rest], ['done', 'false alarm: no fault left'])
+  assert.deepEqual([judged['j1#X1'].state, judged['j1#X1'].rest], ['done', 'closed: no fix needed'])
 })
 
 test('every place: the word taken by its chat while its turn on it runs reads "<Chat> is on it · since <the turn>"', () => {

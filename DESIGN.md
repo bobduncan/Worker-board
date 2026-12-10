@@ -5568,7 +5568,9 @@ own: the Supervisor does not file incidents from them.
      reached in the 5 min before is NOT an intervention (a false one would count a fix that never was): it goes to `unsure` as `woke-outside`
      with why "no record shows who started it (the person, a chat's message or the app)".
   3. `alarms`: the incidents (`X*.md`) raised in the day (`First seen`, else `Since`): `real` and `false`, with their ids. FALSE is
-     State `closed` with a History line "closed: No fault" or "closed: obsolete", and nothing else. Everything else is real,
+     State `closed` with a History line "closed: No fault" or "closed: obsolete", and nothing else: B1728 (chat 1's decision of 2026-12-01)
+     those as the close's whole first words, followed by ":", ",", ".", " (" or the line's end, in any case, so "No fault left: ..." (a fault
+     that is gone now) and "obsolete config value was the cause: ..." are real. Everything else is real,
      an incident that went `gone` by itself included (a real problem that went away). On 2026-11-05: X154-X161 = 8 real, 0 false.
 - **Unsure**: what the records cannot tell apart is listed in the line's `unsure` `[{ at, kind, what, why }]`, never guessed and
   never counted (a lone start with no proof of who started it; an interrupted chat going on by itself or typed into; a chat the
@@ -5588,10 +5590,21 @@ own: the Supervisor does not file incidents from them.
 - **Comebacks count (2026-11-09, the person's yes)**: an incident belongs to a day when its `First seen` (else `Since`) is that
   day OR a History line of that day says `came back` (the server writes "came back (seen N times)"); each counts once a day, and
   `alarms.cameBack` lists the ids that came back. A comeback is real unless a "closed: No fault" or "closed: obsolete" line comes
-  AFTER the day's last comeback (a close before it was undone). `alarms.realIds` lists the real ones by id (stability-row-clean), for the page's details. The alarms of the 14 shown closed lines follow the records on every pass (`alarmsVersion: 2`;
+  AFTER the day's last comeback (a close before it was undone). `alarms.realIds` lists the real ones by id (stability-row-clean), for the page's details. The alarms of the 14 shown closed lines follow the records on every pass (`alarmsVersion`, since B1728 3;
   only `alarms` changes, so a day that closed with an incident open turns false once a later "closed: No fault" follows its
   comeback; skipped when the store gave no items). X2 came back 8 Nov 22:41,
   X162 on 9 Nov 10:40 (it was closed No fault at 08:38, so the comeback is real).
+- **alarmsVersion 3 (B1728)**: only "No fault" and "obsolete" as a close's whole first words make a false alarm (above). The person wanted
+  only days from the go-live on to change, but the 14 shown days are counted again at every pass: a day recorded with `alarmsVersion: 2`
+  keeps version 2's rule ("closed: No fault" or "closed: obsolete" and anything after, "No fault left" too), also when one of its incidents
+  is closed later; every other day (the go-live's own, which had no version yet, and any after) counts by the new rule and carries 3. On
+  2026-12-10 all 14 recorded days had 2: none changed (logs/b1728/answers-summary.txt). With the new rule on every day, 12 earlier days would
+  have changed (17 incidents closed "No fault left"). `tools/stability-backfill.mjs` makes lines only for days without one: it counts them
+  by today's rule and writes its version. The comeback line is read whole (`cameBackAt`, the one rule with incidents.mjs and watch.mjs).
+  An accepted cost (chat 1's review): a rollback of this change after its go-live would run the old code, which counts every shown day
+  by version 2 and writes 2, so the days counted by 3 until then would turn back to version 2's numbers for good (they then look like
+  recorded version 2 days). No code guards against it; only the "No fault left" closes of those days would change.
+  The wait line of an incident the Supervisor closed says "closed: no fix needed" (waitLine.mjs), no longer "false alarm: no fault left".
 - **The page row** (stability-row-clean, 2026-11-11; the person: "this UI sucks. i didnt specifically ask for this weird line"):
   one muted line, "Stability today · fixes by hand N · real alarms N · idle with work N min", plain labels with numbers (the
   hover of each lists today's items), and a "details" link at the right. No dot, no sparkline, no target, no "not measured"
@@ -10153,7 +10166,8 @@ goal's recap). It extends Partner answers (2026-10-19), still with no blanket ap
    without advice → back to the Advisor; one under no step → person); a worker's or the main chat's decide, or look with
    options or advice → partner; the rest → person.
 3. **The sweep** (the work API's `autopilot`, at each refresh, and at once when switched on): while on, every open ask with
-   no route (or a bare `Route: person`) gets its `Route` and one History line `autopilot: routed to <who>`, once; a refine
+   no route (or a bare `Route: person`) gets its `Route` and one History line `autopilot: routed to <who>`, once (B1728: read as the
+   board's own line, whole, reportLines.mjs `routedToOf`; never those words at the end of a joined question or a hand-over's why); a refine
    question gets none (its step's refine goes on). A route to the partner sets `Filed` to the route's time, so the
    partner's 30 minutes start then. Whatever the setting, what was routed runs its course: `advice` is answered with the
    advice as the person's pick (`<letter>: <option words>`, `Answered by: autopilot`, the line in the partner's note of
@@ -10538,7 +10552,11 @@ still stands`). The unstarted steps of the goal (new, refined, queued) are named
 ask comes back to the person with a `still stands` line; the note is filed to main as any note. (4) Nobody does any of this within 60
 minutes of the board's RUNNING time (`src/work/askHold.mjs` `heldAsksDue`, off time left out as `offMsOf` counts it, never while the person pauses):
 the server's `holds-ended` action (only while something is held, and only with the board running: not while pausing or resuming), called in `reconcilePass`, sends the ask back to the PERSON (`Route: person`, `Since` and `Filed` restamped so no old route's clock fires at once; Autopilot's sweep judges it anew) with a quiet line `not re-checked by <chat> since your
-words at HH:MM`. A released ask is never held again by later words; a re-ask is a new ask.
+words at HH:MM`. A released ask is never held again by later words; a re-ask is a new ask. B1728: the hold's History line ("held: the
+person's words at HH:MM on B<n> may change this") and the release's ("hold ended: <chat> did not re-check it in 60 minutes of the board's
+running time", "hold lifted: <chat> says it still stands", askHold.mjs `holdEndedHistory`, `holdLiftedHistory`) are read as the line's
+own words, whole, right after the writer's name, by any writer; words that joined the ask with those words neither release it nor move
+its hold's time (part "Free words in the readers of asks and incidents").
 
 **Tests.** `test/work/wordsRecheck.test.mjs` (mutants: no Filed guard, a side chat allowed every action, no word to the chat, 1 minute instead of 60,
 no pause skip, `where` not required, the step window's rows gone: each fails it).
@@ -12415,7 +12433,8 @@ in one commit.
   step's History" below. B1715 did the rest of the step readers ("Free words in the readers of takes, waits, hand-outs, ends and
   refines"), and its early core review found three more and moved them too (goliveLine.mjs `leftLineByHistory`, the copies of "went
   done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). No step reader known on 2026-12-10 is left on a pattern of its own;
-  the asks' and incidents' readers (entries 32 to 37) wait for a later step.
+  B1728 did the asks' and incidents' readers (entries 32 to 37): "Free words in the readers of asks and incidents". Nothing of the list
+  is left unchanged.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
   checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
   report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.
@@ -12532,8 +12551,8 @@ and none changed a result: every reader below gives the same answer before and a
   26. stepAsks.mjs `refineAsksOf`: an answer's line is the words "<id> answered" exactly. Failing: "Main: no longer waits for: Q12
      answered" after the last round makes a folded answer count as new: a ready step not handed out ("waits for the partner to fold in
      the answer to Q12") and a refine word to the Advisor for nothing.
-- **Still to come** (a later step): entries 32 to 37 on asks and incidents. Entries 11 to 24 and 28 to 30, and refineGate.mjs's copies
-  of the round rule, are B1715's (the next part).
+- **Done since**: entries 11 to 24 and 28 to 30, and refineGate.mjs's copies of the round rule, are B1715's (the next part); entries 32 to
+  37 on asks and incidents are B1728's ("Free words in the readers of asks and incidents").
 - **Tests**: `test/work/historyReaders.test.mjs`: each reader's real line counts (the board's own lines by the real calls: a cut, a stuck
   check's run again, the re-run's start and failure), each kind of free words with the reader's words alone, at the start, in the middle
   and at the end does not, the board's words by another writer do not, and what each reader then does (the net's incident, where an ask
@@ -12606,13 +12625,49 @@ answer before and after, for every step (logs/b1715/compare-*.txt), and the old 
   passed ...") are written by the checker (a worker, the partner, the person, the board's re-file), so no writer is asked there; only the
   person's verdict on a step already done or a chat's name could start the same. refineGate.mjs `ANSWERED` and parked.mjs `RECORD_LINE` read
   the board's words at the start and go on with the board's own ("Q12 answered by the partner"): left as they are.
-- **Not changed**: what each reader does with a line that counts; entries 32 to 37 (asks and incidents, a later step).
+- **Not changed**: what each reader does with a line that counts. Entries 32 to 37 (asks and incidents) are B1728's, the next part.
 - **Tests**: `test/work/historyReaders2.test.mjs` (with `historyLines.mjs`, the free-word kinds both files share): each reader's real lines
   (the board's own by the words its calls write: `parkWords`, `inLineWords`, the sent-back and estimate words, the stop's give-back), every
   kind of free words with the reader's words alone, at the start, in the middle and at the end, the board's words by another writer, and
   what the reader answers (a row's "since", the builders, a task offered again, a stopped step and its former worker, a parked step, the
   gives, the line's wait, the estimate, the finished times, a reopen, a refine's clock, the nearly finished, a follow-up, a refine sent
   back, the page's status line, the carried migration line, refineGate's rules beside reportLines.mjs, a check line by another writer).
+
+## Free words in the readers of asks and incidents (B1728, 2026-12-10)
+
+An ask's or an incident's History holds the board's own lines and free words: a question another chat joined to the ask ("also from
+<chat>: ..."), a hand-over's why ("to the person: ..."), an answer, a withdrawal, the why of a close or a re-key. Six readers looked for
+the board's words anywhere in a line (entries 32 to 37 of logs/b1642-other-patterns.md), and stability.mjs's false alarms took any close
+that began "No fault". Now each reads the board's own line whole, with reportLines.mjs's functions:
+
+- **32** autopilot.mjs `isAutopilotRouted`, `routedAt` and stepAsks.mjs's kept look (the same line read a second time): `routedToOf`, the
+  words exactly "autopilot: routed to <route>", writer "server" (api.mjs `makeAsk` and `routeAsk`, the only writers).
+- **33, 34** askHold.mjs `wasReleased` and the hold's time (`heldAtMs`, `heldAtMinute`): the line's own words (`wordsOf`), whole, as
+  `holdEndedHistory`, `holdLiftedHistory` and `holdHistory` write them, by any writer: the board's pass, the chat that says "still
+  stands", the chat that relays the person's words (B1666 kept that: "laptop Main" wrote the store's one hold line).
+- **35** lists.mjs `decidedTodayOf`: the last line is the board's "autopilot: took the advice" (`saysOf`, writer "server"), never the
+  person's answer that quotes it.
+- **36** incidents.mjs (when it was last found), watch.mjs `obsoleteWrong` and stability.mjs's comebacks: one rule, `cameBackAt`, the
+  words exactly "came back (seen N times)" or with "; old case outlived its close" or "fix", by any writer: whoever filed the finding
+  writes it (the board's rules as "server", the Supervisor's sweep as its own chat, a name the settings give; 8 real lines of 24 Oct
+  are the Supervisor's).
+- **37** api.mjs's "old case still standing (...)", written once: by the line's own words, whole; before, any line that ended so (a
+  close's why) kept the board from writing it.
+- **False alarms**: stability.mjs, alarmsVersion 3 (part "Stability", above).
+- **Compared on the live store** (read-only, logs/b1728/: `lines.mjs` and `answers.mjs` on main and on the branch): 1,080 asks and 284
+  incidents. Every line of 32 to 37 that the old patterns took the new ones take too, and no other (398, 1, 1, 63, 107 and 18 lines);
+  every reader's answer for every ask and incident is the same (routes and their times, release, hold time, decided today on 52 days,
+  when each incident was found). Only the false alarms differ: 18 closes "No fault left" are real now, which changes no recorded day.
+- **Failing would look like**: an ask that waits for nobody, or is not held for the person's newer words, because of words in another
+  chat's question; an incident found later than it was, or a false obsolete-wrong; or the opposite, a real route, hold, release or
+  came-back line no longer seen (an ask routed twice, a hold that never ends, an incident's found time stuck at its opening).
+- **Not changed**: what each reader does with a line that counts, and tools/replay-asks.mjs (run by hand only). A chat's name in "hold
+  ended: <chat> ..." is the board's (the ask's owner).
+- **Tests**: `test/historyReaders3.test.mjs` (each reader's real line, every kind of an ask's or incident's free words with the reader's
+  words alone, at the start, in the middle and at the end, by a chat, the person and the board, and what the board then does; the false
+  alarm rule with all real closes, names stood in for), `test/historyReaders3Real.test.mjs` (holds, releases and the old case by the work
+  API's own calls), and `test/stability.test.mjs` (a version 2 day keeps its numbers over passes after a later close; the go-live's day
+  counts by version 3, open and closed).
 
 ## F131: a long `yield:` job keeps its results (2026-12-01, chat 2; chat 1's plan and decisions)
 
