@@ -12,6 +12,10 @@
 // - Test files that do not import those two keep the person's values (npm, Edge, codex, PowerShell). One that imports server.mjs or
 //   start-board.mjs (to test a part of it) runs testAppsHome too: its own process, and all it starts, then has these folders in Temp.
 // - src/config.mjs searches with appEnv(env) and refuses a folder found outside Temp under test (outsideWords): the guard.
+// - B1811: the same swap gives CLAUDE_CONFIG_DIR <that folder>/claude and CODEX_HOME <that folder>/codex, so a test board never reads the
+//   person's ~/.claude (allow rules, stored routines, the plugin lists, a project's chat transcripts: src/projectPaths.mjs claudeHomeOf is the one
+//   rule) or ~/.codex (a picture job's login copy), and findCodex (src/codex.mjs) takes no Codex, from the settings or the PATH, outside
+//   Temp. A real board (no marker) is unchanged: it reads CLAUDE_CONFIG_DIR and CODEX_HOME only where the person set them.
 // What it cannot see: a test that starts a board with an environment of its own without these variables (test/testApps.test.mjs
 // looks at every start of a board in test/), and HOME on a Mac or Linux, which it leaves alone: there the guard fails such a board.
 import os from 'node:os'
@@ -21,8 +25,13 @@ import { isAbsolute, join, relative, resolve } from 'node:path'
 export const TEST_APPS = 'WORKER_BOARD_TEST_APPS'
 /** The folder of the boards of a direct `node --test` run, in Temp. */
 export const FALLBACK = 'worker-board-test-apps'
-/** The variables that lead to the app's folders on Windows. */
-export const APP_VARS = ['APPDATA', 'LOCALAPPDATA']
+/**
+ * The variables a test board gets a folder of its own for, each with the sub folder in the board's test home: the app's folders on
+ * Windows (B1789) and, B1811, the person's Claude folder (CLAUDE_CONFIG_DIR, read by src/projectPaths.mjs claudeHomeOf) and Codex home
+ * (CODEX_HOME, read by src/codex.mjs userCodexHome).
+ */
+export const HOME_VARS = [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local'], ['CLAUDE_CONFIG_DIR', 'claude'], ['CODEX_HOME', 'codex']]
+export const APP_VARS = HOME_VARS.map(([name]) => name)
 
 const valueOf = (env, name) => Object.entries(env ?? {}).find(([key]) => key.toUpperCase() === name)?.[1]
 const filled = value => typeof value === 'string' && value !== ''
@@ -50,7 +59,7 @@ export function baseOf(env) {
 export const homeOf = (env, pid) => join(baseOf(env), String(pid))
 
 /**
- * `env` with APPDATA and LOCALAPPDATA under `home` (Roaming, Local), each only where it points outside Temp (or is not set) or into
+ * `env` with APPDATA, LOCALAPPDATA, CLAUDE_CONFIG_DIR and CODEX_HOME (HOME_VARS, B1811) under `home` (Roaming, Local, claude, codex), each only where it points outside Temp (or is not set) or into
  * another process's folder in baseOf(env) (one owner per folder: a board its launcher started never works in the launcher's folder,
  * which the launcher removes at its exit); the same object when it is no test's. A name in another letter case is replaced, not
  * doubled. PURE.
@@ -61,7 +70,7 @@ export function appEnv(env, { pid = process.pid, platform = process.platform } =
   const base = baseOf(env)
   const home = homeOf(env, pid)
   const out = { ...env }
-  for (const [name, part] of [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local']]) {
+  for (const [name, part] of HOME_VARS) {
     const now = valueOf(env, name)
     const own = filled(now) && isInside(now, temp, platform) && (!isInside(now, base, platform) || isInside(now, home, platform))
     if (own) continue

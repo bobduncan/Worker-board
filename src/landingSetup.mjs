@@ -8,6 +8,7 @@
 import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
+import { claudeHomeOf } from './projectPaths.mjs'
 import { FORCE_PUSH_DENY, allowCodeJobs, withAllowRules, withDenyRules } from './codeJobs.mjs'
 
 /** The word that stands for Claude Code's own autoMode lines in a list. */
@@ -74,9 +75,9 @@ const stamp = at => `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDat
  * `settings.json.bak-<time>` first, byte for byte (`backup` says where); nothing is written, and no backup made, when every line is
  * there already. `home` has no default here: a caller says whose home it is.
  */
-export async function addAutoMode({ home, lines, now = new Date(), fs = FILES }) {
+export async function addAutoMode({ home, lines, now = new Date(), env = process.env, fs = FILES }) {
   if (typeof home !== 'string' || home === '') throw new Error('addAutoMode needs the home folder it writes into (it never takes the real one by itself)')
-  const file = join(home, '.claude', 'settings.json')
+  const file = join(claudeHomeOf(env, home), 'settings.json') // B1811: the one rule (CLAUDE_CONFIG_DIR, else <home>/.claude)
   const raw = await fs.readFile(file).catch(error => (error?.code === 'ENOENT' ? null : undefined))
   if (raw === undefined) return { ok: false, why: 'your Claude settings.json cannot be read' }
   const next = withAutoMode(raw === null ? '' : raw.toString('utf8'), lines)
@@ -99,10 +100,10 @@ const textOf = async (file, fs) => (await fs.readFile(file, 'utf8').catch(error 
  * What setup would write, as lines to show, reading the files and writing none: the project's allow rules for the board's
  * routine jobs (`codeTools`), the deny rules, the landing script's allow rules, and the autoMode lines of `home`'s Claude settings.
  */
-export async function describeSetup({ project, board, port = null, trial = null, home, codeTools = [], fs = FILES }) {
+export async function describeSetup({ project, board, port = null, trial = null, home, codeTools = [], env = process.env, fs = FILES }) {
   if (typeof home !== 'string' || home === '') throw new Error('describeSetup needs the home folder it reads')
   const local = join(project, '.claude', 'settings.local.json')
-  const settings = join(home, '.claude', 'settings.json')
+  const settings = join(claudeHomeOf(env, home), 'settings.json')
   const lines = [`The project's settings, ${local}:`]
   const localText = await textOf(local, fs)
   const part = (rules, withRules, what) => {
