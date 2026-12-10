@@ -188,6 +188,16 @@ function closeLeft(child, profile) {
 }
 
 /**
+ * F153: the browser's environment: `env` with its temporary folder inside the shot's own `work` folder. A fresh headless Edge or Chrome
+ * unpacks its built-in extensions through the TEMP it inherits and leaves each package there ("Cr24" GUID .tmp files, about four a shot:
+ * 12,282 in the PC's Temp on 2026-12-10); in `work` they go when the shot removes it. PURE.
+ */
+export const browserEnv = (work, env = process.env) => {
+  const temp = join(work, 'tmp')
+  return { ...env, TEMP: temp, TMP: temp, TMPDIR: temp }
+}
+
+/**
  * Draws `html` (a page of its own) into the picture `out` over a headless browser with a temporary profile, closed in the
  * same run also when it fails (B266). `layoutScript` runs in the page and answers { width, height }: the size of the
  * picture; `url` loads that address instead of `html` (B695: the step probe measures a running page); `viewport` is the size the page is laid out in first. B677: the goal demo draws through it too.
@@ -198,8 +208,10 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
   const profile = join(work, 'profile')
   const page = join(work, 'evidence.html')
   if (url === undefined) await writeFile(page, html)
+  const env = browserEnv(work)
+  await mkdir(env.TEMP, { recursive: true })
   // 2026-11-13 (the rule browsers): no compat-layer relaunch, so this process stays the browser's parent (a relaunched Edge has a dead stub for one).
-  const child = spawn(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore', windowsHide: true })
+  const child = spawn(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore', windowsHide: true, env })
   let socket
   const deadline = setTimeout(() => socket?.close(), timeoutMs)
   try {
