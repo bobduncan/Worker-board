@@ -3,13 +3,14 @@
 // beside its target below. Without a reference only the ticked list. It knows nothing of the game.
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { deflateSync } from 'node:zlib'
 
-import { evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence } from '../tools/evidence.mjs'
+import { browserEnv, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, shootPage } from '../tools/evidence.mjs'
+import { tempDir } from './tempDir.mjs'
 
 /** A plain PNG of one colour, made here so the test needs no picture files. */
 function png(width, height, [r, g, b]) {
@@ -165,4 +166,25 @@ test('B369: a point only the person can judge is marked ask: its own colour, "fo
   assert.notEqual(colourOf('ask'), colourOf('pass'), 'not green')
   assert.notEqual(colourOf('ask'), colourOf('fail'), 'not red')
   assert.match(evidenceHtml({ step: 'B4', title: 't', points: [{ text: 'x', verdict: 'pass' }], height: 720 }), /1 of 1 agreed points pass/)
+})
+
+test('F153: the browser\'s temporary folder is inside the shot\'s own folder', () => {
+  const env = browserEnv(join('W', 'board-evidence-x'), { PATH: 'p', TEMP: 'T', TMP: 'T' })
+  assert.deepEqual(env, { PATH: 'p', TEMP: join('W', 'board-evidence-x', 'tmp'), TMP: join('W', 'board-evidence-x', 'tmp'), TMPDIR: join('W', 'board-evidence-x', 'tmp') })
+})
+
+test('F153: a shot leaves no browser files in the temporary folder it was started under', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
+  const temp = await tempDir(t, 'f153-shot-')
+  const keep = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR }
+  t.after(() => {
+    for (const [key, value] of Object.entries(keep)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
+  process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp
+  const out = join(temp, 'shot.png')
+  await shootPage({ browser, html: '<p>F153</p>', layoutScript: '({ width: 200, height: 100 })', out })
+  assert.ok((await readFile(out)).length > 0)
+  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'no Cr24 .tmp packages, no board-evidence- folder')
 })
