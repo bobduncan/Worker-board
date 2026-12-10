@@ -379,23 +379,58 @@ test('F156 (a): a heartbeat whose rename Windows refuses while a reader holds th
   const took = takeLock(file, { by: 'chat 4', branch: 'f156', pid: 7, now: NOW - MIN })
   const busy = code => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
   let calls = 0
-  // The watcher's read holds the lock for the first two tries (EPERM, then EBUSY); the third goes through.
-  const beat = refreshLock(file, took.token, NOW, 'land', { rename: (from, to) => { calls += 1; if (calls <= 2) throw busy(calls === 1 ? 'EPERM' : 'EBUSY'); renameSync(from, to) } })
-  assert.deepEqual([beat.ok, calls], [true, 3])
+  let waits = []
+  const wait = ms => { waits.push(ms) }
+  // The watcher's read holds the lock for the first two tries (EPERM, then EBUSY); the third goes through, after waits of 25 and 50 ms.
+  const beat = refreshLock(file, took.token, NOW, 'land', { wait, rename: (from, to) => { calls += 1; if (calls <= 2) throw busy(calls === 1 ? 'EPERM' : 'EBUSY'); renameSync(from, to) } })
+  assert.deepEqual([beat.ok, calls, waits], [true, 3, [25, 50]])
   assert.deepEqual([JSON.parse(readFileSync(file, 'utf8')).phase, JSON.parse(readFileSync(file, 'utf8')).at], ['land', new Date(NOW).toISOString()])
   const temps = () => readdirSync(dirname(file)).filter(name => name.endsWith('.tmp'))
   assert.deepEqual(temps(), [])
   // A refusal that lasts: six tries, then the error, the lock as it was, no temp file left.
   calls = 0
-  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { rename: () => { calls += 1; throw busy('EACCES') } }), /EACCES/)
-  assert.equal(calls, 6)
+  waits = []
+  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { wait, rename: () => { calls += 1; throw busy('EACCES') } }), /EACCES/)
+  assert.deepEqual([calls, waits], [6, [25, 50, 75, 100, 125]])
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).at, new Date(NOW).toISOString())
   assert.deepEqual(temps(), [])
   // Another error is no wait: it throws at once.
   calls = 0
-  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { rename: () => { calls += 1; throw busy('ENOSPC') } }), /ENOSPC/)
-  assert.equal(calls, 1)
+  waits = []
+  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { wait, rename: () => { calls += 1; throw busy('ENOSPC') } }), /ENOSPC/)
+  assert.deepEqual([calls, waits], [1, []])
   assert.deepEqual(temps(), [])
+  // Chat 1's review, finding 1: a landing that breaks the lock during a wait keeps it. The next try sees it is no longer ours: no
+  // rename over it, the answer names the new holder, and the temp file is gone.
+  calls = 0
+  const breaker = { by: 'chat 2', branch: 'other', at: new Date(NOW + 2 * MIN).toISOString(), since: new Date(NOW + 2 * MIN).toISOString(), phase: 'gate', pid: 9 }
+  const lost = refreshLock(file, beat.token, NOW + MIN, null, { wait: () => writeFileSync(file, JSON.stringify(breaker)), rename: () => { calls += 1; throw busy('EPERM') } })
+  assert.equal(calls, 1)
+  assert.equal(lost.ok, false)
+  assert.match(lost.why, /^the landing lock was taken over by chat 2 \(other, since /)
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), breaker)
+  assert.deepEqual(temps(), [])
+})
+
+test('F156 (a): releaseLock shares the heartbeat\'s retry: it waits 25, 50 ... ms while the lock is held open, and gives back nothing a breaker took during a wait', () => {
+  const busy = code => Object.assign(new Error(`${code}: operation not permitted, unlink`), { code })
+  const file = lockFile()
+  const took = takeLock(file, { by: 'chat 4', branch: 'f156', pid: 7, now: NOW })
+  let calls = 0
+  const waits = []
+  assert.equal(releaseLock(file, took.token, { wait: ms => waits.push(ms), unlink: path => { calls += 1; if (calls <= 2) throw busy('EBUSY'); rmSync(path) } }), true)
+  assert.deepEqual([calls, waits, existsSync(file)], [3, [25, 50], false])
+  // A lasting refusal: six tries, then the error.
+  const held = lockFile()
+  const mine = takeLock(held, { by: 'chat 4', branch: 'f156', pid: 7, now: NOW })
+  calls = 0
+  assert.throws(() => releaseLock(held, mine.token, { wait: () => {}, unlink: () => { calls += 1; throw busy('EPERM') } }), /EPERM/)
+  assert.equal(calls, 6)
+  // A breaker takes the lock during the wait: the old holder removes nothing.
+  calls = 0
+  const breaker = { by: 'chat 2', branch: 'other', at: new Date(NOW + MIN).toISOString(), since: new Date(NOW + MIN).toISOString(), phase: 'gate', pid: 9 }
+  assert.equal(releaseLock(held, mine.token, { wait: () => writeFileSync(held, JSON.stringify(breaker)), unlink: () => { calls += 1; throw busy('EPERM') } }), false)
+  assert.deepEqual([calls, JSON.parse(readFileSync(held, 'utf8'))], [1, breaker])
 })
 
 test('the lock\'s heartbeat: a refresh gives the lock a new time, so a live landing never looks stale; only its holder may refresh', () => {
