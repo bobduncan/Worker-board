@@ -74,7 +74,7 @@ export async function load(roots, options = {}, deps) {
     return { ok: true, refusals: [], warnings, pictures: got }
   }
 
-  // ---- the set and what this PC changed since its last sync
+  // ---- the set and what this PC changed since its last sync. F156: a cut or failed ls-files throws (lines), never an empty save.
   const paths = lines(await git(roots.dataDir, ['ls-files', '--', ...SET_ROOTS.map(root => root.replace(/\/$/, ''))])).map(slashes)
   const plan = []
   for (const to of paths) {
@@ -147,7 +147,8 @@ export async function load(roots, options = {}, deps) {
     written.push(one.to)
   }
   // ---- settings
-  const carriedText = await fs.readFile(join(roots.dataDir, 'settings', 'config.json'), 'utf8').catch(() => null)
+  // F156 (chat 1's review): a held or unreadable carried config stops the load (readIfThere); only one that is not there is skipped.
+  const carriedText = await readIfThere(fs, join(roots.dataDir, 'settings', 'config.json'), 'utf8')
   if (carriedText !== null) {
     // A first load has no config.json here (roots.config null): nothing of this PC's to keep. Review 4: what this PC keeps is its RAW
     // config.json (codex, label, sync, %ENV% paths as written), never the parsed config with its defaults.
@@ -225,14 +226,16 @@ async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
 /** `--undo <stamp>`: the backup's files back where they were. */
 async function undo({ roots, stamp, fs, log, journal, backupRoot }) {
   const dir = join(backupRoot, stamp)
-  const manifest = await fs.readFile(join(dir, 'backup.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
+  // F156 (chat 1's review): a held or unreadable backup stops the undo (readIfThere); only one that is not there is "no backup".
+  const manifestText = await readIfThere(fs, join(dir, 'backup.json'), 'utf8')
+  const manifest = manifestText === null ? null : JSON.parse(manifestText)
   if (manifest === null) { log(`No backup ${stamp} under ${backupRoot}`); return { ok: false, refusals: [{ code: 'no-backup', text: `no backup ${stamp}`, who: 'you' }], warnings: [] } }
   let restored = 0
   for (const one of manifest.files ?? []) {
     // Review c: a file the load created (the project's settings file) is taken away again.
     if (one.created === true) { await fs.rm(one.target, { force: true }); journal(one.target); restored += 1; continue }
     const kept = join(dir, ...one.to.split('/'))
-    const bytes = await fs.readFile(kept).catch(() => null)
+    const bytes = await readIfThere(fs, kept)
     if (bytes === null) continue
     await fs.mkdir(dirname(one.target), { recursive: true })
     await writeAtomic(one.target, bytes)

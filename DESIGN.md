@@ -1222,6 +1222,15 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
     else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
     the work by it. A reset older than a figure says nothing of it.
+  - *A sample just after a reset (B1869, F158: the app wrote its old 100% 0.4 s after the 14:20 reset of 2026-12-10, and the stop
+    word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
+    the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
+    has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gaps (chat 1's delta checks): a switch to
+    account B around A's reset while the board still shows A (its account read is cached a few seconds, and an unread read is kept for
+    a minute) tags B's sample as A's (the old window) until B's next figure; and a board start or a read gap between the stale sample
+    and the first build that reads it gives the sample no account (the board sees the app only from the start or the gap's end), so
+    its stop stays until the next usage lookup (about 2 min), as before this rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
@@ -3116,7 +3125,11 @@ files until it has read them; its start never ends on it (the page would be down
 4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
    the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
    real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
-   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again.
+   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again. B1862: once read, the
+   gate's no stands up to a second more (its cached answer, or a gain that failed): every no of these three, of the start's console
+   line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
+   its loops yet: try again in a moment." (one rule,
+   src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -9673,8 +9686,8 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
-  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
-  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner`, `powershell` and the carry
+  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
@@ -9688,6 +9701,8 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   `gitCall`, src/newProject.mjs `runOnce` and src/dayRecap.mjs `callClaude` run in-process through `runHere` (an answer at 'close'; a cut
   is an error, never a clean code 0); src/codex.mjs `makePicture` and src/games.mjs `gameLauncher` keep their own child (it is stopped
   or read while it runs) and read its end at 'close', 2 s after 'exit' at the latest.
+  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/providers/elevenlabs-key.mjs (reg).
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
@@ -10677,12 +10692,17 @@ branch pushes, the board steps, the backup and the PC-local record; B2 (chat 2, 
 src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16-t5-brief-chat3.md`.
 
 - **Roots** come from the board folder the command runs in: its config.json (read only), the store (`work`), its data, memory at
-  `<USERPROFILE>\.claude\projects\<project key>\memory` (config.mjs `transcriptsOf`), the user's settings; never from boards.json or
+  `<project key>\memory` in the chats' transcripts folder (config.mjs `transcriptsOf`: the `transcripts` setting first, else `CLAUDE_CONFIG_DIR\projects`, else `~\.claude\projects`), the user's settings; never from boards.json or
   another checkout. The PC-local record is `data/carry.json` (ignored by the board repo), or `<data folder>.carry.json` beside an
   explicit `--data`, so a rehearsal on scratch roots never becomes the live defaults; it keeps the Drive folder and the keep set
   from their last use and the last sync (kind, time, branch, commit, the blob ids written).
 - **Git** (src/carry/git.mjs): one runner (`--no-optional-locks`, `-c gc.auto=0`, no prompts, hidden, 20 s local, 60 s remote,
-  more per 100 KB for a push); the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
+  more per 100 KB for a push), on spawnThread.mjs `runChild` (`runHere`): it answers at the child's close, and a call cut for its time or
+  output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
+  the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
+  code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
+  is "not set"; `@{u}` code 128 is "no upstream"). The anonymous-read check fails closed: code 0 public, 128 private, anything else
+  stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
   kind, else a fresh orphan: the plan's order, a final dry run, a practice save, then the final save, never makes a branch twice). A
@@ -12380,7 +12400,7 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   `<its folder>/claude` and CODEX_HOME `<its folder>/codex`, each only where it points outside Temp (a test's own value in Temp stays), and the
   exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/projectPaths.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
   and every reader goes through it: the setup check's allow rules and stored routines (`readCodeJobs`, `scheduledTaskOf`), the weekly retrospective's
-  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
+  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`, in this order: the `transcripts` setting, then `CLAUDE_CONFIG_DIR/projects`, then `~/.claude/projects`; under test the second is the test board's own folder). `userCodexHome`
   already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or
   the PATH (a stand-in in Temp works). A real board (no marker) is unchanged: with both variables unset every path it reads is as before. Still
   the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used with Away on and by the F148 `work` pair, never read by a test board's setup check) and `tools/carry.mjs` (no board).
@@ -12465,7 +12485,11 @@ in one commit.
   check read matched "server: check ..." anywhere in a line. B1714 made those strict too: see "Free words in the other readers of a
   step's History" below. B1715 did the rest of the step readers ("Free words in the readers of takes, waits, hand-outs, ends and
   refines"), and its early core review found three more and moved them too (goliveLine.mjs `leftLineByHistory`, the copies of "went
-  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). No step reader known on 2026-12-10 is left on a pattern of its own;
+  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). B1854 moved the last two (watch.mjs `takenAtOf`, goliveLine.mjs
+  `lineBuilderOf`) onto `queuedTakeOf` and `moveOf`/`writerOf`, and made the board's own take for a chat ("server: queued → taken (for
+  X)") X's take in `queuedTakeOf` (read as `takenForOf`, the whole line, writer "server"; the same words in a chat's line or a why stay
+  that chat's or none): the hand-over's "not offered again" and the lane's "did not resume" see it. On the live store 7 October lines read
+  that way (B243, B258, B259, B286, B287, B288, B303: Features, Support, Board, Units) and no answer of a lane or hand-out changed. No step reader is left on a pattern of its own;
   B1728 did the asks' and incidents' readers (entries 32 to 37): "Free words in the readers of asks and incidents". Nothing of the list
   is left unchanged.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
