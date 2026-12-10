@@ -20,7 +20,7 @@
     "project: to: inProject(config.project, picture),"
   ],
   "src/assets.mjs": [
-    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` \u2192 `.claude/assets`). */",
+    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` → `.claude/assets`). */",
     "claude: // request in a folder of its own, `.claude/assets/A<n>/` of the project (beside the work store's `.claude/work`):"
   ],
   "src/bridge.mjs": [
@@ -53,9 +53,9 @@
     "claude: /** Writes `rules` into the project's `.claude/settings.local.json` under `permissions.<key>`, made when missing: `{ ok, added }` or why not. */",
     "claude: // `.claude/settings.local.json`, on the person's click (a chat may not change its own permissions: the app refuses it).",
     "claude: const file = join(project, '.claude', 'settings.local.json')",
-    "claude: const texts = await Promise.all([join(home, '.claude', 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.jso",
+    "claude: const texts = await Promise.all([join(claude, 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')].map(",
     "project: const file = join(project, '.claude', 'settings.local.json')",
-    "project: const texts = await Promise.all([join(home, '.claude', 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.jso"
+    "project: const texts = await Promise.all([join(claude, 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')].map("
   ],
   "src/config.mjs": [
     "claude: * B134: where the app keeps the transcripts of a project's chats: the user's `.claude\\projects`, in a folder named",
@@ -65,7 +65,6 @@
     "claude: goalAsks: '.claude/goal-asks',",
     "claude: goals: '.claude/goals.md',",
     "claude: goalsHistory: '.claude/goals.history',",
-    "claude: return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))",
     "claude: work: '.claude/work',"
   ],
   "src/cpu.mjs": [
@@ -120,9 +119,7 @@
     "project: const path = join(project, ...String(folder).split('/'))"
   ],
   "src/setup.mjs": [
-    "claude: /** B319: the app's list of installed plugins: in the person's `.claude` folder, or where CLAUDE_CONFIG_DIR says. */",
-    "claude: return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'plugins', 'installed_plugins.json')",
-    "claude: return join(env.CLAUDE_CONFIG_DIR || join(homedir(), '.claude'), 'plugins', 'known_marketplaces.json')"
+    "claude: /** B319: the app's list of installed plugins: in the person's `.claude` folder, or where CLAUDE_CONFIG_DIR says. */"
   ],
   "src/sources.mjs": [
     "project: dir ??= isAbsolute(folder) ? folder : join(project, ...folder.split('/'))"

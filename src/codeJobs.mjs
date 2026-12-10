@@ -10,9 +10,8 @@ import { mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/prom
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-import { claudeHomeOf } from './config.mjs'
 import { maySend, startTaskIds, workerTaskIds } from './hands.mjs'
-import { scheduledTaskOf } from './projectPaths.mjs'
+import { claudeHomeOf, scheduledTaskOf } from './projectPaths.mjs'
 import { OWNER_LABEL, ownerTaskIds } from './talkPartner.mjs'
 import { again, writeAtomic } from './write.mjs'
 
@@ -200,9 +199,9 @@ const FILES = { readFile, writeFile, mkdir, stat, open, rename, rm }
  * the shared task's and each worker's own routine, one per slot up to `maxWorkers`, or `upTo` when higher) and their files'
  * times. The folder holds every login's tasks (start-worker-task.md): a task here may be missing on this login.
  */
-export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home, claude = home === undefined ? claudeHomeOf(process.env, homedir()) : join(home, '.claude'), fs = FILES }) {
+export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home, claude = claudeHomeOf(home === undefined ? process.env : {}, home ?? homedir()), fs = FILES }) {
   const read = path => fs.readFile(path, 'utf8').catch(() => '')
-  // B1811: `claude` is the Claude folder by config.mjs claudeHomeOf (a test board's lies in its test folder), or `home`'s .claude.
+  // B1811: `claude` is the Claude folder by projectPaths.mjs claudeHomeOf (a test board's lies in its test folder), or `home`'s .claude.
   const texts = await Promise.all([join(claude, 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')].map(read))
   // The Product owner's own routine too (2026-10-31): the view counts it only while the list names an owner.
   // B1586 (chat 1's review 3): up to `upTo` too, the next new worker's number when it is above maxWorkers.

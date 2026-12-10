@@ -12221,7 +12221,7 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   npm, run by a board, would use an empty cache in Temp.
 - **B1811: the person's ~/.claude and ~/.codex (2026-12-10):** the same swap (src/testApps.mjs `HOME_VARS`) gives a test board CLAUDE_CONFIG_DIR
   `<its folder>/claude` and CODEX_HOME `<its folder>/codex`, each only where it points outside Temp (a test's own value in Temp stays), and the
-  exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/config.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
+  exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/projectPaths.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
   and every reader goes through it: the setup check's allow rules and stored routines (`readCodeJobs`, `scheduledTaskOf`), the weekly retrospective's
   prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
   already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or

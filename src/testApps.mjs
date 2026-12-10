@@ -13,7 +13,7 @@
 //   start-board.mjs (to test a part of it) runs testAppsHome too: its own process, and all it starts, then has these folders in Temp.
 // - src/config.mjs searches with appEnv(env) and refuses a folder found outside Temp under test (outsideWords): the guard.
 // - B1811: the same swap gives CLAUDE_CONFIG_DIR <that folder>/claude and CODEX_HOME <that folder>/codex, so a test board never reads the
-//   person's ~/.claude (allow rules, stored routines, the plugin lists, a project's chat transcripts: src/config.mjs claudeHomeOf is the one
+//   person's ~/.claude (allow rules, stored routines, the plugin lists, a project's chat transcripts: src/projectPaths.mjs claudeHomeOf is the one
 //   rule) or ~/.codex (a picture job's login copy), and findCodex (src/codex.mjs) takes no Codex, from the settings or the PATH, outside
 //   Temp. A real board (no marker) is unchanged: it reads CLAUDE_CONFIG_DIR and CODEX_HOME only where the person set them.
 // What it cannot see: a test that starts a board with an environment of its own without these variables (test/testApps.test.mjs
@@ -27,7 +27,7 @@ export const TEST_APPS = 'WORKER_BOARD_TEST_APPS'
 export const FALLBACK = 'worker-board-test-apps'
 /**
  * The variables a test board gets a folder of its own for, each with the sub folder in the board's test home: the app's folders on
- * Windows (B1789) and, B1811, the person's Claude folder (CLAUDE_CONFIG_DIR, read by src/config.mjs claudeHomeOf) and Codex home
+ * Windows (B1789) and, B1811, the person's Claude folder (CLAUDE_CONFIG_DIR, read by src/projectPaths.mjs claudeHomeOf) and Codex home
  * (CODEX_HOME, read by src/codex.mjs userCodexHome).
  */
 export const HOME_VARS = [['APPDATA', 'Roaming'], ['LOCALAPPDATA', 'Local'], ['CLAUDE_CONFIG_DIR', 'claude'], ['CODEX_HOME', 'codex']]

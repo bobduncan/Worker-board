@@ -10,7 +10,8 @@ import { readdir, readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join, posix, win32 } from 'node:path'
 
-import { appFolder, claudeHomeOf } from './config.mjs'
+import { appFolder } from './config.mjs'
+import { claudeHomeOf } from './projectPaths.mjs'
 
 /** The Workers mod's name, and the name of the board's marketplace that holds it (`mods/.claude-plugin`). */
 export const MOD = 'workers'
