@@ -135,6 +135,12 @@ function statusBeneath(lane, status) {
   return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
 }
 
+/**
+ * B1720: whether the lane's pill draws amber (`is-late`): the status that needs a look and says so by its tone (laneStatus): an Unknown one
+ * past its age, a Working one the server marked, a late restart (Restarting, whose restart did not happen). One rule for the lane pill, the
+ * simple view's row and the Workers pane.
+ */
+const isLateStatus = found => found !== null && found.tone === 'attention' && ['Unknown', 'Working', 'Restarting'].includes(found.status)
 // chatstatus:end
 
 // waitline:start
@@ -177,12 +183,6 @@ const chatHrefOf = (part, name) => (typeof name !== 'string' ? null
  * the app's question form, a popup), or null: any other status, or no app id. One rule for the worker rows, the Advisor's, its helper's
  * and the Product owner's cards and the Simple view.
  */
-/**
- * B1720: whether the lane's pill draws amber (`is-late`): the status that needs a look and says so by its tone (laneStatus): an Unknown one
- * past its age, a Working one the server marked, a late restart (Restarting, whose restart did not happen). One rule for the lane pill, the
- * simple view's row and the Workers pane.
- */
-const isLateStatus = found => found !== null && found.tone === 'attention' && ['Unknown', 'Working', 'Restarting'].includes(found.status)
 const askChatHref = lane => (laneStatus(lane)?.status === 'Waiting for you' && lane.isAsking === true ? openChatHref(lane.appSession) : null)
 
 /** The "Open its chat" link (`askChatHref`), or null. Its click opens the chat only: the Advisor's card opens the Advisor tab on a click. */
@@ -3599,7 +3599,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
         name: lane.name, code: held?.id ?? null, task: held === null ? null : held.title, percent: time?.share == null ? null : Math.round(time.share * 100),
         left: held === null || !isWorking ? simpleIdle(lane) : time.main, leftOf: held === null || !isWorking ? '' : time.of, isOverdue: time?.isOverdue === true,
         hover: [held === null ? null : `${held.id} ${held.title}`, ...heldHover(held, now)].filter(Boolean).join('\n'),
-        tone: laneStatus(lane)?.key ?? lane.state, isLate: isLateStatus(laneStatus(lane)), ...(run === null ? {} : { run }),
+        tone: laneStatus(lane)?.key ?? lane.state, ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}), ...(run === null ? {} : { run }),
       }
     }
     const task = lane.task ?? null
@@ -3616,7 +3616,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
       percent: hasSteps ? Math.round(Math.max(0, Math.min(1, task.step / task.steps)) * 100) : null,
       left: waitsForPartner ? simpleIdle(lane) : simpleLeft(lane, now) ?? simpleIdle(lane),
       tone: laneStatus(lane)?.key ?? lane.state,
-      isLate: isLateStatus(laneStatus(lane)),
+      ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}),
       ...(run === null ? {} : { run }),
     }
   }
