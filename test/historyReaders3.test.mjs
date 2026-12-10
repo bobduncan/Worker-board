@@ -160,6 +160,9 @@ test('a real alarm: "No fault left", "obsolete config value was the cause", othe
   // Not a close at all: the words in a re-key's why or the person's words.
   const rekeyed = incident('X9', [line(300, 'server', 'opened by the rule stale'), line(200, 'Supervisor', 're-keyed: closed: No fault: x')], { State: 'closed', 'First seen': stamp(ago(300)) })
   assert.equal(alarmsOf([rekeyed], today).false, 0)
+  // Version 2's rule reads from the words' start too (chat 1's review: its anchor), never "closed: No fault" further on.
+  assert.equal(alarmsOf([rekeyed], today, 2).false, 0, 'version 2')
+  assert.equal(falseOf('handled, as it was closed: No fault: x', 2), 0, 'version 2, further on in a close')
 })
 
 test('the real closes of the store, names stood in for: 26 false by today\'s rule, 44 by version 2 (the other 18 all "No fault left")', () => {

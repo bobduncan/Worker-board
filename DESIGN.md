@@ -5497,6 +5497,9 @@ own: the Supervisor does not file incidents from them.
   2026-12-10 all 14 recorded days had 2: none changed (logs/b1728/answers-summary.txt). With the new rule on every day, 12 earlier days would
   have changed (17 incidents closed "No fault left"). `tools/stability-backfill.mjs` makes lines only for days without one: it counts them
   by today's rule and writes its version. The comeback line is read whole (`cameBackAt`, the one rule with incidents.mjs and watch.mjs).
+  An accepted cost (chat 1's review): a rollback of this change after its go-live would run the old code, which counts every shown day
+  by version 2 and writes 2, so the days counted by 3 until then would turn back to version 2's numbers for good (they then look like
+  recorded version 2 days). No code guards against it; only the "No fault left" closes of those days would change.
   The wait line of an incident the Supervisor closed says "closed: no fix needed" (waitLine.mjs), no longer "false alarm: no fault left".
 - **The page row** (stability-row-clean, 2026-11-11; the person: "this UI sucks. i didnt specifically ask for this weird line"):
   one muted line, "Stability today · fixes by hand N · real alarms N · idle with work N min", plain labels with numbers (the
