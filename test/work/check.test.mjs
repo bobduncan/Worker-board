@@ -398,7 +398,13 @@ test('tests bite: the worker\'s role and the protocol say how, in a mutant copy 
   // B1640 (remark 7): the mutant copy is a git repository whose tests pass first (the queue lines name it).
   assert.match(worker, /mutant copy \(a git repository, its tests green first: the queue lines above\)\s+\(never on your branch\)/)
   assert.match(worker, /A mutant copy is a git repository \(a detached worktree, or a copy with its own git\), and its tests must pass unchanged before the first mutant/)
-  assert.match(protocol, /Tests bite: <what was undone in a copy> → <the assertion that failed>/)
+  // F154 part 2: one mutant per behaviour point, and a file in logs/ when the lines do not fit; the protocol points to the rule
+  // (one rule, one place).
+  assert.match(worker, /one mutant per point that changes behaviour/)
+  assert.match(worker, /`Tests bite: <the point's first words> · <what was undone in a copy> → <the assertion that failed>`/)
+  assert.match(worker, /`Tests bite: <n> behaviour points, each in logs\/b<id>-bite\.txt → all caught`/)
+  assert.match(protocol, /its form, one per behaviour point: roles\/worker\.md, the Tests bite rule/)
+  assert.doesNotMatch(protocol, /Tests bite: <what was undone in a copy>/, 'the form stands in the worker\'s role only')
 })
 
 test('B818, T8: the worker\'s role, the protocol and DESIGN tell a step already built elsewhere to be reported as no change, with the steps that built it', async () => {
