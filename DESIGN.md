@@ -10711,13 +10711,16 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   is "not set"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's `config --get remote.origin.url` code 1 is "no origin",
   in any language; `merge-base --is-ancestor` code 1 is "not a fast-forward"). Commits not on origin: whether an upstream is set is
   asked first (`config --get branch.<b>.merge`); with one, `@{u}` must answer (a broken tracking ref stops the save); with none, or on a
-  detached HEAD, HEAD counts against origin/main (with no origin/main, nothing counts: no origin to push main to). A count (`rev-list --count base..branch`) whose base is not there (no origin/main)
-  counts the branch's commits on no remote (`--not --remotes`), so a step branch with unpushed commits is pushed, never skipped as
-  "nothing to push". A cut call is named by its subcommand, past the `-c` pairs. The data clone's own `core.autocrlf` and
+  detached HEAD, HEAD counts against origin/main (a gone upstream, set but pruned, stops the save with words naming the branch, its upstream and `git branch --unset-upstream`
+  or `git branch -u origin/<branch>`). A count (`rev-list --count base..branch`) whose base is not there (no origin/main) counts the
+  branch's commits that no remote has (`--not --remotes`), so a step branch with unpushed commits is pushed, never skipped as "nothing
+  to push"; its rule says "on no remote (no origin/main)". With no remote at all (one check, `config --get-regexp ^remote\..*\.url$`,
+  code 1 = none) nothing counts: no unpushed main, no step-branch push planned, as there is nowhere to push to. A cut call is named by its subcommand, past the `-c` pairs. The data clone's own `core.autocrlf` and
   `core.excludesFile` are checked. The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here");
   "deleted" is readIfThere's one rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load does
   every read (the carried config, this PC's config.json, the user settings, the files it backs up) before the backup folder is made or
-  anything is written; config.json is backed up whenever it is written; a failed identity look after a finished load is a warning.
+  anything is written, and reads the user settings again just before writing them (a change made in between is merged again from the
+  new text, never written over); the backed-up user settings are in backup.json, so --undo puts them back; config.json is backed up whenever it is written; a failed identity look after a finished load is a warning.
   Save writes its record as soon as the data push is confirmed, before the step branches' pushes. The anonymous-read check fails
   closed: code 0 public, 128 "private, or not reachable from here" (git gives the same code for a login asked and for no network, in the
   PC's language: a remote this PC cannot reach takes no push either), anything else stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose

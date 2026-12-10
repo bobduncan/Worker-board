@@ -381,6 +381,7 @@ async function carryWorld({ answers = {}, answer = () => undefined, heldFile = n
     if (verb === 'upstream') return { code: 128, out: '', err: 'fatal: no upstream configured', args }
     if (verb === 'rev-parse') return { code: 0, out: `${SHA}\n`, err: '', args }
     // `config --get <key>`: not set (code 1) unless the case says so (the board's origin, an upstream).
+    if (verb === 'config' && args[1] === '--get-regexp') return { code: 0, out: 'remote.origin.url C:/game.git\n', err: '', args }
     if (verb === 'config' && args[1] === '--get') return { code: 1, out: '', err: '', args }
     if (verb === 'config') return { code: 0, out: args.length === 2 ? 'Tester\n' : '', err: '', args }
     return { code: 0, out: '', err: '', args }
@@ -497,23 +498,33 @@ const stepFile = (world, id, branch) => writeFileSync(join(world.roots.workDir, 
 const CUT = verb => ({ code: null, out: '', err: `git ${verb} took longer than 20 s` })
 const isVerify = (args, ref) => args[0] === 'rev-parse' && args.includes('--verify') && args.at(-1) === ref
 
-test('F156 delta: a cut count of a step branch stops the save (never "nothing to push"); with no origin/main it counts the commits on no remote and pushes them', async () => {
+test('F156 delta: a cut count of a step branch stops the save (never "nothing to push"); with no origin/main it counts the commits on no remote and pushes them; with no remote at all it plans no push', async () => {
   const branches = { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, 'rev-list': CUT('rev-list') }
   const world = await finalSaveWorld({ answers: branches })
   try {
     await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed: git rev-list took longer than 20 s/)
     assert.equal(existsSync(world.recordFile), false)
   } finally { world.done() }
-  // F156 clean-up (C6, chat 1): no origin/main (default branch master, no origin, a pruned ref): `rev-list --count b1 --not --remotes`.
+  // F156 clean-up (C6, chat 1): a remote but no origin/main (default branch master, a pruned ref): `rev-list --count b1 --not --remotes`.
   const noRemoteYet = (cwd, args) => (isVerify(args, 'origin/main') || isVerify(args, 'refs/remotes/origin/b1') ? { code: 1, out: '' }
     : args[0] === 'rev-list' && args.includes('--not') ? { code: 0, out: args[2] === 'b1' ? '2\n' : '0\n' } : undefined)
   const noBase = await finalSaveWorld({ answers: branches, answer: noRemoteYet })
   try {
     const done = await save(noBase.roots, noBase.options, noBase.deps)
     assert.equal(done.ok, true, JSON.stringify(done.refusals))
-    assert.deepEqual(done.branchesPushed.map(one => [one.branch, one.rule]), [['b1', '2 commit(s) not on origin/main, not on origin']], 'the branch with unpushed commits is pushed, not skipped')
+    assert.deepEqual(done.branchesPushed.map(one => [one.branch, one.rule]), [['b1', '2 commit(s) on no remote (no origin/main), not on origin']], 'the branch with unpushed commits is pushed, not skipped')
     assert.ok(noBase.calls.some(args => args[0] === 'push' && args.includes('b1:b1')))
   } finally { noBase.done() }
+  // Review round 2 (point 1): no remote at all (config --get-regexp code 1): nothing to push b1 to, so the final save ends ok with no push.
+  const noRemote = (cwd, args) => (args[0] === 'config' && args[1] === '--get-regexp' ? { code: 1, out: '' } : noRemoteYet(cwd, args))
+  const bare = await finalSaveWorld({ answers: branches, answer: noRemote })
+  try {
+    const done = await save(bare.roots, bare.options, bare.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.deepEqual(done.branchesPushed, [], 'no push planned')
+    assert.equal(bare.calls.some(args => args[0] === 'push' && args.includes('b1:b1')), false)
+    assert.ok(existsSync(bare.recordFile), 'the save finished')
+  } finally { bare.done() }
 })
 
 test('F156 delta: a cut count of commits not on origin stops the save (never no main-ahead refusal)', async () => {
@@ -693,17 +704,28 @@ test('F156 round 3: a rev-list that git itself refuses (code 128) while origin/m
 })
 
 // F156 clean-up (the review's smalls, chat 4's plan C1-C11).
-test('F156 clean-up C2: an upstream that is set must answer (a broken tracking ref throws); none set, or a detached HEAD, counts against origin/main', async () => {
+test('F156 clean-up C2: an upstream that is set must answer (a gone one names the fix); none set, or a detached HEAD, counts against origin/main, or what no remote has', async () => {
   const { commitsNotOnOrigin } = await import('../src/carry/git.mjs')
-  const gitOf = ({ branch = { code: 0, out: 'main\n' }, merge = { code: 0, out: 'refs/heads/main\n' }, upstream = { code: 0, out: 'origin/main\n' }, originMain = { code: 0, out: `${SHA}\n` } }) => async (cwd, args) => {
-    const answer = isVerify(args, 'origin/main') ? originMain : args[0] === 'symbolic-ref' ? branch : args[0] === 'config' ? merge : args.includes('@{u}') ? upstream : args[0] === 'rev-list' ? { code: 0, out: `${args.at(-1).startsWith('origin/main') ? 4 : 5}\n` } : { code: 0, out: `${SHA}\n` }
+  const gitOf = ({ branch = { code: 0, out: 'main\n' }, merge = { code: 0, out: 'refs/heads/main\n' }, upstream = { code: 0, out: 'origin/main\n' }, originMain = { code: 0, out: `${SHA}\n` },
+    remotes = { code: 0, out: 'remote.origin.url C:/game.git\n' }, remoteOf = { code: 0, out: 'origin\n' } }) => async (cwd, args) => {
+    const answer = isVerify(args, 'origin/main') ? originMain : args[0] === 'symbolic-ref' ? branch
+      : args[0] === 'config' ? (args[1] === '--get-regexp' ? remotes : String(args[2]).endsWith('.remote') ? remoteOf : merge)
+      : args.includes('@{u}') ? upstream
+      : args[0] === 'rev-list' ? (args.includes('--not') ? { code: 0, out: '5\n' } : originMain.code === 1 ? { code: 128, out: '', err: "fatal: ambiguous argument 'origin/main..HEAD'" } : { code: 0, out: '4\n' })
+      : { code: 0, out: `${SHA}\n` }
     return { err: '', ...answer, args }
   }
-  await assert.rejects(commitsNotOnOrigin(gitOf({ upstream: { code: 128, out: '', err: 'fatal: upstream branch refs/heads/main not stored as a remote-tracking branch' } }), 'C:/r'), /git rev-parse failed: fatal: upstream/)
+  // Review round 2 (point 4): a gone upstream (branch.main.merge set, the ref pruned) names the branch, its upstream and the fix.
+  await assert.rejects(commitsNotOnOrigin(gitOf({ upstream: { code: 128, out: '', err: "fatal: no such branch: 'main'" } }), 'C:/r'),
+    /^Error: C:\/r: branch main tracks origin\/main, which is gone \(fatal: no such branch: 'main'\): run `git -C "C:\/r" branch --unset-upstream`, or set a new one with `git -C "C:\/r" branch -u origin\/<branch>`$/)
+  await assert.rejects(commitsNotOnOrigin(gitOf({ upstream: CUT('rev-parse') }), 'C:/r'), /git rev-parse failed: git rev-parse took longer/)
   assert.deepEqual(await commitsNotOnOrigin(gitOf({}), 'C:/r'), { upstream: 'origin/main', count: 4 })
   assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 4 })
   assert.deepEqual(await commitsNotOnOrigin(gitOf({ branch: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 4 }, 'a detached HEAD: against origin/main')
-  assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' }, originMain: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 0 }, 'no origin at all: nothing to push main to')
+  // Review round 2 (point 1): a remote but no origin/main gives the true count (what no remote has); no remote at all counts 0.
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' }, originMain: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 5 }, 'a remote, no origin/main: the true count')
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' }, originMain: { code: 1, out: '' }, remotes: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 0 }, 'no remote at all: nothing to push to')
+  await assert.rejects(commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' }, originMain: { code: 1, out: '' }, remotes: CUT('config') }), 'C:/r'), /git config failed/)
   await assert.rejects(commitsNotOnOrigin(gitOf({ merge: CUT('config') }), 'C:/r'), /git config failed/)
 })
 
@@ -778,6 +800,62 @@ test('F156 clean-up C9: config.json is backed up whenever the load writes it, al
     assert.equal(undone.ok, true)
     assert.equal(readFileSync(join(world.boardDir, 'config.json'), 'utf8'), '{"label":"edited here"}', '--undo puts this PC\'s edit back')
   } finally { world.done() }
+})
+
+// Review round 2 (points 2, 3): the user settings world: a carried user.json and a merge that adds what this PC lacks.
+const userSettingsWorld = async () => {
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  world.deps.set.mergeUserSettings = (theirs, carried) => ({ merged: { ...theirs, ...carried }, added: Object.keys(carried).filter(key => !(key in theirs)) })
+  mkdirSync(join(world.dataDir, 'settings'))
+  writeFileSync(join(world.dataDir, 'settings', 'user.json'), '{"carried":1}')
+  return world
+}
+
+test('F156 clean-up review (point 2): the user settings backup is in backup.json, so --undo puts settings.json back', async () => {
+  const world = await userSettingsWorld()
+  try {
+    writeFileSync(world.roots.userSettingsFile, '{"mine":1}')
+    const done = await load(world.roots, { ...world.options, userSettings: true }, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.deepEqual(JSON.parse(readFileSync(world.roots.userSettingsFile, 'utf8')), { mine: 1, carried: 1 })
+    const manifest = JSON.parse(readFileSync(join(world.boardDir, 'data', 'carry-backup', done.stamp, 'backup.json'), 'utf8')).files
+    assert.deepEqual(manifest.filter(one => one.to === 'user-settings.json'), [{ to: 'user-settings.json', target: world.roots.userSettingsFile }])
+    const undone = await load(world.roots, { ...world.options, undo: done.stamp }, world.deps)
+    assert.equal(undone.ok, true)
+    assert.equal(readFileSync(world.roots.userSettingsFile, 'utf8'), '{"mine":1}', '--undo puts this PC\'s settings.json back')
+  } finally { world.done() }
+  // A settings.json this load made is taken away again by --undo.
+  const fresh = await userSettingsWorld()
+  try {
+    const done = await load(fresh.roots, { ...fresh.options, userSettings: true }, fresh.deps)
+    assert.equal(existsSync(fresh.roots.userSettingsFile), true)
+    await load(fresh.roots, { ...fresh.options, undo: done.stamp }, fresh.deps)
+    assert.equal(existsSync(fresh.roots.userSettingsFile), false)
+  } finally { fresh.done() }
+})
+
+test('F156 clean-up review (point 3): settings.json changed between the early read and the write is merged again, never written over; a BOM is read', async () => {
+  const world = await userSettingsWorld()
+  try {
+    writeFileSync(world.roots.userSettingsFile, '{"mine":1}')
+    // The change lands in the window: while the load reads times.json (after the set and config writes, before the user settings write).
+    const readFile = world.deps.fs.readFile
+    world.deps.fs.readFile = async (file, ...rest) => {
+      if (String(file).endsWith('times.json')) writeFileSync(world.roots.userSettingsFile, '{"mine":1,"madeMeanwhile":2}')
+      return readFile(file, ...rest)
+    }
+    const done = await load(world.roots, { ...world.options, userSettings: true }, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.deepEqual(JSON.parse(readFileSync(world.roots.userSettingsFile, 'utf8')), { mine: 1, madeMeanwhile: 2, carried: 1 }, 'the change made meanwhile is kept')
+    assert.equal(readFileSync(join(world.boardDir, 'data', 'carry-backup', done.stamp, 'user-settings.json'), 'utf8'), '{"mine":1,"madeMeanwhile":2}', 'the backup is the text written over')
+  } finally { world.done() }
+  const bom = await userSettingsWorld()
+  try {
+    writeFileSync(bom.roots.userSettingsFile, '\uFEFF{"mine":1}')
+    const done = await load(bom.roots, { ...bom.options, userSettings: true }, bom.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.deepEqual(JSON.parse(readFileSync(bom.roots.userSettingsFile, 'utf8')), { mine: 1, carried: 1 })
+  } finally { bom.done() }
 })
 
 test('F156 clean-up C10: a fast-forward check answers yes (0) or no (1); a cut, unstarted or failed call throws', async () => {

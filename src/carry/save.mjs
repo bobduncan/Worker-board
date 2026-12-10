@@ -304,6 +304,8 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
   const out = []
   const stepOf = branch => [...items.values()].find(item => valueOf(item, 'Kind') === 'step' && valueOf(item, 'Branch') === branch)
   const open = item => item !== undefined && !['done', 'dropped'].includes(valueOf(item, 'State'))
+  // Review round 2 (point 1): the rule names what was counted: origin/main, or (with none) the commits no remote has.
+  let counted = null
   for (const one of await localBranches(git, roots.gameRepo)) {
     if (['main', 'master'].includes(one.branch)) continue
     const ahead = await aheadOf(git, roots.gameRepo, one.branch, 'origin/main')
@@ -311,7 +313,8 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
     if (ahead === 0) { if (open(item)) warnings.push(`${valueOf(item, 'Id')}: its branch ${one.branch} has no commit beyond origin/main (merged, or not begun); nothing to push`); continue }
     if (one.upstream === one.commit) { out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: 'already there', fastForward: true }); continue }
     const fastForward = await pushIsFastForward(git, roots.gameRepo, one.branch, one.upstream)
-    out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) not on origin/main${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
+    counted ??= await commitOf(git, roots.gameRepo, 'origin/main') !== null ? 'not on origin/main' : 'on no remote (no origin/main)'
+    out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) ${counted}${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
   }
   // The board repo's origin (public, board code only); a board checkout without one pushes no board-step branch, with a warning.
   // F156 round 3: `git config --get remote.origin.url` answers code 1 for a key that is not set (no origin), whatever git's language;

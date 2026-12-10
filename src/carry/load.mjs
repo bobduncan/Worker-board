@@ -128,9 +128,9 @@ export async function load(roots, options = {}, deps) {
     const carriedUser = await fs.readFile(join(roots.dataDir, 'settings', 'user.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
     if (carriedUser !== null) {
       // B1707 (chat 1's review): written back below, so only a file that is not there is '{}'; any other error stops the load.
-      const theirsText = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs('{}'))
-      const merged = set.mergeUserSettings(JSON.parse(theirsText.replace(/^﻿/, '')), carriedUser)
-      userMerge = { theirsText, merged, added: merged.added ?? [] }
+      const theirsRaw = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs(null))
+      const merged = set.mergeUserSettings(JSON.parse((theirsRaw ?? '{}').replace(/^\uFEFF/, '')), carriedUser)
+      userMerge = { theirsRaw, carriedUser, merged, added: merged.added ?? [] }
     }
   }
 
@@ -160,7 +160,8 @@ export async function load(roots, options = {}, deps) {
     }
     if (createdSettings !== null) manifest.push({ to: createdSettings.to, target: createdSettings.target, created: true })
     if (configHere !== null) { await fs.writeFile(join(backupDir, 'config.json'), configHere); manifest.push({ to: 'config.json', target: join(roots.boardDir, 'config.json') }) }
-    if (userWritten) await fs.writeFile(join(backupDir, 'user-settings.json'), userMerge.theirsText)
+    // F156 clean-up review (point 2): in the manifest, so --undo puts ~/.claude/settings.json back too (or removes the one this load made).
+    if (userWritten) await keepUserSettings(fs, backupDir, manifest, roots.userSettingsFile, userMerge.theirsRaw)
     await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
     journal(backupDir)
   }
@@ -199,10 +200,22 @@ export async function load(roots, options = {}, deps) {
   const got = await fromDrive({ roots, pictures, fs, dryRun, log, journal })
   // ---- the user settings
   // (read, merged and backed up above, before any write: C7)
-  const added = userMerge?.added ?? []
+  let added = userMerge?.added ?? []
   if (!dryRun && added.length > 0) {
-    await writeAtomic(roots.userSettingsFile, `${JSON.stringify(userMerge.merged.merged, null, 2)}\n`)
-    journal(roots.userSettingsFile)
+    // F156 clean-up review (point 3): read early (C7), written late: the file is read again just before the write, and a change made
+    // in between (by Claude, the person) is merged again from the new text, never written over. The backup follows the new text.
+    const nowRaw = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs(null))
+    let merged = userMerge.merged
+    if (nowRaw !== userMerge.theirsRaw) {
+      merged = set.mergeUserSettings(JSON.parse((nowRaw ?? '{}').replace(/^\uFEFF/, '')), userMerge.carriedUser)
+      added = merged.added ?? []
+      await keepUserSettings(fs, backupDir, manifest, roots.userSettingsFile, nowRaw)
+      await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
+    }
+    if (added.length > 0) {
+      await writeAtomic(roots.userSettingsFile, `${JSON.stringify(merged.merged, null, 2)}\n`)
+      journal(roots.userSettingsFile)
+    }
   }
   // ---- the record
   if (!dryRun) {
@@ -236,6 +249,15 @@ async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
   const got = await pictures.fromDrive({ record, project: picturesBase, folder: roots.picturesFolder, name: roots.project.split(/[\\/]/).filter(Boolean).at(-1), dryRun, fs: nodeFs })
   for (const one of got.copiedPaths ?? []) journal(one)
   return { copied: got.copied ?? 0, kept: got.kept ?? 0, missing: got.missing ?? [] }
+}
+
+/** The user settings as they are now into the backup and its manifest (replacing an earlier entry); a file not there is `created`. */
+async function keepUserSettings(fs, backupDir, manifest, target, raw) {
+  const at = manifest.findIndex(one => one.to === 'user-settings.json')
+  if (at >= 0) manifest.splice(at, 1)
+  if (raw === null) { await fs.rm(join(backupDir, 'user-settings.json'), { force: true }); manifest.push({ to: 'user-settings.json', target, created: true }); return }
+  await fs.writeFile(join(backupDir, 'user-settings.json'), raw)
+  manifest.push({ to: 'user-settings.json', target })
 }
 
 /** `--undo <stamp>`: the backup's files back where they were. */

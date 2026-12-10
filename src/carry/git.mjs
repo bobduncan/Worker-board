@@ -323,9 +323,19 @@ export async function aheadOf(git, repo, branch, base) {
   const counted = await git(repo, ['rev-list', '--count', `${base}..${branch}`])
   if (counted.code === 0) return Number(line(counted)) || 0
   // F156 (delta review): a cut or failed count throws (line), never "nothing to push". F156 clean-up (C6, chat 1): a base that is not
-  // there (no origin/main: default branch master, no origin, a pruned ref) counts the branch's commits on no remote at all.
+  // there (no origin/main: default branch master, a pruned ref) counts the branch's commits that no remote has; with no remote at all
+  // (review round 2) there is nothing to push to, so nothing counts (the save plans no push it cannot make).
   if (await commitOf(git, repo, base) !== null) return Number(line(counted)) || 0
+  if (!await hasRemote(git, repo)) return 0
   return Number(line(await git(repo, ['rev-list', '--count', branch, '--not', '--remotes']))) || 0
+}
+
+/** Whether `repo` has any remote (`config --get-regexp ^remote\..*\.url$`: code 1 none, 0 some); a cut or failed call throws (line). */
+export async function hasRemote(git, repo) {
+  const asked = await git(repo, ['config', '--get-regexp', '^remote\\..*\\.url$'])
+  if (asked.code === 1) return false
+  line(asked)
+  return true
 }
 
 /** Whether a push of `branch` to origin would be a fast-forward: origin's copy is absent or an ancestor of the local commit. */
@@ -355,18 +365,21 @@ export async function trackedChanges(git, repo) {
 
 /**
  * The commits of `repo`'s HEAD that its upstream does not have. F156 clean-up (C2): whether an upstream is set is asked first
- * (`config --get branch.<b>.merge`, code 1: none). With one set, `@{u}` must answer (a broken tracking ref throws, never "0 ahead");
- * with none, or on a detached HEAD, HEAD is counted against origin/main, and with no origin/main either nothing counts (no origin to push to).
+ * (`config --get branch.<b>.merge`, code 1: none). With one set, `@{u}` must answer: a gone upstream (the ref pruned) stops the save
+ * with words that name the branch, its upstream and the fix; any other failure throws too, never "0 ahead". With none, or on a
+ * detached HEAD, HEAD is counted against origin/main (aheadOf: with no origin/main, what no remote has; with no remote at all, 0).
  */
 export async function commitsNotOnOrigin(git, repo) {
   const branch = await branchOf(git, repo)
   const merge = branch === 'HEAD' ? { code: 1 } : await git(repo, ['config', '--get', `branch.${branch}.merge`])
-  if (merge.code === 1) {
-    // No origin/main either (a board checkout with no origin): there is nothing to push main to, so nothing counts as unpushed.
-    if (await commitOf(git, repo, 'origin/main') === null) return { upstream: null, count: 0 }
-    return { upstream: null, count: await aheadOf(git, repo, 'HEAD', 'origin/main') }
+  if (merge.code === 1) return { upstream: null, count: await aheadOf(git, repo, 'HEAD', 'origin/main') }
+  const mergeRef = line(merge)
+  const asked = await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  if (asked.code === 128) {
+    const remote = await git(repo, ['config', '--get', `branch.${branch}.remote`])
+    const tracked = `${remote.code === 1 ? '(no remote)' : line(remote)}/${mergeRef.replace(/^refs\/heads\//, '')}`
+    throw new Error(`${repo}: branch ${branch} tracks ${tracked}, which is gone (${String(asked.err).trim()}): run \`git -C "${repo}" branch --unset-upstream\`, or set a new one with \`git -C "${repo}" branch -u origin/<branch>\``)
   }
-  line(merge)
-  const upstream = line(await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']))
+  const upstream = line(asked)
   return { upstream, count: await aheadOf(git, repo, 'HEAD', upstream) }
 }
