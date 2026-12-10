@@ -5,6 +5,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { readFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -158,4 +159,14 @@ describe('a board and its keeper', () => {
     assert.equal((await fetch(`http://127.0.0.1:${port}/`, { headers: { connection: 'close' } })).status, 200, 'it answers its page')
     await stop(child)
   })
+})
+
+test('F162 (F157 review, item 4): every word to the keeper (the token, the key, up) goes through toKeeper, and only toKeeper sends', () => {
+  const source = readFileSync(join(ROOT, 'server.mjs'), 'utf8')
+  // The one send: inside toKeeper, never once the channel is gone, with a callback so a failed one cannot throw.
+  assert.deepEqual(source.match(/process\.send\??\.?\(/g), ['process.send('], 'one process.send in server.mjs: toKeeper\'s')
+  assert.match(source, /const toKeeper = message => \{\n {4}if \(process\.connected\) process\.send\(message, \(\) => \{\}\)\n {2}\}/)
+  for (const [word, call] of [['token', 'toKeeper({ token: pageToken })'], ['key', 'toKeeper({ key: bridgeKey })'], ['up', 'toKeeper({ up: true })']]) {
+    assert.ok(source.includes(call), `the ${word} goes through toKeeper`)
+  }
 })
