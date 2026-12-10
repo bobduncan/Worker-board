@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { clearOwed } from '../../src/clearOwed.mjs'
 import {
-  HANDOVER_COMMAND, HANDOVER_MOD, LIMIT_WHY, NET_MS, NOT_TAKEN_WHY, PAUSED_WHY, RESTART_NET_MS, STATES, UNANSWERED_WHY,
+  HANDOVER_COMMAND, HANDOVER_MOD, LIMIT_WHY, NET_MS, NOT_TAKEN_WHY, PAUSED_WHY, RESTART_LATE_WHY, RESTART_NET_MS, STATES, UNANSWERED_WHY,
   checkPendingOf, contractOf, decide, envelopesOf, laneWords, lineFor, notOfferedAgain, onSequence, outcomeOf,
 } from '../../src/work/handover.mjs'
 import { match } from '../../src/work/handOut.mjs'
@@ -304,7 +304,7 @@ test('a check still pending: checking, nothing handed; its end decides', () => {
   assert.equal(decide({ worker: lane, items: passed, ready: ready('B31'), owed: owedOf(lane, passed), now: at(29, 9, 2) }).give, 'B31')
 })
 
-test('an older mod than the installed one: one restart envelope, restarting, unknown after 15 minutes; on the new mod decided', () => {
+test('an older mod than the installed one: one restart envelope, restarting, and after 15 minutes still restarting with the late why (B1720: it reports, so never unknown); on the new mod decided', () => {
   const name = 'Worker 2'
   const items = mapOf([step('B40', 'refined')])
   const lane = worker(name, { since: at(29, 9, 0) })
@@ -313,7 +313,12 @@ test('an older mod than the installed one: one restart envelope, restarting, unk
   assert.deepEqual([asked.envelope.restart, asked.envelope.version, asked.give], [true, '0.27.1', null])
   const envelope = { id: 'r1', at: at(29, 9, 1), to: name, command: HANDOVER_COMMAND, state: 'delivered', ...asked.envelope, outcome: { restarted: true } }
   assert.deepEqual([decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 5) }).state], [STATES.RESTARTING])
-  assert.equal(decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS }).state, STATES.UNKNOWN)
+  // B1720: just under the net, the same words as before; at the net it is still Restarting, now saying its restart did not happen (never
+  // Unknown: the worker reports). It gets nothing meanwhile.
+  const early = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS - 1 })
+  assert.deepEqual([early.state, early.why, laneWords(early)], [STATES.RESTARTING, null, 'restarting for the new Workers mod'])
+  const late = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS })
+  assert.deepEqual([late.state, late.why, late.give, late.envelope, laneWords(late)], [STATES.RESTARTING, RESTART_LATE_WHY, null, null, RESTART_LATE_WHY])
   // M: its first call on the new mod.
   assert.equal(decide({ worker: { ...lane, mod: '0.27.1' }, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 6) }).give, 'B40')
 })

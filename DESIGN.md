@@ -6843,7 +6843,8 @@ decides on, **status** is what the pill shows.
   check runs), 4 **Handing** / **Offered** (the step), 5 **Held** (its why; attention), 6 **Did not answer** (the step;
   attention). 7 **Paused**: the app's stop line, a standing pause note, a parked step (`until B..`), the hand-over's SUSPENDED
   (the person's pause, a full limit), or the person's pause once the chat has stopped (one cut off with no checkpoint since
-  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING, a Workers-mod rollout asked of the
+  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING (B1720: past its 15 minutes with why "its restart did not happen" and the `attention`
+  flag: the lane's tone and the Workers pane's follow it), a Workers-mod rollout asked of the
   chat (the main chat, the partner, the supervisor, the Product owner), or a new conversation (a clear) that has not reported
   yet, for two minutes from the moved card's `cleared.at`. 6b **Compacting** (B1653, F103 part 2; since HH:MM): an idle chat
   whose fresh report carries `compacting`, the time its compaction began (the Workers mod 0.43.0 says it from the start of the
@@ -7193,8 +7194,9 @@ this order, the first that holds wins:
    second (History has minute precision only).
    Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
-5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
-   not happen" 15 minutes after it. Here too: **held** (its last envelope failed; released by a turn end after it, or by
+5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; 15 minutes after it still
+   **restarting**, why "its restart did not happen" (B1720: it was unknown, which says there is no report, yet the worker reports;
+   the pill asks for a look, as only the person's restart of the chat ends it). Here too: **held** (its last envelope failed; released by a turn end after it, or by
    its report saying idle with nothing in the background when the background work or the set was what failed: B930, the
    lane's count, the one the clear's refusal reads; or, once per step, by its next idle report when its clear failed on the
    board's own time-out) and
@@ -13125,3 +13127,22 @@ missing from the file times; a sleep pool in a Low or unfenced gate; a listed fi
 its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
 against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
 test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.
+
+## Small remarks, batch 6 (B1720)
+
+Five small remarks from core reviews, each done or crossed out here:
+1. **B1691's refine-back case waits for a control step, not the clock** (test/refineBackBoard.test.mjs). After each of the two calls that
+   write a round, a control step (B6, B7: after B5 in the list, on the ready list with an older open round and a return after it) gets its
+   word only if the gate passed B5, which comes first; a word for B5 says it did not. The control is done after, so its word holds the
+   gate no more. Skipped in the one hour a year that repeats when summer time ends (a round reads an hour old: the rule is off).
+   The mutant without the wait (`isJustWritten` false) fails at the first control; after the second call B5 is ready, so no rule is
+   needed there and the control only shows that the gate looked.
+2. **The Advisor card for a ready step whose round was left open** (public/board.js `advisorRefine`): the status's own words ("B9: held:
+   its refine is not ready"); "answers in" only for a step with no status. Test: stepStatus.test.mjs 14e, with the real `buildState`.
+3. **freedAsksOf with a look put under another step** (test/askHoldsRefined.test.mjs): counts, with the minute of its routed line; one
+   put under this step never held it. No real call makes the first: `routeAsk` puts an ask under the step it names only when it was under
+   none, and then its `Of` is that step. So the case is made up.
+4. **endHandover's partial line against a kept write** (test/reloadRule.test.mjs): crossed out, solved by B1717. Each line carries its
+   process's `w`, and the fold puts one process's lines in the order they were made, so the closing line wins whichever landed first. The
+   test holds both writes and lands them in both orders: a restart reads the envelope closed and a take hands out nothing.
+5. **A late restart reads Restarting** (src/work/handover.mjs rule 5, src/chatStatus.mjs rule 8): see "The hand-over" rule 5 above.
