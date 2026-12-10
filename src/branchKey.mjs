@@ -5,5 +5,7 @@ import { isNoBranch } from './work/noBranch.mjs'
 
 /** The key of a branch name, or null when it names none. PURE. */
 export function branchKey(value) {
-  return isNoBranch(value) ? null : value.trim().toLowerCase()
+  // Any value is a name as its text (a number too, as before B1833); the one rule then says whether it names a branch.
+  const text = String(value ?? '')
+  return isNoBranch(text) ? null : text.trim().toLowerCase()
 }
