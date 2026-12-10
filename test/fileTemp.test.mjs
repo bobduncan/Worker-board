@@ -157,9 +157,16 @@ test('F149: without the preload (a copy of the tool without it) the run is as be
     return child
   }
   const { seen, stream } = sink()
+  // As inside a run of tools/test.mjs: the outer run's root is in this process's env, and must not pass through.
+  const outer = process.env[ROOT_ENV]
+  process.env[ROOT_ENV] = join(folder, 'files-outer')
+  t.after(() => {
+    if (outer === undefined) delete process.env[ROOT_ENV]
+    else process.env[ROOT_ENV] = outer
+  })
   await runTests({ files: ['clean.test.mjs'], cores: 2, start, setPriority: () => {}, out: stream, err: stream, cwd: folder, temp, fileTemp: join(folder, 'no-such.mjs') })
   assert.equal(calls[0].args.some((arg) => arg.startsWith('--import')), false)
-  assert.equal(calls[0].options.env[ROOT_ENV], undefined)
+  assert.equal(calls[0].options.env[ROOT_ENV], undefined, 'the outer run\'s root does not pass through')
   assert.deepEqual(roots(temp), [])
   assert.equal(seen.text.includes('temp left by test files'), false)
 })
