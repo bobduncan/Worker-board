@@ -9,6 +9,8 @@
 // look before). Its threads are the run's busy threads less the looks' mean; looks that differ by more than MOST_THREADS, or a negative
 // reading, leave the file not measured (its old entry stays). A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used
 // MOST_THREADS or fewer. Its band is the 10th to 90th percentile of its times in the landed gates. The runs' output: one folder, LOGS.
+// Each entry keeps the day and the time it was measured (`measuredAt`: the drift check holds it against a landing's time). An old entry
+// lives only while its file is in today's strict set: one that left it is dropped, and said so ("left the strict set: dropped <file>").
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -119,15 +121,20 @@ export function measureFiles({ asked, strict }) {
 export const LOGS = path.join(os.tmpdir(), 'sleep-bound-logs')
 
 /**
- * The list after a measurement: the old entries whose files were not measured now (and still exist: `exists(file)`), and the measured files
- * that are sleep-bound as new entries; sorted by file. `measured` is `[{ file, hash, wallS, cpuS, threads, passed, band }]`. PURE.
+ * The list after a measurement, `{ entries, lines }`: the old entries whose files were not measured now, still exist (`exists(file)`) and are
+ * in today's strict set (`strict`, its files: one that left it could never be measured again, chat 1, 2026-12-08), and the measured files that
+ * are sleep-bound as new entries (dated `today`, timed `at`); sorted by file. `lines` names each old entry dropped for leaving the strict set.
+ * `measured` is `[{ file, hash, wallS, cpuS, threads, passed, band }]`. PURE.
  */
-export function listAfter({ old, measured, today, exists }) {
+export function listAfter({ old, measured, today, at, strict, exists }) {
   const now = new Set(measured.map((one) => keyOf(one.file)))
-  const kept = old.filter((one) => !now.has(keyOf(one.file)) && exists(one.file))
+  const inStrict = new Set(strict.map(keyOf))
+  const left = old.filter((one) => !now.has(keyOf(one.file)) && !inStrict.has(keyOf(one.file)))
+  const kept = old.filter((one) => !now.has(keyOf(one.file)) && inStrict.has(keyOf(one.file)) && exists(one.file))
   const bound = measured.filter((one) => one.passed && one.wallS >= LEAST_WALL_S && one.threads <= MOST_THREADS && one.band !== null)
-    .map(({ file, hash, wallS, cpuS, threads, band }) => ({ file, hash, wallS: round(wallS), cpuS: round(cpuS), threads: round(threads, 3), measured: today, band: band.map((value) => round(value)) }))
-  return [...kept, ...bound].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+    .map(({ file, hash, wallS, cpuS, threads, band }) => ({ file, hash, wallS: round(wallS), cpuS: round(cpuS), threads: round(threads, 3), measured: today, measuredAt: at, band: band.map((value) => round(value)) }))
+  const entries = [...kept, ...bound].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
+  return { entries, lines: left.map((one) => `left the strict set: dropped ${one.file}`) }
 }
 const round = (value, places = 1) => Math.round(value * 10 ** places) / 10 ** places
 
@@ -234,7 +241,8 @@ async function main(words) {
     console.error(`${old.why}: nothing written`)
     return 1
   }
-  const entries = listAfter({ old: old.entries, measured, today: today(), exists: (file) => readOrNull(file) !== null })
+  const { entries, lines } = listAfter({ old: old.entries, measured, today: today(), at: new Date().toISOString(), strict: strict.map((row) => row.file), exists: (file) => readOrNull(file) !== null })
+  for (const line of lines) console.log(line)
   const fault = entries.map(entryFault).find((one) => one !== null)
   if (fault !== undefined || entries.length > MOST_LISTED) {
     console.error(`the new list would not pass its guard (${fault ?? `${entries.length} files, over ${MOST_LISTED}`}): nothing written`)
