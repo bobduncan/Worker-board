@@ -22,6 +22,8 @@ export const RUNNER_FILES = [
   'tools/fileTemp.mjs',
   // B1791: landing.mjs gate-limit reads the PC's level with src/cpu.mjs, and what that loads.
   'src/cpu.mjs', 'src/spawnThread.mjs', 'src/psText.mjs', 'src/write.mjs', 'src/callTrace.mjs',
+  // B1833: branchKey asks the one no-branch rule.
+  'src/work/noBranch.mjs',
 ]
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */
 export const LAND_TEST = 'test/landScriptFull.test.mjs'
