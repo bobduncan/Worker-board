@@ -32,7 +32,8 @@ import { doneMoveAt, isRoundWritten, isTakeLine, ownWordsOf, queuedTakeOf, round
 import { AGAIN_START, backStandOf, boardCheckPending, boardWarningsOf, endsRerun, failedCheckOf, gitCheckAtMs, gitCheckPassed, isOwesRecorded, leftAtMs, unblockedOf } from '../../src/work/resultCheck.mjs'
 import { rethinkFocusOf } from '../../src/work/rethinkFocus.mjs'
 import { carried } from '../../src/work/store.mjs'
-import { MIN, ago, freeLines, line, mapOf, step } from './historyLines.mjs'
+import { fixedAtOf } from '../../src/supervisor/rules/watch.mjs'
+import { MIN, ago, freeLines, item, line, mapOf, step } from './historyLines.mjs'
 
 const minuteMs = minutes => sinceMs(line(minutes, 'x', 'y').slice(2, 18))
 const every = (lines, check) => { for (const { kind, line: free } of lines) check(free, `${kind}: ${free}`) }
@@ -333,4 +334,11 @@ test('the readers of a take from the queue and of a move to done: the holder tim
   const done = (...more) => step('B1', 'done', { Owner: 'Digger' }, [line(60, 'Lead', 'in progress → done'), ...more])
   assert.deepEqual(doneSteps([done()]).map(one => one.at), [ago(60)])
   every(freeLines(['review → done', '→ done'], 30, 'Digger', ['the why of a move']), (free, why) => assert.deepEqual(doneSteps([done(free)]).map(one => one.at), [ago(60)], why))
+})
+
+test('an incident\'s fix went done by its own move to done, also from a state of several words; never by free words after it', () => {
+  const incident = item({ Id: 'X1', Kind: 'incident', Title: 'x', State: 'open', Key: 'k', Fix: 'B2', Since: '2026-12-09 07:00' })
+  const fixedAt = (...history) => fixedAtOf({ items: mapOf(incident, step('B2', 'done', { Owner: 'Digger' }, history)) }, 'k')
+  assert.equal(fixedAt(line(60, 'Lead', 'in progress → done')), ago(60) + MIN - 1)
+  every(freeLines(['review → done', '→ done'], 30, 'Digger', ['the why of a move']), (free, why) => assert.equal(fixedAt(line(60, 'Lead', 'in progress → done'), free), ago(60) + MIN - 1, why))
 })

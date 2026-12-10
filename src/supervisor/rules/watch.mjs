@@ -401,7 +401,7 @@ const CLOSE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: clo
  * its History, also once it came back), at the end of that minute; -Infinity for none. A repair before it is one that
  * fix or close answered for: it never counts again.
  */
-function fixedAtOf(view, key) {
+export function fixedAtOf(view, key) {
   const incident = [...view.items.values()].find(item => valueOf(item, 'Kind') === 'incident' && valueOf(item, 'Key') === key)
   if (incident === undefined) return -Infinity
   const named = (incident.sections?.get('History') ?? []).map(line => FIX_LINE.exec(line)?.[1]).filter(Boolean)
