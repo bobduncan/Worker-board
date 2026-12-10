@@ -79,7 +79,8 @@ test('a History line with seconds is read as one without: the take, the move and
 test('takenAtOf: the words of a take in a checkpoint, a plan, a wait or a why move nothing (the old reader took any state before "→ taken")', () => {
   const real = [line(100, X, 'queued → taken')]
   for (const { kind, line: one } of freeLines(['queued → taken', 'refined → taken', 'queued → in progress'], 20, X)) assert.equal(takenAt([...real, one]), ago(100), `${kind}: ${one}`)
-  assert.equal(takenAt([line(100, X, 'queued → taken'), line(20, X, 'waiting on you → taken')]), ago(100))
+  // What the old pattern read: any one word before "→ taken", and anything after the new state.
+  for (const words of ['refined → taken', 'review → taken', 'queued → taken, then more', 'queued → taken now', 'queued → in progress soon']) assert.equal(takenAt([line(100, X, 'queued → taken'), line(20, X, words)]), ago(100), words)
 })
 
 test('the effort-mismatch alarm counts from the real take, not from a quote of one', () => {
