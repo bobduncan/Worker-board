@@ -9696,7 +9696,7 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
   own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
   `gitWrite` (a leftover's clean-up, a sync repair),
-  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat),
   src/providers/elevenlabs-key.mjs (reg). F156: src/supervisor/browsers.mjs `powershell` (a leaked browser's close), src/goliveRunner.mjs
   `gitCall`, src/newProject.mjs `runOnce` and src/dayRecap.mjs `callClaude` run in-process through `runHere` (an answer at 'close'; a cut
   is an error, never a clean code 0); src/codex.mjs `makePicture` and src/games.mjs `gameLauncher` keep their own child (it is stopped
