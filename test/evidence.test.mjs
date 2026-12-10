@@ -184,7 +184,8 @@ test('F153: a shot leaves no browser files in the temporary folder it was starte
   })
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp
   const out = join(temp, 'shot.png')
-  await shootPage({ browser, html: '<p>F153</p>', layoutScript: '({ width: 200, height: 100 })', out })
+  // The browser leaves its packages (Cr24 .tmp), cv_debug.log, Importer_* and BITS folders only a second or more after it starts: wait 2 s.
+  await shootPage({ browser, html: '<p>F153</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 2000))', out })
   assert.ok((await readFile(out)).length > 0)
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'no Cr24 .tmp packages, no board-evidence- folder')
+  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'no Cr24 .tmp packages, logs or Importer/BITS folders, no board-evidence- folder')
 })
