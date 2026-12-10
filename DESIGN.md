@@ -9686,8 +9686,8 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
-  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
-  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner`, `powershell` and the carry
+  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
@@ -9696,8 +9696,7 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
   own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
   `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
-  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
-  src/providers/elevenlabs-key.mjs (reg).
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/providers/elevenlabs-key.mjs (reg).
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
@@ -10700,7 +10699,15 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   explicit `--data`, so a rehearsal on scratch roots never becomes the live defaults; it keeps the Drive folder and the keep set
   from their last use and the last sync (kind, time, branch, commit, the blob ids written).
 - **Git** (src/carry/git.mjs): one runner (`--no-optional-locks`, `-c gc.auto=0`, no prompts, hidden, 20 s local, 60 s remote,
-  more per 100 KB for a push); the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
+  more per 100 KB for a push), on spawnThread.mjs `runChild` (`runHere`): it answers at the child's close, and a call cut for its time or
+  output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
+  the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
+  code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
+  is "not set"; `@{u}` code 128 is "no upstream"; `symbolic-ref -q HEAD` code 1 is "on no branch"; `remote get-url` code 2 "No such
+  remote" is "no origin"; a `rev-list --count` counts 0 only when its base is not there). The worktree listing skips a prunable or
+  deleted worktree (the step is "in no worktree here"). Load reads the carried config before any write, and a failed identity look
+  after a finished load is a warning. The anonymous-read check fails closed: code 0 public, 128 private, anything else
+  stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
   kind, else a fresh orphan: the plan's order, a final dry run, a practice save, then the final save, never makes a branch twice). A

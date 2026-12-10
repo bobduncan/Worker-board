@@ -4,10 +4,10 @@
 // git blob id (`blobOf`: the same sha1 git computes, so no git call per file), never by raw bytes. Nothing here forces a push.
 
 import '../gitEnv.mjs' // first (F125)
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { runHere } from '../spawnThread.mjs'
 
 export const LOCAL_MS = 20_000
 export const REMOTE_MS = 60_000
@@ -41,36 +41,67 @@ export async function readIfThere(fs, file, encoding = undefined) {
   }
 }
 
+/** F156: the most a carry git call may write, per stream (ls-files of the whole data folder stays far under it). */
+export const CARRY_MAX_BUFFER = 64 * 1024 * 1024
+
 /**
  * The runner: `git(cwd, args, { timeoutMs, input })` resolves to `{ code, out, err }`; a call past its time is killed and answers
- * code null with "took longer than". `env` is what every call gets over the process's; `spawnImpl` for tests.
+ * code null with "took longer than". `env` is what every call gets over the process's; `run` (spawnThread.mjs `runHere`) for tests.
+ * F156 (2026-12-10, a gate's carryTwoPc under load): this runner answered at the child's 'exit', which Node may give before the
+ * child's output is read, so an ls-remote that found the branch answered code 0 with no line ("origin has no branch yet"). It now
+ * runs on the board's one child runner, which answers at 'close'. A call cut for its time or its output, or one that did not
+ * start, never answers code 0: code null ("took longer than", "wrote more than") or 127 (not started), never read as "nothing".
  */
-export function gitRunner({ env = process.env, spawnImpl = spawn, program = 'git' } = {}) {
+export function gitRunner({ env = process.env, run = runHere, program = 'git' } = {}) {
   const base = { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: env.GIT_ASKPASS ?? '' }
-  return (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => new Promise(resolve => {
-    let child
-    try {
-      child = spawnImpl(program, ['--no-optional-locks', '-c', 'gc.auto=0', ...args], { cwd, env: { ...base, ...extraEnv }, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
-    } catch (error) {
-      resolve({ code: 127, out: '', err: error?.message ?? String(error) })
-      return
-    }
-    let out = ''
-    let err = ''
-    let late = false
-    const timer = setTimeout(() => { late = true; child.kill() }, timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => { clearTimeout(timer); resolve({ code: 127, out, err: error?.message ?? String(error) }) })
-    child.on('exit', code => { clearTimeout(timer); resolve({ code: late ? null : code ?? 1, out, err: late ? `git ${args[0]} took longer than ${timeoutMs / 1000} s` : err }) })
-    if (input !== undefined) { child.stdin.end(input) }
-  })
+  return async (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => {
+    const done = await run(program, ['--no-optional-locks', '-c', 'gc.auto=0', ...args], {
+      cwd, env: { ...base, ...extraEnv }, timeoutMs, maxBuffer: CARRY_MAX_BUFFER, input: input === undefined ? null : String(input),
+    })
+    const out = done.stdout ?? ''
+    const err = done.stderr ?? ''
+    if (done.error === null) return { code: done.code ?? 1, out, err, args }
+    if (done.error === 'timeout') return { code: null, out, err: `git ${args[0]} took longer than ${timeoutMs / 1000} s`, args }
+    if (done.error === 'maxBuffer') return { code: null, out, err: `git ${args[0]} wrote more than ${CARRY_MAX_BUFFER / 1024 / 1024} MB`, args }
+    return { code: 127, out, err: String(done.error), args }
+  }
 }
 
-/** One line of a call's output, trimmed; '' for none. */
-export const line = result => String(result?.out ?? '').trim().split(/\r?\n/)[0] ?? ''
-/** The lines of a call's output, trimmed, without empty ones. */
-export const lines = result => String(result?.out ?? '').split(/\r?\n/).map(one => one.trim()).filter(one => one !== '')
+/**
+ * F156 (chat 1's review, one rule, one place): the output of a call that answered code 0, else an Error naming the call and its words.
+ * A cut call (code null), one that did not start (127) or one git refused is never read as "no output" (an empty save, nothing staged).
+ * A caller for whom a non-zero code has a meaning of its own (`rev-parse --verify --quiet`: not there) reads `code` first.
+ */
+const outOf = result => {
+  if (result?.code === 0) return String(result.out ?? '')
+  const words = String(result?.err ?? '').trim()
+  throw new Error(`git ${result?.args?.[0] ?? '(a call)'} failed: ${words || `code ${result?.code}`}`)
+}
+/** One line of a call's output, trimmed; '' for none. Throws when the call did not answer code 0 (outOf). */
+export const line = result => outOf(result).trim().split(/\r?\n/)[0] ?? ''
+/** The lines of a call's output, trimmed, without empty ones. Throws when the call did not answer code 0 (outOf). */
+export const lines = result => outOf(result).split(/\r?\n/).map(one => one.trim()).filter(one => one !== '')
+
+/** `ref`'s commit, or null when it is not there (`rev-parse --verify --quiet` answers code 1); any other failure throws. */
+export async function commitOf(git, dir, ref) {
+  const asked = await git(dir, ['rev-parse', '--verify', '--quiet', ref])
+  return asked.code === 1 ? null : line(asked) || null
+}
+
+/**
+ * The branch the folder is on, unborn ones too (`symbolic-ref --short -q HEAD`; `rev-parse --abbrev-ref HEAD` fails on a fresh orphan);
+ * 'HEAD' when it is on none (detached: code 1); any other failure throws.
+ */
+async function branchOf(git, dir) {
+  const asked = await git(dir, ['symbolic-ref', '--short', '-q', 'HEAD'])
+  return asked.code === 1 ? 'HEAD' : line(asked)
+}
+
+/** A git config value, '' when it is not set (`git config <key>` answers code 1); any other failure throws. */
+async function configValue(git, dir, key) {
+  const asked = await git(dir, ['config', key])
+  return asked.code === 1 ? '' : line(asked)
+}
 
 /** Whether `remote` holds `branch`: its commit, or null. `git ls-remote` with the remote limit. */
 export async function remoteBranch(git, cwd, remote, branch) {
@@ -83,11 +114,15 @@ export async function remoteBranch(git, cwd, remote, branch) {
 /**
  * Whether the remote answers an ANONYMOUS read (then it is public, and the data must not go there): `ls-remote` with every credential
  * helper off and prompts off. A local path remote is "anonymous" by nature and is taken as private (a test's bare repository).
+ * F156 (chat 1's review): it fails closed. Code 0 is public, git's own refusal (128) is private; a cut call (null), one that did not
+ * start (127) or any other answer is "unknown", and throws: the save stops rather than send the data to a remote it could not check.
  */
 export async function isAnonymouslyReadable(git, cwd, remote) {
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) && !/^[\w.-]+@[\w.-]+:/.test(remote)) return false
   const asked = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', remote], { timeoutMs: REMOTE_MS, extraEnv: { GIT_CONFIG_PARAMETERS: "'credential.helper='" } })
-  return asked.code === 0
+  if (asked.code === 0) return true
+  if (asked.code === 128) return false
+  throw new Error(`could not tell whether ${remote} answers an anonymous read: ${String(asked.err ?? '').trim() || `code ${asked.code}`}`)
 }
 
 /**
@@ -98,7 +133,7 @@ export async function isAnonymouslyReadable(git, cwd, remote) {
 export async function ensureDataClone({ git, dir, remote, branch, fs = { access, mkdir, readFile, writeFile }, identity = { name: 'worker board', email: 'board@localhost' } }) {
   const isRepo = await fs.access(join(dir, '.git')).then(() => true, () => false)
   if (isRepo) {
-    const onBranch = line(await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']))
+    const onBranch = await branchOf(git, dir)
     await ownExcludesOnly(git, dir, fs)
     if (onBranch !== branch) {
       // The other kind of save lives here (a practice save, then the final one, in the one default folder): switch to this kind's branch,
@@ -117,7 +152,7 @@ export async function ensureDataClone({ git, dir, remote, branch, fs = { access,
       if ((await git(dir, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}`])).code === 0) {
         const switched = await git(dir, ['checkout', '-q', branch])
         if (switched.code !== 0) throw new Error(`checkout of ${branch} failed: ${switched.err.trim()}`)
-        return { made: 'switched', head: line(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])) || null }
+        return { made: 'switched', head: await commitOf(git, dir, 'HEAD') }
       }
       for (const args of [['checkout', '-q', '--orphan', branch], ['rm', '-rfq', '--cached', '.']]) {
         const done = await git(dir, args)
@@ -127,7 +162,7 @@ export async function ensureDataClone({ git, dir, remote, branch, fs = { access,
       await firstCommit(git, dir, fs)
       return { made: 'init', head: null }
     }
-    const head = line(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])) || null
+    const head = await commitOf(git, dir, 'HEAD')
     return { made: 'kept', head }
   }
   const upstream = await remoteBranch(git, process.cwd(), remote, branch)
@@ -156,8 +191,8 @@ export async function ensureDataClone({ git, dir, remote, branch, fs = { access,
 export async function peekDataClone({ git, dir, branch, fs = { access } }) {
   const isRepo = await fs.access(join(dir, '.git')).then(() => true, () => false)
   if (!isRepo) return { made: 'none', exists: false, onBranch: false, head: null }
-  const onBranch = line(await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])) === branch
-  return { made: 'peeked', exists: true, onBranch, head: onBranch ? line(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])) || null : null }
+  const onBranch = await branchOf(git, dir) === branch
+  return { made: 'peeked', exists: true, onBranch, head: onBranch ? await commitOf(git, dir, 'HEAD') : null }
 }
 
 /**
@@ -197,15 +232,15 @@ async function emptyButGit(dir, fs) {
 
 /** A commit identity in the clone's own config when the PC has none (a PC without one refuses every commit). */
 async function setIdentity(git, dir, identity) {
-  const name = line(await git(dir, ['config', 'user.name']))
-  const email = line(await git(dir, ['config', 'user.email']))
+  const name = await configValue(git, dir, 'user.name')
+  const email = await configValue(git, dir, 'user.email')
   if (name === '') await git(dir, ['config', 'user.name', identity.name])
   if (email === '') await git(dir, ['config', 'user.email', identity.email])
 }
 
 /** Whether the PC has a git identity (name and email) for `cwd`. */
 export async function hasIdentity(git, cwd) {
-  return line(await git(cwd, ['config', 'user.name'])) !== '' && line(await git(cwd, ['config', 'user.email'])) !== ''
+  return await configValue(git, cwd, 'user.name') !== '' && await configValue(git, cwd, 'user.email') !== ''
 }
 
 /**
@@ -227,7 +262,7 @@ export async function commitAndPush({ git, dir, branch, paths, removed = [], mes
     if (added.code !== 0) throw new Error(`git add failed: ${added.err.trim()}`)
   }
   const staged = lines(await git(dir, ['diff', '--cached', '--name-only']))
-  const head = line(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])) || null
+  const head = await commitOf(git, dir, 'HEAD')
   if (staged.length === 0) return { committed: false, pushed: false, commit: head, staged }
   if (dryRun) {
     await git(dir, ['reset', '-q'])
@@ -243,7 +278,7 @@ export async function commitAndPush({ git, dir, branch, paths, removed = [], mes
 
 /** Fetches the data clone's branch and fast-forwards to it; never a merge, never a reset over local commits. `{ before, after }`. */
 export async function fastForward({ git, dir, branch }) {
-  const before = line(await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD'])) || null
+  const before = await commitOf(git, dir, 'HEAD')
   const fetched = await git(dir, ['fetch', '-q', 'origin', branch], { timeoutMs: REMOTE_MS * 3 })
   if (fetched.code !== 0) throw new Error(`fetch of ${branch} failed: ${fetched.err.trim() || `code ${fetched.code}`}`)
   const moved = await git(dir, ['merge', '-q', '--ff-only', 'FETCH_HEAD'])
@@ -261,16 +296,19 @@ export async function localBranches(git, repo) {
   const out = []
   for (const one of refs) {
     const [branch, commit] = one.split(' ')
-    const upstream = line(await git(repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])) || null
+    const upstream = await commitOf(git, repo, `refs/remotes/origin/${branch}`)
     out.push({ branch, commit, upstream })
   }
   return out
 }
 
-/** How many commits `branch` has that `base` has not (0 when none or unknown). */
+/** How many commits `branch` has that `base` has not (0 when none, or when `base` is not there); a cut or failed count throws. */
 export async function aheadOf(git, repo, branch, base) {
   const counted = await git(repo, ['rev-list', '--count', `${base}..${branch}`])
-  return counted.code === 0 ? Number(line(counted)) || 0 : 0
+  if (counted.code === 0) return Number(line(counted)) || 0
+  // F156 (delta review): only a base that is not there counts 0; a cut or failed count throws (line), never "nothing to push".
+  if (await commitOf(git, repo, base) === null) return 0
+  return Number(line(counted)) || 0
 }
 
 /** Whether a push of `branch` to origin would be a fast-forward: origin's copy is absent or an ancestor of the local commit. */
@@ -297,7 +335,9 @@ export async function trackedChanges(git, repo) {
 
 /** The commits of `repo`'s HEAD that origin's main does not have (its own HEAD when origin/main is unknown). */
 export async function commitsNotOnOrigin(git, repo) {
-  const upstream = line(await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']))
+  // No upstream (or no branch) is git's own refusal, code 128; a cut or failed call throws (line).
+  const asked = await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
+  const upstream = asked.code === 128 ? '' : line(asked)
   if (upstream === '') return { upstream: null, count: 0 }
   return { upstream, count: await aheadOf(git, repo, 'HEAD', upstream) }
 }
