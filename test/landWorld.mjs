@@ -19,6 +19,7 @@ import { basename, dirname, join, posix } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 
+import { copyTemplate, templateOf } from './gitFixture.mjs'
 import { endRuns, runTree } from './runTree.mjs'
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -152,6 +153,32 @@ export const boardAnswers = world => Promise.all(world.ports.map(port => boardAn
  */
 export const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE|NODE_TEST|TEST)_/i.test(name)))
 
+/**
+ * The made-up board's main checkout, its bare remote and the trial checkout (a clone of main, with the remote as origin), in `root`:
+ * the template every world copies (F147 part 1). Its main head, as `head`.
+ */
+async function buildRepos(root) {
+  const main = join(root, 'main')
+  const remote = join(root, 'remote.git')
+  const trial = join(root, 'trial')
+  mkdirSync(main)
+  await gitAway(main, 'init', '-q', '-b', 'main')
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(main, 'config', name, value)
+  await cp(join(FIXTURES, 'server.mjs'), join(main, 'server.mjs'))
+  await cp(join(FIXTURES, 'start-board.mjs'), join(main, 'start-board.mjs'))
+  await writeFile(join(main, '.gitignore'), 'data/\nnode_modules/\n')
+  await writeFile(join(main, 'README.md'), 'a made-up worker board\n')
+  await gitAway(main, 'add', '-A')
+  await gitAway(main, 'commit', '-q', '-m', 'the made-up board')
+  await gitAway(root, 'init', '-q', '--bare', '-b', 'main', remote)
+  await gitAway(main, 'remote', 'add', 'origin', remote)
+  await gitAway(main, 'push', '-q', 'origin', 'main')
+  await gitAway(root, 'clone', '-q', '-o', 'local', main, trial)
+  await gitAway(trial, 'remote', 'add', 'origin', remote)
+  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(trial, 'config', name, value)
+  return { head: await gitAway(main, 'rev-parse', 'HEAD') }
+}
+
 /** Gives the made-up checkouts, remote, boards and settings of one test; everything is removed after it. */
 export async function makeWorld(t, { live = false } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'land-script-'))
@@ -167,23 +194,11 @@ export async function makeWorld(t, { live = false } = {}) {
     await sleep(300)
     await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   })
+  // F147 part 1 (G1): the checkouts and the remote are built once per test file and copied for each world (test/gitFixture.mjs).
+  const template = await templateOf('land-world', buildRepos)
+  await copyTemplate(template, root)
   mkdirSync(world.tmp)
   mkdirSync(world.systemTemp)
-  mkdirSync(world.main)
-  await gitAway(world.main, 'init', '-q', '-b', 'main')
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.main, 'config', name, value)
-  await cp(join(FIXTURES, 'server.mjs'), join(world.main, 'server.mjs'))
-  await cp(join(FIXTURES, 'start-board.mjs'), join(world.main, 'start-board.mjs'))
-  await writeFile(join(world.main, '.gitignore'), 'data/\nnode_modules/\n')
-  await writeFile(join(world.main, 'README.md'), 'a made-up worker board\n')
-  await gitAway(world.main, 'add', '-A')
-  await gitAway(world.main, 'commit', '-q', '-m', 'the made-up board')
-  await gitAway(root, 'init', '-q', '--bare', '-b', 'main', world.remote)
-  await gitAway(world.main, 'remote', 'add', 'origin', world.remote)
-  await gitAway(world.main, 'push', '-q', 'origin', 'main')
-  await gitAway(root, 'clone', '-q', '-o', 'local', world.main, world.trial)
-  await gitAway(world.trial, 'remote', 'add', 'origin', world.remote)
-  for (const [name, value] of [['user.name', 'Land Test'], ['user.email', 'land@test.invalid']]) await gitAway(world.trial, 'config', name, value)
   mkdirSync(join(world.main, 'node_modules'))
   writeFileSync(join(world.main, 'node_modules', 'marker.txt'), 'the junction must show this and must never be emptied')
   for (const [dir, port] of [[world.main, world.ports[0]], [world.trial, world.ports[1]]]) {
@@ -193,7 +208,7 @@ export async function makeWorld(t, { live = false } = {}) {
     writeFileSync(join(dir, 'data', 'owner.json'), JSON.stringify({ pid: process.pid }))
     await cp(join(ROOT, 'src', 'testOwner.mjs'), join(dir, 'data', 'testOwner.mjs'))
   }
-  world.before = await gitAway(world.main, 'rev-parse', 'HEAD')
+  world.before = template.head
   writeFileSync(world.processesFile, '[]')
   writeFileSync(world.connectionsFile, '[]')
 

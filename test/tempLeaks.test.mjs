@@ -21,6 +21,7 @@ const TEST = dirname(fileURLToPath(import.meta.url))
 /** Files whose folders this reader cannot see removed, with how many raw mkdtemp calls that is and why. Only shrinks: more fails, fewer fails too. */
 const KEEPS = new Map([
   ['supervisor/sleepBoard.mjs', { calls: 1, why: 'a board kit: the close() it hands its caller removes the folder, and clearOld() removes those a stopped run left' }],
+  ['gitFixture.mjs', { calls: 1, why: 'F147: a template made once per process and shared by every test of the file; its process exit hook removes it, as no single test may' }],
   ['work/worktrees.test.mjs', { calls: 1, why: 'world() makes the folder and every test removes it with done(w) in its finally; a text reader cannot follow w to root (F149 counts it per file at run time)' }],
   ['work/worktreeSweep.test.mjs', { calls: 1, why: 'the same world()/done(w) pair as worktrees.test.mjs' }],
 ])

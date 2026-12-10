@@ -276,7 +276,7 @@ test('minor 6 and 7: unblock on=<who> must name the standing who (any case, with
   assert.equal(await field('B1081', 'Waits on'), `Worker 5 · its review · ${stamp(WAIT_AT).slice(0, 16)}`, 'the record keeps the bare name of the list')
   // The same who without the prefix, in another case: the record stands.
   const again = await chat('Worker 4', { action: 'block', id: 'B1081', on: 'worker 5', why: 'its review' }, WAIT_AT + 2 * MIN)
-  assert.deepEqual([again.ok, again.result.changed], [true, false])
+  assert.deepEqual([again.ok, again.result.changed], [true, true]) // F137 round 2: a renewal of the grace; the since stands (next line)
   assert.equal(await field('B1081', 'Waits on'), `Worker 5 · its review · ${stamp(WAIT_AT).slice(0, 16)}`)
   // A clear naming another chat: refused, nothing cleared.
   const wrong = await chat('Worker 4', { action: 'unblock', id: 'B1081', on: 'chat 1' }, WAIT_AT + 3 * MIN)
