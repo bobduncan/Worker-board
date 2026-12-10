@@ -1226,9 +1226,11 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
     word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
     the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
     has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
-    kept with the reading, so a restart keeps it); another account never matches. Accepted gap (chat 1's delta check, finding 2): a
-    switch to account B within those 5 s after A's reset, before the board's account read sees it, tags B's sample as A's (the old
-    window) until B's next figure. A sample with no account and none seen (a gap) stays outside the rule.
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gaps (chat 1's delta checks): a switch to
+    account B around A's reset while the board still shows A (its account read is cached a few seconds, and an unread read is kept for
+    a minute) tags B's sample as A's (the old window) until B's next figure; and a board start or a read gap between the stale sample
+    and the first build that reads it gives the sample no account (the board sees the app only from the start or the gap's end), so
+    its stop stays until the next usage lookup (about 2 min), as before this rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
