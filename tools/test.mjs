@@ -143,34 +143,45 @@ const running = (pid) => {
 }
 
 /**
- * F149, review 1 and 3: the roots in `temp` of runs that are over, taken away at a run's start: named as a run's root, untouched for
- * OLD_ROOT_MS, and its run's process (its run.json) gone or not named. A run that was killed left its whole root (and a leaked Edge's
- * profile in it); nothing else sweeps them. Resolves `{ removed, held }`: how many went, and the paths that could not (EBUSY: a
- * process still holds them; the next run tries again).
+ * F149, round 2: the one rule of a run that is over, for every root in `temp`: named as a run's root, not `own` (this run's), not kept
+ * (KEEP_TEST_TEMP=1 marks its run.json `kept`), and its run's process (run.json `pid`) gone or not named. The start-of-run sweep adds
+ * its age; test/cpuStartIdle.test.mjs stops what a killed run of its CPU job left in exactly these roots, never in a live run's (both
+ * test slots share the temp folder). The paths, in the listing's order; none when `temp` cannot be read.
  */
-export function sweepOldRoots(temp, { list = readdirSync, stat = statSync, read = readFileSync, remove = rmSync, now = Date.now(), alive = running } = {}) {
-  const result = { removed: 0, held: [] }
+export function finishedRoots(temp, { list = readdirSync, read = readFileSync, alive = running, own = null } = {}) {
   let names = []
   try {
     names = list(temp)
   } catch {
-    return result
+    return []
   }
-  for (const name of names) {
-    if (!ROOT_NAME.test(name)) continue
-    const path = join(temp, name)
+  const ownPath = own === null ? null : resolve(own).toLowerCase()
+  return names.filter((name) => ROOT_NAME.test(name)).map((name) => join(temp, name)).filter((path) => {
+    if (resolve(path).toLowerCase() === ownPath) return false
+    let run = {}
+    try {
+      run = JSON.parse(read(join(path, RUN_FILE), 'utf8')) ?? {}
+    } catch {
+      // no run.json: a root whose run never wrote one
+    }
+    if (run.kept === true) return false
+    return !(Number.isInteger(run.pid) && run.pid > 0 && alive(run.pid))
+  })
+}
+
+/**
+ * F149, review 1 and 3: the roots in `temp` of runs that are over (finishedRoots), untouched for OLD_ROOT_MS, taken away at a run's
+ * start. A run that was killed left its whole root (and a leaked Edge's profile in it); nothing else sweeps them. Resolves
+ * `{ removed, held }`: how many went, and the paths that could not (EBUSY: a process still holds them; the next run tries again).
+ */
+export function sweepOldRoots(temp, { list = readdirSync, stat = statSync, read = readFileSync, remove = rmSync, now = Date.now(), alive = running } = {}) {
+  const result = { removed: 0, held: [] }
+  for (const path of finishedRoots(temp, { list, read, alive })) {
     try {
       if (now - stat(path).mtimeMs < OLD_ROOT_MS) continue
     } catch {
       continue
     }
-    let pid = null
-    try {
-      pid = JSON.parse(read(join(path, RUN_FILE), 'utf8')).pid
-    } catch {
-      // no run.json: a root whose run never wrote one
-    }
-    if (Number.isInteger(pid) && pid > 0 && alive(pid)) continue
     try {
       remove(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
       result.removed += 1
@@ -517,7 +528,7 @@ export function runTests({
   const fileRoot = preloaded ? mkdtempSync(join(temp, 'files-')) : null
   if (fileRoot !== null) {
     try {
-      writeFileSync(join(fileRoot, RUN_FILE), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }))
+      writeFileSync(join(fileRoot, RUN_FILE), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), ...(env.KEEP_TEST_TEMP === '1' ? { kept: true } : {}) }))
     } catch {
       // unnamed, the root is swept by age alone once the run is over
     }

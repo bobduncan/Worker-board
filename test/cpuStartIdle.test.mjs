@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { cpus, tmpdir } from 'node:os'
@@ -18,8 +19,9 @@ import { fileURLToPath } from 'node:url'
 
 import { keeperFence } from '../src/keeperStart.mjs'
 import { ROOT_ENV, folderNameOf } from '../tools/fileTemp.mjs'
+import { finishedRoots } from '../tools/test.mjs'
 import { sharedPs } from './psHost.mjs'
-import { removeDir } from './tempDir.mjs'
+import { removeDir, tempDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures', 'mods']
@@ -53,28 +55,50 @@ const ps = command => sharedPs().run(command)
 const stateOf = async pids => (await ps(`foreach ($id in @(${pids.join(',')})) { try { $p = Get-Process -Id $id -ErrorAction Stop; Write-Output "$($p.Id) $($p.PriorityClass) $($p.ProcessorAffinity)" } catch { Write-Output "$id gone" } }`)).split(/\r?\n/)
 /** Runs `program args` as a chat under Low would start it: Idle priority, the last two cores; the words it printed. */
 const startLow = (args, options = {}) => spawnSync('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '/WAIT', '""', process.execPath, ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options })
-/** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
 const inLike = text => text.replace(/'/g, "''").replace(/[[\]]/g, '[$&]')
 /**
- * F24b, F149 review 2: the command-line patterns (PowerShell -like) of what a killed run of the CPU job case left (its keeper and board
- * copy, which WMI started in no tree): under the temp folder, and, since a run of tools/test.mjs gives each test file a folder of its
- * own in a new run root, under every run root beside this run's (`<their folder>\files-*\cpuStartIdle-*\...`). The run's start sweeps
- * the old roots once these processes let go of them. PURE.
+ * F24b, F149 review 2 and round 2: the command-line patterns (PowerShell -like) of what a killed run of the CPU job case left (its keeper
+ * and board copy, which WMI started in no tree): under the temp folder, and, since a run of tools/test.mjs gives each test file a folder
+ * of its own in a new run root, under each root of a run that is over (`roots`: tools/test.mjs finishedRoots), one exact prefix each.
+ * Never a wildcard over the roots: both test slots share the temp folder, and the other slot's live run of this very case is in one.
+ * The next run's start sweeps the old roots once these processes let go of them. PURE.
  */
-const leftoverPatterns = ({ temp, root }) => [
+const leftoverPatterns = ({ temp, roots = [] }) => [
   `${inLike(temp)}\\board-idle-*\\kiwi-board\\server.mjs`,
-  ...(root ? [`${inLike(dirname(root))}\\files-*\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs`] : []),
+  ...roots.map(root => `${inLike(root)}\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs`),
 ]
+/** The roots whose leftovers this run may stop: those of runs that are over beside this run's own root; none outside a tools/test.mjs run. */
+const overRoots = (root = process.env[ROOT_ENV]) => (root ? finishedRoots(dirname(root), { own: root }) : [])
 
-test('F24b, F149 review 2: what a killed CPU job run left is found under the temp folder and under every run root beside this run\'s', () => {
-  assert.deepEqual(leftoverPatterns({ temp: 'C:\\T', root: undefined }), ['C:\\T\\board-idle-*\\kiwi-board\\server.mjs'], 'a plain node --test: as before')
-  assert.deepEqual(leftoverPatterns({ temp: 'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c', root: 'C:\\H\\files-ab12CD' }), [
+test('F24b, F149 review 2: what a killed CPU job run left is found under the temp folder and under each root of a run that is over', () => {
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\T' }), ['C:\\T\\board-idle-*\\kiwi-board\\server.mjs'], 'a plain node --test: as before')
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c', roots: ['C:\\H\\files-dEAd01'] }), [
     'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c\\board-idle-*\\kiwi-board\\server.mjs',
-    'C:\\H\\files-*\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs',
-  ])
+    'C:\\H\\files-dEAd01\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs',
+  ], 'one exact prefix per root, never files-*')
   assert.match(folderNameOf('test/cpuStartIdle.test.mjs'), /^cpuStartIdle-[0-9a-f]{6}$/, 'the folder name the pattern looks for')
-  assert.deepEqual(leftoverPatterns({ temp: "C:\\O'Brien", root: undefined }), ["C:\\O''Brien\\board-idle-*\\kiwi-board\\server.mjs"], 'quoted for -like')
+  assert.deepEqual(leftoverPatterns({ temp: "C:\\O'Brien" }), ["C:\\O''Brien\\board-idle-*\\kiwi-board\\server.mjs"], 'quoted for -like')
 })
+
+test('F149 round 2: a live run\'s root beside a dead one is never looked in: not this run\'s, not the other slot\'s, not a kept one', async t => {
+  const heavy = await tempDir(t, 'f149-slots-')
+  const root = (name, run) => {
+    mkdirSync(join(heavy, name, 'cpuStartIdle-1a2b3c'), { recursive: true })
+    if (run !== null) writeFileSync(join(heavy, name, 'run.json'), JSON.stringify(run))
+    return join(heavy, name)
+  }
+  const own = root('files-oWn001', { pid: process.pid })
+  const dead = root('files-dEAd01', { pid: 2_000_000_001 })
+  root('files-oTher1', { pid: process.pid })
+  root('files-kEPt01', { pid: 2_000_000_001, kept: true })
+  const unnamed = root('files-noNam1', null)
+  // The real liveness probe: this process is the other slot's live runner.
+  const over = overRoots(own)
+  assert.deepEqual(over.sort(), [dead, unnamed].sort())
+  assert.equal(leftoverPatterns({ temp: join(own, 'cpuStartIdle-1a2b3c'), roots: over }).some(pattern => /oTher1|kEPt01|files-\*/.test(pattern)), false)
+  assert.deepEqual(overRoots(''), [], 'outside a tools/test.mjs run: no root')
+})
+/** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
 const killRunning = script => ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
 /** How many node.exe processes still run `script`. */
 const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' }).Count`)
@@ -184,7 +208,7 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
   // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
   // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
-  for (const leftover of leftoverPatterns({ temp: tmpdir(), root: process.env[ROOT_ENV] })) {
+  for (const leftover of leftoverPatterns({ temp: tmpdir(), roots: overRoots() })) {
     await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
   }
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))

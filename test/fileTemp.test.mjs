@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, readdirSync, readFileSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { NAME_END, ROOT_ENV, folderNameOf, insideOf, takeOwn, takesOwn } from '../tools/fileTemp.mjs'
-import { FILE_TEMP_ENV, OLD_ROOT_MS, leftCounts, leftLine, runTests, sweepOldRoots, sweptWords } from '../tools/test.mjs'
+import { FILE_TEMP_ENV, OLD_ROOT_MS, finishedRoots, leftCounts, leftLine, runTests, sweepOldRoots, sweptWords } from '../tools/test.mjs'
 import { execArgvOf, optionsOf } from '../tools/orderedRun.mjs'
 import { tempDir } from './tempDir.mjs'
 
@@ -213,6 +213,18 @@ test('F149, review 1: a run\'s start sweeps the roots of runs that are over: old
   assert.deepEqual(sweepOldRoots(join(temp, 'not-there')), { removed: 0, held: [] }, 'no temp folder: nothing')
 })
 
+test('F149 round 2: the sweep\'s own liveness probe keeps a live run\'s root, and a KEEP_TEST_TEMP=1 root stays for good', async t => {
+  const temp = await tempDir(t, 'f149-probe-')
+  const live = oldRoot(temp, 'files-aLive2', { pid: process.pid })
+  const dead = oldRoot(temp, 'files-dEAd02', { pid: 2_000_000_001 })
+  const kept = oldRoot(temp, 'files-kEPt02', { pid: 2_000_000_001 })
+  writeFileSync(join(kept, 'run.json'), JSON.stringify({ pid: 2_000_000_001, at: 'then', kept: true }))
+  utimesSync(kept, new Date(Date.now() - 2 * OLD_ROOT_MS), new Date(Date.now() - 2 * OLD_ROOT_MS))
+  assert.deepEqual(sweepOldRoots(temp), { removed: 1, held: [] }, 'no alive given: the real probe')
+  assert.deepEqual([live, dead, kept].map((path) => existsSync(path)), [true, false, true])
+  assert.deepEqual(finishedRoots(temp, { own: live }), [], 'own, live and kept: none is over')
+})
+
 test('F149, review 1: a root a process still holds stays, named once, for the next run', async t => {
   const temp = await tempDir(t, 'f149-held-')
   const held = oldRoot(temp, 'files-hELd01', { pid: 2_000_000_001 })
@@ -237,7 +249,7 @@ test('F149, review 1, a real run: its start sweeps a killed run\'s root, its lin
   assert.equal(code, 0, seen.text)
   assert.equal(existsSync(killed), false)
   assert.ok(seen.text.includes(`${LINE}; old run roots swept: 1\n`), seen.text)
-  assert.equal(JSON.parse(readFileSync(join(own, 'run.json'), 'utf8')).pid, process.pid)
+  assert.deepEqual((({ pid, kept }) => ({ pid, kept }))(JSON.parse(readFileSync(join(own, 'run.json'), 'utf8'))), { pid: process.pid, kept: true }, 'KEEP_TEST_TEMP=1 marks it kept')
 })
 
 test('F149: a plain node --test of the same files (no tools/test.mjs) is as before: the folders land in its TMP', { timeout: 120_000 }, async t => {
