@@ -11902,7 +11902,10 @@ below reaches; the builder picks its related tests by hand. `tools/namedTests.mj
   shares, such as work/view.mjs), at a word start (no letter, digit, "_", "$", "-" or "." before it, so "test.mjs" is not in
   x.test.mjs), with no folder before it that makes another file's path (land/server.mjs is not server.mjs); or as separate quoted folders
   (join(ROOT, 'src', 'work', 'view.mjs')); or by its path from the test's own folder ("./world.mjs"). A changed test file is listed itself.
-- **One helper deep:** a test that names a test helper (a .mjs or .js file under test/ that is no test file) which names a changed file.
+- **One helper deep:** a test that names a test helper (a .mjs or .js file under test/ or fixtures/ that is no test file, such as
+  fixtures/demo.mjs) which names a changed file.
+- **By its folder:** a changed file that none of the rules reaches counts the tests that name its folder (two folders deep or more, no
+  hub): test/landWorld.mjs builds fixtures/land's paths from the folder. A changed file that still no test reaches is said.
 - **Readers of every test file** (`READS_TESTS`, 8 on 2026-12-10, such as tempLeaks, testApps and testOwner), when a file under test/ changed.
 - **Hubs:** a changed file named by more than `HUB_MOST` (60) test files is left out and said (22 files on 2026-12-10, such as
   src/work/migrate.mjs, server.mjs and public/board.js), for the go-live's full run covers it; but its namers that hold a rare word of
@@ -11911,11 +11914,12 @@ below reaches; the builder picks its related tests by hand. `tools/namedTests.mj
 - **The mod:** a change under mods/workers is said: its own tests (hooks/*.test.ts) run in the plugin test kit (MODS.md), not here.
 
 `--run` runs the list with tools/test.mjs (nothing at all when it is empty). roles/worker.md: the named tests are part of a board step's
-ONE queue run, and the self-check's evidence says what that run covered; it adds no point (fewPointsWhy counts the agreed points).
+ONE queue run, and the self-check's `evidence` field (one rule, after the picture path) says what that run covered; it adds no point
+(fewPointsWhy counts the agreed points).
 Lists on the replayed refusals: 48 to 257 files, 6% to 34% of the suite; a named run took 1 to 5 minutes of the queue (F151, B1715, B1721).
 Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (the failing file listed in 11; not in B1705, whose test
-names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers, the
-readers, the hubs with their rare words, and the command with a rename.
+names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
+fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
 
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 

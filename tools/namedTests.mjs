@@ -6,15 +6,17 @@
 // what is not committed yet. A test file is listed when
 // - it is a changed test file itself;
 // - its text names a changed file by its path tail (tailOf: the shortest end of the path that no other file shares), at a word start;
-// - it names a test helper (a .mjs/.js file under test/ that is no test file) that names a changed file: one level;
-// - it reads every test file (READS_TESTS) and a file under test/ changed.
+// - it names a test helper (a .mjs/.js file under test/ or fixtures/ that is no test file) that names a changed file: one level;
+// - it reads every test file (READS_TESTS) and a file under test/ changed;
+// - for a changed file that none of these reach: it names the file's folder (two folders deep or more, no hub), as test/landWorld.mjs
+//   names fixtures/land. A changed file that still no test reaches is said.
 // A changed file that more than HUB_MOST test files name is a hub: its namers are left out (the go-live's full run covers them) and
 // said, but for those that hold a rare word of its changed lines (RARE_MOST). Changes under mods/workers are said: the mod's own tests
 // run in the plugin test kit (MODS.md). Why: of the 15 own-gate refusals from 2026-12-05 to 2026-12-10, 11 failed alone on a test that
 // the builder had not run and that this tool lists (test/namedTests.test.mjs replays them).
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
-import { readdirSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { changedFiles, pathsOf, testFiles } from '../src/goliveFiles.mjs'
@@ -118,9 +120,10 @@ const changedWords = (diff) => {
 /**
  * From the changed files (repository paths) and the test folder (`tests` and `helpers`, Maps of path to text), every tracked path
  * (`tracked`, for the tails) and a file's changed lines (`lines`, a diff, for a hub's rare words): `{ files, hubs, readers, viaHelper,
- * mods }`. `files` the listed test files, sorted; `hubs` each hub as `{ file, count, kept }` in the order of `changed`, `kept` its namers
+ * byFolder, unnamed, mods }`. `files` the listed test files, sorted; `hubs` each hub as `{ file, count, kept }` in the order of `changed`, `kept` its namers
  * listed by a rare word; `readers` the READS_TESTS files listed (none when no file under test/ changed); `viaHelper` the files listed
- * only through a helper; `mods` whether a file under mods/workers changed. PURE.
+ * only through a helper; `byFolder` those listed only by the folder of a changed file no test reaches; `unnamed` the changed files
+ * that no rule reaches (no hub), in the order of `changed`; `mods` whether a file under mods/workers changed. PURE.
  */
 export function namedTests({ changed, tests, helpers = new Map(), tracked = [], lines = () => '' }) {
   const paths = [...new Set([...tracked, ...changed, ...tests.keys(), ...helpers.keys()])]
@@ -135,16 +138,42 @@ export function namedTests({ changed, tests, helpers = new Map(), tracked = [], 
     const tail = tailOf(file, paths)
     return [...map].filter(([from, text]) => from !== file && namesFile(text, { file, tail, others, from })).map(([from]) => from)
   }
+  // The tests that name `name` (a file, or a folder: `asFolder`), and `through()`: those that name a helper that does, one level; a hub
+  // helper is not followed. A helper's users are read once.
+  const usersOf = new Map()
+  const reaching = (name, asFolder) => {
+    const tail = asFolder ? name : tailOf(name, paths)
+    const others = asFolder ? [] : paths.filter((one) => one !== name)
+    const naming = (map) => [...map].filter(([from, text]) => from !== name && namesFile(text, { file: name, tail, others, from })).map(([from]) => from)
+    const through = () => {
+      const found = new Set()
+      for (const helper of naming(helpers)) {
+        if (!usersOf.has(helper)) usersOf.set(helper, namersIn(tests, helper))
+        const users = usersOf.get(helper)
+        if (users.length <= HUB_MOST) for (const test of users) found.add(test)
+      }
+      return found
+    }
+    return { namers: naming(tests), through }
+  }
+  const byFolder = new Set()
+  const unnamed = []
   let testWords = null
   for (const file of changed) {
     if (tests.has(file)) direct.add(file)
-    const namers = namersIn(tests, file)
+    const { namers, through: helped } = reaching(file, false)
     if (namers.length <= HUB_MOST) {
+      const through = helped()
       for (const test of namers) direct.add(test)
-      for (const helper of namersIn(helpers, file)) {
-        const users = namersIn(tests, helper)
-        if (users.length <= HUB_MOST) for (const test of users) viaHelper.add(test)
-      }
+      for (const test of through) viaHelper.add(test)
+      if (namers.length > 0 || through.size > 0 || tests.has(file)) continue
+      // No test reaches it (chat 1's delta check, 2: test/landWorld.mjs builds fixtures/land's paths from the folder): the tests that
+      // name its folder, two folders deep or more and no hub; else it is said.
+      const folder = path.posix.dirname(file)
+      const inFolder = folder.split('/').length < 2 ? null : reaching(folder, true)
+      const found = inFolder === null ? [] : [...new Set([...inFolder.namers, ...inFolder.through()])]
+      if (found.length === 0 || found.length > HUB_MOST) unnamed.push(file)
+      else for (const test of found) byFolder.add(test)
       continue
     }
     testWords ??= new Map([...tests].map(([test, text]) => [test, wordsOf(text)]))
@@ -157,12 +186,14 @@ export function namedTests({ changed, tests, helpers = new Map(), tracked = [], 
     for (const test of kept) direct.add(test)
     hubs.push({ file, count: namers.length, kept })
   }
-  for (const test of [...direct, ...viaHelper]) files.add(test)
+  for (const test of [...direct, ...viaHelper, ...byFolder]) files.add(test)
   return {
     files: [...files].sort(),
     hubs,
     readers,
     viaHelper: [...viaHelper].filter((test) => !direct.has(test)).sort(),
+    byFolder: [...byFolder].filter((test) => !direct.has(test) && !viaHelper.has(test)).sort(),
+    unnamed,
     mods: changed.some((file) => file.startsWith('mods/workers/')),
   }
 }
@@ -180,12 +211,18 @@ export function testsHere(root) {
   return new Map(testFiles(root).map((file) => [file, readFileSync(path.join(root, file), 'utf8')]))
 }
 
-/** The test helpers of the checkout at `root`: the .mjs, .js and .cjs files under test/ that are no test file, as a Map of path to text. */
+/**
+ * The test helpers of the checkout at `root`: the .mjs, .js and .cjs files under test/ and fixtures/ that are no test file of test/
+ * (chat 1's delta check, 1: fixtures/demo.mjs is one), as a Map of path to text.
+ */
 export function helpersHere(root) {
   const helpers = new Map()
-  for (const entry of readdirSync(path.join(root, 'test'), { recursive: true })) {
-    const file = `test/${String(entry).replace(/\\/g, '/')}`
-    if (/\.(mjs|js|cjs)$/.test(file) && !file.endsWith('.test.mjs')) helpers.set(file, readFileSync(path.join(root, file), 'utf8'))
+  for (const top of ['test', 'fixtures']) {
+    if (!existsSync(path.join(root, top))) continue
+    for (const entry of readdirSync(path.join(root, top), { recursive: true })) {
+      const file = `${top}/${String(entry).replace(/\\/g, '/')}`
+      if (/\.(mjs|js|cjs)$/.test(file) && !(top === 'test' && file.endsWith('.test.mjs'))) helpers.set(file, readFileSync(path.join(root, file), 'utf8'))
+    }
   }
   return helpers
 }
@@ -215,11 +252,13 @@ async function main(words) {
   const changed = [...new Set([...committed, ...notCommitted])]
   const tracked = (gitOut(root, 'ls-files') ?? '').split('\n').filter(Boolean)
   const lines = (file) => `${gitOut(root, 'diff', '-U0', '--no-renames', range, '--', file) ?? ''}${gitOut(root, 'diff', '-U0', '--no-renames', 'HEAD', '--', file) ?? ''}`
-  const { files, hubs, readers, viaHelper, mods } = namedTests({ changed, tests: testsHere(root), helpers: helpersHere(root), tracked, lines })
+  const { files, hubs, readers, viaHelper, byFolder, unnamed, mods } = namedTests({ changed, tests: testsHere(root), helpers: helpersHere(root), tracked, lines })
   const base = range.replace(/\.\.\.HEAD$/, '')
   console.error(`${files.length} named test files (${changed.length} changed files, base ${/^[0-9a-f]{40}$/.test(base) ? base.slice(0, 8) : base})`)
   if (readers.length > 0) console.error(`of them, read every test file (a file under test/ changed): ${readers.join(', ')}`)
   if (viaHelper.length > 0) console.error(`of them, through a test helper only: ${viaHelper.join(', ')}`)
+  if (byFolder.length > 0) console.error(`of them, by the folder of a changed file no test names: ${byFolder.join(', ')}`)
+  if (unnamed.length > 0) console.error(`no test names these changed files (pick their tests by hand, or the go-live's full run has them): ${unnamed.join(', ')}`)
   if (hubs.length > 0) console.error(`left out as hubs (named by more than ${HUB_MOST} test files; the go-live's full run has them): ${hubs.map(({ file, count, kept }) => `${file} (${count}${kept.length > 0 ? `, ${kept.length} kept by a rare changed word` : ''})`).join(', ')}`)
   if (mods) console.error('mods/workers changed: its own tests (mods/workers/hooks/*.test.ts) run in the plugin test kit, not here (MODS.md)')
   if (!run) {

@@ -318,8 +318,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   the kind's definition of done where that has a rubric (the judges' middle score); a look point against its reference picture,
   never on substance. A near miss is fixed in this step first, then you report. `work report` carries it: `points` (every agreed
   point but the Not in it lines, each `pass: <point>`, `fail: <point>` or `ask: <point>` for a point only the person can judge; a
-  fix: every fail text, every `Makes pass` line and its `Target N:` line), `score` ("70 of 75") and, at will, `evidence` (your after picture's path). The
-  board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
+  fix: every fail text, every `Makes pass` line and its `Target N:` line), `score` ("70 of 75") and `evidence`: your after
+  picture's path, at will; on a board step then `; named tests: <N> files, fail 0`, what its one queue run covered (F154; no point
+  of its own). The board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
   keeps your self-check on the step (`## Self-check`, one History line). A self-check that fails a point or scores under the
   target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step (a look under its
   target: the look rule below), report again
@@ -339,8 +340,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
 - Board steps: merge main before your first queue run, and put all tests and mutants of the step in ONE queue run, the named tests
   among them: the test files that reach a file you changed (`node tools/namedTests.mjs` lists them, `--run` runs them; F154: 11 of
-  15 refused go-lives failed on such a file that their builder had not run). Your self-check's evidence says what that one run
-  covered (`named tests: <N> files, fail 0`); it is no point of its own.
+  15 refused go-lives failed on such a file that their builder had not run). Your self-check's `evidence` says what that one run
+  covered, as the self-check above words it.
 - A mutant copy is a git repository (a detached worktree, or a copy with its own git), and its tests must pass unchanged before the first mutant. Otherwise the run doesn't count, however many mutants look caught.
 - The queue stops a run at 120 minutes: split work of over 100 minutes into more runs.
 - Never set GIT_DIR or another GIT_* variable that names a repository; give each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.

@@ -12,7 +12,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { HUB_MOST, RARE_MOST, namedTests, runArgs, tailOf, testsHere } from '../tools/namedTests.mjs'
+import { HUB_MOST, RARE_MOST, helpersHere, namedTests, runArgs, tailOf, testsHere } from '../tools/namedTests.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TOOL = join(ROOT, 'tools', 'namedTests.mjs')
@@ -22,11 +22,11 @@ const git = (cwd, ...args) => {
   return ran.stdout
 }
 
-// The files under test/ of a commit, as two Maps of path to text (test files, and helpers: the other .mjs/.js files), with one
-// git cat-file for the blobs not read yet (the cases share most of them).
+// The files under test/ and fixtures/ of a commit, as two Maps of path to text (test files, and helpers: the other .mjs/.js files),
+// with one git cat-file for the blobs not read yet (the cases share most of them).
 const blobs = new Map()
 const testFolderAt = (commit) => {
-  const entries = git(ROOT, 'ls-tree', '-r', commit, '--', 'test').split('\n').filter(Boolean)
+  const entries = git(ROOT, 'ls-tree', '-r', commit, '--', 'test', 'fixtures').split('\n').filter(Boolean)
     .map((line) => { const [meta, path] = line.split('\t'); return { sha: meta.split(' ')[2], path } })
     .filter(({ path }) => /\.(mjs|js|cjs)$/.test(path))
   const unread = [...new Set(entries.map(({ sha }) => sha).filter((sha) => !blobs.has(sha)))]
@@ -44,7 +44,7 @@ const testFolderAt = (commit) => {
   }
   const tests = new Map()
   const helpers = new Map()
-  for (const { sha, path } of entries) (path.endsWith('.test.mjs') ? tests : helpers).set(path, blobs.get(sha))
+  for (const { sha, path } of entries) (path.startsWith('test/') && path.endsWith('.test.mjs') ? tests : helpers).set(path, blobs.get(sha))
   return { tests, helpers }
 }
 
@@ -151,6 +151,30 @@ test('a test that reaches the change through one test helper is listed; two help
   const found = namedTests({ changed: ['src/a.mjs'], tests, helpers, tracked: ['src/a.mjs', ...helpers.keys()] })
   assert.deepEqual(found.files, ['test/u.test.mjs', 'test/w.test.mjs'])
   assert.deepEqual(found.viaHelper, ['test/u.test.mjs'])
+  // A helper under fixtures/ counts too (chat 1's delta check, 1: fixtures/demo.mjs imports src/folders.mjs and src/pictures.mjs).
+  const demo = namedTests({
+    changed: ['src/pictures.mjs'],
+    tests: new Map([['test/state.test.mjs', "import { demo } from '../fixtures/demo.mjs'"]]),
+    helpers: new Map([['fixtures/demo.mjs', "import { pictures } from '../src/pictures.mjs'"]]),
+  })
+  assert.deepEqual(demo.viaHelper, ['test/state.test.mjs'])
+  assert.ok(helpersHere(ROOT).has('fixtures/demo.mjs'), 'the checkout\'s helpers are read from fixtures/ too')
+})
+
+test('a changed file that no test reaches: the tests that name its folder (two folders deep or more) are listed; else it is said', () => {
+  // As test/landWorld.mjs builds fixtures/land's paths from the folder (chat 1's delta check, 2), with made-up names: this file names
+  // none of the real ones, or it would be their namer and hide the rule.
+  const tests = new Map([
+    ['test/yardScript.test.mjs', "import { yardWorld } from './yardWorld.mjs'"],
+    ['test/other.test.mjs', "import '../src/b.mjs'; readdirSync(join(ROOT, 'src'))"],
+    ...Array.from({ length: HUB_MOST + 1 }, (_, i) => [`test/n${i}.test.mjs`, "const dir = 'fixtures/many'"]),
+  ])
+  const helpers = new Map([['test/yardWorld.mjs', "export const YARD = join(ROOT, 'fixtures', 'yard')\ncp(join(YARD, 'run.mjs'))"]])
+  const tracked = ['run.mjs', 'fixtures/yard/run.mjs', 'fixtures/yard/gate.mjs', 'fixtures/many/x.mjs', 'src/a.mjs', 'src/b.mjs', 'docs/x.md']
+  const found = namedTests({ changed: ['fixtures/yard/run.mjs', 'src/a.mjs', 'fixtures/many/x.mjs', 'docs/x.md'], tests, helpers, tracked })
+  assert.deepEqual(found.files, ['test/yardScript.test.mjs'])
+  assert.deepEqual(found.byFolder, ['test/yardScript.test.mjs'])
+  assert.deepEqual(found.unnamed, ['src/a.mjs', 'fixtures/many/x.mjs', 'docs/x.md'], 'src is too wide a folder; a folder named by more than HUB_MOST is a hub; docs/x.md no test names')
 })
 
 test('a test that reads every test file is listed when the branch adds or changes a file under test/, and only then', () => {
