@@ -1,7 +1,9 @@
-// B1833 remark 2 (chat 1, F143 review): one rule, one place. parked.mjs isNoBranch is the one read of "this step has no branch" ('', spaces,
-// '-', none in any case, no Branch line); the go-live runner's stepBranch, the lane's step read (state.mjs), worktrees.mjs ownBranch and
-// check.mjs ownBranchOf each call it. A table over the reads, and a source read that none of the four writes the words out again.
-// Mutants: a read written out again without '-' (the go-live runner's case before the fix); one read not calling isNoBranch.
+// B1833 remark 2 (chat 1, F143 review) and chat 1's review of B1833: one rule, one place. src/work/noBranch.mjs isNoBranch is the one
+// read of "this step has no branch" (null, undefined, '', spaces, '-', none in any case; any other value by its text, so branch 7 is a
+// branch); parked.mjs re-exports it. Every reader of a step's Branch calls it (READERS below: ten sources, the server's included), and a
+// source read checks that none writes the words out again. Behaviour: the go-live runner, worktrees and check agree; the branch key,
+// the resume's held branch and the lane's held step in the state go by it.
+// Mutants: a read written out again (no dash, a number as none); one reader not calling isNoBranch.
 
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -53,7 +55,7 @@ test('B1833: check.mjs keeps its own condition: a branch equal to a repository\'
 })
 
 // Chat 1's review of B1833, 2: every reader of a step's Branch, the server's put-down push read and the branch key included.
-const READERS = ['../src/goliveRunner.mjs', '../src/state.mjs', '../src/work/worktrees.mjs', '../src/work/check.mjs', '../src/branchKey.mjs', '../server.mjs', '../src/work/pause.mjs', '../src/carry/save.mjs', '../src/work/api.mjs']
+const READERS = ['../src/goliveRunner.mjs', '../src/state.mjs', '../src/work/worktrees.mjs', '../src/work/check.mjs', '../src/branchKey.mjs', '../server.mjs', '../src/work/pause.mjs', '../src/carry/save.mjs', '../src/work/api.mjs', '../src/carry/guards.mjs']
 test('B1833: no reader of a step\'s Branch writes the no-branch words out again; each calls isNoBranch', () => {
   for (const file of READERS) {
     const text = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')

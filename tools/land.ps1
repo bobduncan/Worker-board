@@ -325,7 +325,7 @@ function Initialize-Settings {
   $script:tempRoot = Get-Full (Get-Setting 'tempRoot' (Get-HeavyRoot $script:mainDir))
   # The helpers are copied aside: this run fast-forwards the checkout they came from.
   $script:work = Join-Path $script:tempRoot ('land-run-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-  New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
+  New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src'), (Join-Path $script:work 'src\work') | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'landing.mjs') -Destination (Join-Path $script:work 'tools\landing.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\landing.mjs') -Destination (Join-Path $script:work 'src\landing.mjs')
   # One check: what landing.mjs reads a stop and the daily run with (src/runStop.mjs, src/goliveDaily.mjs, and what those two load: goliveFiles, testEvents and, B1670, branchKey).
@@ -335,6 +335,8 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\testEvents.mjs') -Destination (Join-Path $script:work 'src\testEvents.mjs')
   # B1670: goliveDaily.mjs matches a Branch with the shared key.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\branchKey.mjs') -Destination (Join-Path $script:work 'src\branchKey.mjs')
+  # B1833: branchKey asks the one no-branch rule; that file imports nothing.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\work\noBranch.mjs') -Destination (Join-Path $script:work 'src\work\noBranch.mjs')
   # A test that also fails on main: the decision, and the list of guard tests it asks for.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\compareWithMain.mjs') -Destination (Join-Path $script:work 'src\compareWithMain.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\guardFiles.mjs') -Destination (Join-Path $script:work 'src\guardFiles.mjs')

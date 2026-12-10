@@ -367,7 +367,8 @@ async function branchFacts(dir, own, run, base = 'main') {
  * The facts of work in git (kinds merged and branch): `held` the repositories with the commits of the step in them
  * (`commit` null for a branch with no commit named), `unheld` the named commits no repository holds. In every repository
  * of the work (T8: several for work merged in several, each checked): its base equals its remote, the step's branch is
- * gone (the review of B363: work merged on a repository's base branch itself has no branch of its own to be gone), no
+ * gone (the review of B363: work merged on a repository's base branch itself has no branch of its own to be gone; B1833: nor has a
+ * step with Branch none, None, '-' or empty, which passes with "worked with no branch of its own"), no
  * worktree of the step is left; a result is named; B527: a change that touches a test file names the mutant its tests
  * caught (without it the step passes with a warning, and the partner's result check asks for one).
  */

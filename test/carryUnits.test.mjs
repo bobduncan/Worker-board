@@ -620,3 +620,17 @@ test('F156 delta: a dry run with the folder on the other kind\'s branch asks ls-
     assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['layout']])
   } finally { there.done() }
 })
+
+// B1833 (chat 1's delta check, 5): a held step with no branch of its own (Branch none or None: outside-git work) has no worktree to
+// look for: the save says nothing of a branch "in no worktree here" for it, and lists it nowhere as such.
+test('B1833: a held step with Branch none or None is skipped by the worktree look of the save', async () => {
+  for (const none of ['none', 'None']) {
+    const world = await carryWorld({ practice: true })
+    try {
+      stepFile(world, 'B1', none)
+      const done = await save(world.roots, world.options, world.deps)
+      assert.equal(done.ok, true, `${none}: ${JSON.stringify(done.refusals)}`)
+      assert.ok(!world.logs.some(text => /B1: its branch/.test(text)), `${none}: ${world.logs.join('\n')}`)
+    } finally { world.done() }
+  }
+})
