@@ -3,6 +3,7 @@
 // three times; the watcher started it again). Such a case asks here first and refuses with one line when the folder's board is live:
 // the folder is a main checkout (the live board's or the trial copy's: a go-live, a worker and a timing run use a worktree or a temp
 // copy), or a board of the folder runs (a node process with its server.mjs, not a demo).
+import '../src/gitEnv.mjs' // first (F125)
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 
