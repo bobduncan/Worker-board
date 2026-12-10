@@ -242,7 +242,9 @@ export const isQueuedFor = (items, id, name, prefix) => {
  * When the worker last took a step (a History line of its own moving one from queued to taken or in progress), or -Infinity. B1715
  * (entry 13): the move as the line's own words, the one rule reportLines.mjs `queuedTakeOf` (with its cheap look first), never ": queued
  * → taken" quoted in a checkpoint or a why. Failing would look like: a quote reads as a newer take, so a task the worker did not take is
- * offered to it again; or a real take not seen, so a task taken back from it before that take stays barred.
+ * offered to it again; or a real take not seen, so a task taken back from it before that take stays barred. B1854: the board's own take FOR
+ * the worker ("server: queued → taken (for <worker>)") is its take too (`queuedTakeOf` reads it as the worker's), so a task taken back from
+ * it before that line is offered to it again.
  */
 function lastTakeAt(items, name, prefix) {
   let newest = -Infinity
