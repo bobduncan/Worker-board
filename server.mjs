@@ -159,7 +159,7 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, deliverAndPass, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, owedStretch, replacesOnGain, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopNoWhy, loopOwner, owedStretch, replacesOnGain, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
@@ -1140,6 +1140,11 @@ async function main(args) {
       return null
     }
   }
+  /** B1862: the words of the gate's no at `site` (src/supervisor/loop.mjs `loopNoWhy`): another process's only when it holds the loops. */
+  const loopNo = async site => {
+    const isOther = ownsLoops.heldByOther()
+    return loopNoWhy({ heldByOther: isOther, site, port: isOther && LOOP_LOCK !== null ? await loopHolderPort() : null, host: HOST })
+  }
   if (LOOP_LOCK !== null) {
     process.on('exit', () => {
       // F55: an own claim left at the exit (ended between claim and write) goes with the lock; another's stays.
@@ -1889,7 +1894,7 @@ async function main(args) {
     // The review of 2026-11-02 (3): as the wake pass, never while the board ends, never where another board process of the
     // project runs the loops, and never while the person pauses the chats (the resume wakes them).
     if (isClosing) return { ok: false, status: 503, why: 'The board restarts: try again in a moment.' }
-    if (!(await ownsLoops())) return { ok: false, status: 409, why: owedWhy() ?? 'Another board process of this project wakes the chats: use its page.' }
+    if (!(await ownsLoops())) return { ok: false, status: 409, why: owedWhy() ?? await loopNo('wake') }
     const state = await readState()
     if (isHolding(state.pause) || state.pause?.state === 'resuming') return { ok: false, status: 409, why: 'You paused the chats: Resume all wakes them.' }
     const chat = typeof body?.chat === 'string' ? body.chat : ''
@@ -3426,7 +3431,7 @@ async function main(args) {
     // B529: the journal is written by the board process that runs the loops only
     // B1721: the real reason while the start's read is owed.
     if (owedNow().length > 0) return { ok: false, status: 503, why: `${owedWhy()}: try again in a moment.` }
-    if (LOOP_LOCK !== null && !(await ownsLoops())) return { ok: false, status: 503, why: `Another board process of this project keeps the chat logs${await loopHolderPort().then(port => (port === null ? '' : ` (port ${port})`))}: try again in a moment.` }
+    if (LOOP_LOCK !== null && !(await ownsLoops())) return { ok: false, status: 503, why: await loopNo('chat-logs') }
     lastLogAt = clock()
     loggedAt.set(String(checked.chat), lastLogAt)
     const session = String(body.session ?? '').trim()
@@ -4210,11 +4215,8 @@ async function main(args) {
       // B1721: a board that could not read its start's files takes no write: the real reason, not another board's.
       if (owedNow().length > 0) return `${owedWhy()}: try again in a moment.`
       if (LOOP_LOCK === null || await ownsLoops()) return null
-      // B1862: a no that is not another process's (the owed read just paid, the gain's next check not yet run, or a lock check that
-      // failed): this board's own, never "another board" with its own page's address.
-      if (!ownsLoops.heldByOther()) return 'This board does not run its loops yet: try again in a moment.'
-      const port = await loopHolderPort()
-      return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${HOST}:${port}/`}.`
+      // B1862: another process's words only when it holds the loops; any other no is this board's own (loopNo).
+      return loopNo('write')
     },
     newProject: async body => {
       if (isDemo) return { ok: false, status: 409, why: 'This is the demo: it makes no project.' }

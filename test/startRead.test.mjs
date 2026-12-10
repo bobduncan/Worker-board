@@ -16,7 +16,7 @@ import { clickLedger } from '../src/clicks.mjs'
 import { chatLogKeeper } from '../src/chatLogs.mjs'
 import { ideasFile } from '../src/ideas.mjs'
 import { START_READ_MS, UNREAD, fileStore, foldOutbox, readAtStart, unreadWhy } from '../src/store.mjs'
-import { loopGate, owedStretch, replacesOnGain } from '../src/supervisor/loop.mjs'
+import { LOOP_NOT_YET, loopGate, loopNoWhy, owedStretch, replacesOnGain } from '../src/supervisor/loop.mjs'
 import { emptyWakes, wakesSaver } from '../src/wake.mjs'
 import { requestKeeper } from '../src/work/requests.mjs'
 
@@ -359,6 +359,36 @@ test('B1721 round 2: the wake saver says whether the file holds the record: a ch
   pending()
   await saver.flush()
   assert.equal(saver.isSaved(), true)
+})
+
+test("B1862: the gate's no names another board process only while one holds the loops, at each place; every other no is this board's own", async () => {
+  // The gate's three kinds of no: another process holds the lock, a lock check that failed, an owed read (the lock is its own).
+  let answer = false
+  let owed = false
+  const gate = loopGate({ owner: async () => { if (answer === 'fails') throw new Error('the lock could not be read'); return answer }, now: () => 0, holdMs: 0, isOwed: () => owed, onGained: async () => { if (owed) throw Object.assign(new Error('not read'), { code: UNREAD }) } })
+  const nos = []
+  assert.equal(await gate(), false)
+  nos.push(['another holds the loops', gate.heldByOther()])
+  answer = 'fails'
+  assert.equal(await gate(), false)
+  nos.push(['a lock check that failed', gate.heldByOther()])
+  answer = true
+  owed = true
+  assert.equal(await gate(), false)
+  nos.push(['the owed read', gate.heldByOther()])
+  assert.deepEqual(nos.map(([, held]) => held), [true, false, false])
+  const PLACES = {
+    write: 'Another board process of this project runs the loops: do this on its page, http://127.0.0.1:4310/.',
+    wake: 'Another board process of this project wakes the chats: use its page.',
+    'chat-logs': 'Another board process of this project keeps the chat logs (port 4310): try again in a moment.',
+  }
+  for (const [site, other] of Object.entries(PLACES)) {
+    for (const [why, held] of nos) assert.equal(loopNoWhy({ heldByOther: held, site, port: 4310 }), held ? other : LOOP_NOT_YET, `${site}, ${why}`)
+  }
+  assert.equal(LOOP_NOT_YET, 'This board does not run its loops yet: try again in a moment.')
+  // Without a port (no lock file to read) the other's words name none.
+  assert.equal(loopNoWhy({ heldByOther: true, site: 'write' }), 'Another board process of this project runs the loops: do this on its page.')
+  assert.equal(loopNoWhy({ heldByOther: true, site: 'chat-logs' }), 'Another board process of this project keeps the chat logs: try again in a moment.')
 })
 
 test("B1721 round 2: the owed stretch keeps its first time and every file, and ends only once Main's line was made", async () => {
