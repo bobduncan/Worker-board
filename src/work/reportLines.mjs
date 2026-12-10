@@ -21,7 +21,7 @@
 //
 // It imports nothing, so a reader in any folder takes it without a loop. PURE.
 
-const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
+const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?\s+/
 
 /**
  * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The

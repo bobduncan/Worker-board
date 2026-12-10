@@ -67,6 +67,15 @@ test('takenAtOf: the newest take from the queue, with seconds, by any writer; no
   assert.equal(takenAt([]), ago(500))
 })
 
+test('a History line with seconds is read as one without: the take, the move and the writer (one time rule for every moveOf reader)', () => {
+  const secs = (minutes, who, words) => `${line(minutes, who, words).replace(/^(- \S+ \d\d:\d\d) /, '$1:15 ')}`
+  assert.match(secs(30, X, 'x'), /:15 Digger: x$/)
+  assert.equal(queuedTakeOf(secs(30, X, 'queued → taken')).who, X)
+  assert.equal(queuedTakeOf(secs(30, 'server', `queued → taken (for ${X})`)).who, X)
+  assert.equal(lineBuilderOf(step('B1', 'in line', {}, [secs(30, X, 'in progress → in line')])), X)
+  assert.equal(takenAt([secs(100, X, 'queued → taken')]), ago(100) + 15_000)
+})
+
 test('takenAtOf: the words of a take in a checkpoint, a plan, a wait or a why move nothing (the old reader took any state before "→ taken")', () => {
   const real = [line(100, X, 'queued → taken')]
   for (const { kind, line: one } of freeLines(['queued → taken', 'refined → taken', 'queued → in progress'], 20, X)) assert.equal(takenAt([...real, one]), ago(100), `${kind}: ${one}`)
