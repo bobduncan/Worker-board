@@ -4,7 +4,9 @@
 
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
@@ -288,5 +290,33 @@ test('F149b: a start that fails twice says so', { timeout: 60_000 }, async t => 
   }
   await assert.rejects(shootPage({ browser: 'no-browser', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 2 }), /The browser did not start\./)
   assert.equal(starts, 2)
+  assert.deepEqual(await readdir(temp), [])
+})
+
+test('F149b review 3: a DevTools upgrade that never answers ends within the start\'s bound, "No DevTools connection."', { timeout: 60_000 }, async t => {
+  const temp = await tempDir(t, 'f149b-shake-')
+  tempFor(t, temp)
+  // A browser stand-in: /json names a page whose upgrade is taken and never answered (the case a stalled Edge leaves on Node 24).
+  const sockets = []
+  const server = createServer((request, response) => {
+    response.setHeader('content-type', 'application/json')
+    response.end(JSON.stringify([{ type: 'page', webSocketDebuggerUrl: `ws://127.0.0.1:${server.address().port}/devtools/page/x` }]))
+  })
+  server.on('upgrade', (request, socket) => sockets.push(socket))
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  t.after(() => {
+    for (const socket of sockets) socket.destroy()
+    server.close()
+  })
+  const launch = (program, args, options) => {
+    const profile = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
+    mkdirSync(profile, { recursive: true })
+    writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
+    return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
+  }
+  const began = Date.now()
+  await assert.rejects(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 8 }), /No DevTools connection\./)
+  assert.ok(Date.now() - began < 20_000, `took ${Date.now() - began} ms`)
+  assert.equal(sockets.length, 1, 'the upgrade reached the stand-in')
   assert.deepEqual(await readdir(temp), [])
 })
