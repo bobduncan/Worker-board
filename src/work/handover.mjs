@@ -35,7 +35,7 @@ export const HANDOVER_MODES = ['timers', 'sequence']
  * worker's next event is the retry, never the clock.
  */
 export const NET_MS = 10 * MIN
-/** A restart envelope whose worker has not called on the installed mod this long after it: unknown, "restart did not happen". */
+/** A restart envelope whose worker has not called on the installed mod this long after it (the board's running time): late, "restart did not happen" (B1720: Restarting while it reports, else Unknown). */
 export const RESTART_NET_MS = 15 * MIN
 
 /** The worker's states (the spec's table). */
@@ -447,8 +447,9 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  *    (`backKey`), none while that check runs again;
  * 4. its newest report's check is pending: CHECKING;
  * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once; past RESTART_NET_MS still RESTARTING, why
- *    RESTART_LATE_WHY (B1720: the worker still reports, so it is no UNKNOWN: its restart did not happen, and only the person's
- *    restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after `lateAt`, chatStatus.mjs rule 8);
+ *    RESTART_LATE_WHY while the worker reports and its chat runs (B1720: it is no UNKNOWN then: its restart did not happen, and only the
+ *    person's restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after it went late, `lateMs`, chatStatus.mjs
+ *    rule 8); a worker that stops reporting is UNKNOWN again, one whose chat does not run is Not running, as before;
  *    HELD (a failed envelope not yet released by a turn end or its report) and UNKNOWN (after the net) come here;
  * 6. otherwise the clear when one is owed, and the ready list's first task this worker may take with its `set` and `line`:
  *    HANDING; none: FREE, nothing sent (the lazy clear: the clear stays owed for the next task's envelope).
@@ -673,7 +674,15 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // 5. An older mod than the installed one: one restart, which stands in for the clear; its line follows on the new mod (M).
   if (typeof installed === 'string' && typeof worker.mod === 'string' && !modAtLeast(worker.mod, installed)) {
     const asked = envelopes.findLast(one => one.restart === true && one.version === installed)
-    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.RESTARTING, RESTART_LATE_WHY, { takeBack: takenBack, lateAt: asked.at + RESTART_NET_MS }) : result(STATES.RESTARTING, null, { takeBack: takenBack })
+    if (asked !== undefined) {
+      // B1720: past the net it still reads RESTARTING, but only while the worker reports and its chat runs (its lane is not unknown or
+      // off): else it is UNKNOWN as before, and the status says Unknown or Not running. `lateMs`: the running time since it went late
+      // (the net counts the board's running time, so the board's downtime never makes it late at once).
+      const lateMs = runningMs(asked.at) - RESTART_NET_MS
+      if (lateMs < 0) return result(STATES.RESTARTING, null, { takeBack: takenBack })
+      const reports = report !== null && isThere && worker.state !== 'unknown' && worker.state !== 'off'
+      return result(reports ? STATES.RESTARTING : STATES.UNKNOWN, RESTART_LATE_WHY, { takeBack: takenBack, ...(reports ? { lateMs } : {}) })
+    }
     if (!mayHand) return { ...wait(), takeBack: takenBack }
     return result(STATES.RESTARTING, null, { takeBack: takenBack, envelope: { kind: 'restart', step: null, clear: null, restart: true, set: null, line: null, back: null, version: installed } })
   }

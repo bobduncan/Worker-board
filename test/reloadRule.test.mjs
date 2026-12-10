@@ -973,9 +973,14 @@ for (const [landing, order] of Object.entries({ 'the closing line lands first, t
     const ending = A.endHandover('e', { why: 'did not answer its hand-over', netAt: 1900 }, 2000)
     await turns()
     assert.equal(held.length, 2, 'the closing line is held beside the kept write')
-    for (const at of order) {
+    // Each write is let go and waited for until its line is on file (never by a fixed time): the order they land in is the test's.
+    const lines = async () => (await readFile(join(dir, 'outbox.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).length
+    for (const [n, at] of order.entries()) {
       held[at].open()
-      await turns()
+      for (let tries = 0; await lines() < n + 1; tries += 1) {
+        assert.ok(tries < 500, 'the line landed')
+        await new Promise(done => setTimeout(done, 10))
+      }
     }
     assert.equal(await ending, true)
     // A restart: a new store reads the file, as the board's start does.

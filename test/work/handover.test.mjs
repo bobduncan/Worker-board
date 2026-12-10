@@ -318,7 +318,21 @@ test('an older mod than the installed one: one restart envelope, restarting, and
   const early = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS - 1 })
   assert.deepEqual([early.state, early.why, laneWords(early)], [STATES.RESTARTING, null, 'restarting for the new Workers mod'])
   const late = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS })
-  assert.deepEqual([late.state, late.why, late.give, late.envelope, laneWords(late), late.lateAt], [STATES.RESTARTING, RESTART_LATE_WHY, null, null, RESTART_LATE_WHY, at(29, 9, 1) + RESTART_NET_MS])
+  assert.deepEqual([late.state, late.why, late.give, late.envelope, laneWords(late), late.lateMs], [STATES.RESTARTING, RESTART_LATE_WHY, null, null, RESTART_LATE_WHY, 0])
+  // (c) Through the real decide: the same worker, late, that stops reporting reads Unknown, one whose chat does not run reads Unknown too
+  // (its status Not running), and none gets a late restart; as before B1720.
+  const lateFor = more => decide({ worker: { ...lane, ...more }, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS + 5 * MIN })
+  assert.deepEqual([lateFor({}).state, lateFor({}).lateMs], [STATES.RESTARTING, 5 * MIN], 'it reports: 5 minutes late')
+  for (const more of [{ state: 'unknown' }, { state: 'off', isRunning: false }, { report: null }, { isRunning: false, asleep: false }]) {
+    const found = lateFor(more)
+    assert.deepEqual([found.state, found.why, found.lateMs], [STATES.UNKNOWN, RESTART_LATE_WHY, undefined], JSON.stringify(more))
+  }
+  // The net counts the board's running time: 10 of the 20 minutes the board was off leave the restart 5 minutes short of late.
+  const offTen = from => Math.max(0, at(29, 9, 1) + RESTART_NET_MS + 5 * MIN - from - 10 * MIN)
+  const down = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS + 5 * MIN, runningMs: offTen })
+  assert.deepEqual([down.state, down.why, down.lateMs], [STATES.RESTARTING, null, undefined], 'downtime: not late yet')
+  const downLate = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS + 15 * MIN, runningMs: from => at(29, 9, 1) + RESTART_NET_MS + 15 * MIN - from - 10 * MIN })
+  assert.deepEqual([downLate.state, downLate.lateMs], [STATES.RESTARTING, 5 * MIN], 'downtime: 5 minutes late of running time')
   // M: its first call on the new mod.
   assert.equal(decide({ worker: { ...lane, mod: '0.27.1' }, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 6) }).give, 'B40')
 })

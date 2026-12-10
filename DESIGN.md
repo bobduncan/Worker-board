@@ -13145,4 +13145,9 @@ Five small remarks from core reviews, each done or crossed out here:
 4. **endHandover's partial line against a kept write** (test/reloadRule.test.mjs): crossed out, solved by B1717. Each line carries its
    process's `w`, and the fold puts one process's lines in the order they were made, so the closing line wins whichever landed first. The
    test holds both writes and lands them in both orders: a restart reads the envelope closed and a take hands out nothing.
-5. **A late restart reads Restarting** (src/work/handover.mjs rule 5, src/chatStatus.mjs rule 8): see "The hand-over" rule 5 above.
+5. **A late restart reads Restarting** (src/work/handover.mjs rule 5, src/chatStatus.mjs rule 8): a worker on an older mod whose restart
+   was asked over RESTART_NET_MS of the board's running time ago and that still reports, with its chat running, reads Restarting, why "its
+   restart did not happen" (the spec of 2026-10-31 said Unknown for it: that stands there, the rule here replaces it). `decide` gives
+   `lateMs`, the running time since it went late; past UNKNOWN_ATTENTION_MS the status carries `attention`, and one rule (board.js
+   `isLateStatus`, from laneStatus's tone) draws it amber on the lane pill, the simple view's row and the Workers panel; the Workers pane's
+   tone follows the flag. A worker that stops reporting reads Unknown, one whose chat does not run reads Not running, as before.

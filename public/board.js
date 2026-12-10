@@ -177,6 +177,12 @@ const chatHrefOf = (part, name) => (typeof name !== 'string' ? null
  * the app's question form, a popup), or null: any other status, or no app id. One rule for the worker rows, the Advisor's, its helper's
  * and the Product owner's cards and the Simple view.
  */
+/**
+ * B1720: whether the lane's pill draws amber (`is-late`): the status that needs a look and says so by its tone (laneStatus): an Unknown one
+ * past its age, a Working one the server marked, a late restart (Restarting, whose restart did not happen). One rule for the lane pill, the
+ * simple view's row and the Workers pane.
+ */
+const isLateStatus = found => found !== null && found.tone === 'attention' && ['Unknown', 'Working', 'Restarting'].includes(found.status)
 const askChatHref = lane => (laneStatus(lane)?.status === 'Waiting for you' && lane.isAsking === true ? openChatHref(lane.appSession) : null)
 
 /** The "Open its chat" link (`askChatHref`), or null. Its click opens the chat only: the Advisor's card opens the Advisor tab on a click. */
@@ -2511,7 +2517,7 @@ function fillSimpleColumns(steps, workers) {
   const workersHead = el('h2', 'simple-col-head', 'Workers')
   workersHead.append(el('small', 'muted', workers.busy))
   const rowOf = row => {
-    const line = el('div', `simple-row simple-worker is-${row.tone}`)
+    const line = el('div', `simple-row simple-worker is-${row.tone}${row.isLate === true ? ' is-late' : ''}`)
     const middle = el('div', 'simple-task')
     // F9's review: a chat that waits because it asks in its chat: "Open its chat" beside its status words (askChatHref).
     const askLink = drawAskChatLink(row.chat ?? null, row.name, 'simple-chat-link chat-link')
@@ -3593,7 +3599,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
         name: lane.name, code: held?.id ?? null, task: held === null ? null : held.title, percent: time?.share == null ? null : Math.round(time.share * 100),
         left: held === null || !isWorking ? simpleIdle(lane) : time.main, leftOf: held === null || !isWorking ? '' : time.of, isOverdue: time?.isOverdue === true,
         hover: [held === null ? null : `${held.id} ${held.title}`, ...heldHover(held, now)].filter(Boolean).join('\n'),
-        tone: laneStatus(lane)?.key ?? lane.state, ...(run === null ? {} : { run }),
+        tone: laneStatus(lane)?.key ?? lane.state, isLate: isLateStatus(laneStatus(lane)), ...(run === null ? {} : { run }),
       }
     }
     const task = lane.task ?? null
@@ -3610,6 +3616,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
       percent: hasSteps ? Math.round(Math.max(0, Math.min(1, task.step / task.steps)) * 100) : null,
       left: waitsForPartner ? simpleIdle(lane) : simpleLeft(lane, now) ?? simpleIdle(lane),
       tone: laneStatus(lane)?.key ?? lane.state,
+      isLate: isLateStatus(laneStatus(lane)),
       ...(run === null ? {} : { run }),
     }
   }
@@ -4017,7 +4024,7 @@ function drawLane(lane, state) {
 
   const who = el('div', 'who')
   const names = el('div', 'who-names')
-  const pill = el('span', `pill is-${found?.key ?? lane.state}${(found?.status === 'Unknown' || found?.status === 'Working') && found.tone === 'attention' ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
+  const pill = el('span', `pill is-${found?.key ?? lane.state}${isLateStatus(found) ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
   if (found !== null) pill.dataset.status = found.status
   // Where the status needs words of its own: an asleep chat's process ended and a message wakes it; one that does not run waits
   // until its chat is opened (B315). They are the pill's tooltip, not a second status.

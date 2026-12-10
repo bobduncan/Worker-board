@@ -79,12 +79,15 @@ test('row 6 and 13: the other UNKNOWN whys of the hand-over (mod not reported, d
 
 test('B1720, row 8: a restart asked over its net ago that did not happen reads Restarting with the late why (the worker reports) and turns to attention only after the attention time; one that stops reporting reads Unknown', () => {
   const idle = lane('free', { report: report('idle') })
-  const lateAt = ms => ({ ...handover('restarting', RESTART_LATE_WHY), lateAt: NOW - ms })
+  const lateAt = ms => ({ ...handover('restarting', RESTART_LATE_WHY), lateMs: ms })
   const fresh = status(idle, { handover: lateAt(MIN) })
   assert.deepEqual([fresh.status, fresh.why, fresh.attention], [STATUSES.RESTARTING, RESTART_LATE_WHY, false])
   assert.equal(status(idle, { handover: lateAt(UNKNOWN_ATTENTION_MS) }).attention, false, 'at the edge')
   const old = status(idle, { handover: lateAt(UNKNOWN_ATTENTION_MS + 1) })
   assert.deepEqual([old.status, old.attention], [STATUSES.RESTARTING, true])
+  // A lane that is off or unknown keeps its own status even when the hand-over says it is late (defence: decide gives Unknown then).
+  assert.equal(status(lane('off', { isRunning: false }), { handover: lateAt(10 * MIN) }).status, STATUSES.NOT_RUNNING)
+  assert.equal(status(lane('unknown'), { handover: lateAt(10 * MIN) }).status, STATUSES.UNKNOWN)
   // The same worker that stops reporting: the hand-over says Unknown, the status too.
   const silent = status(lane('unknown'), { handover: handover('unknown', 'its Workers mod has not reported') })
   assert.equal(silent.status, STATUSES.UNKNOWN)
