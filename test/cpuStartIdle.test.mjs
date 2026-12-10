@@ -9,7 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { cpus, tmpdir } from 'node:os'
@@ -91,11 +91,18 @@ test('F149 round 2: a live run\'s root beside a dead one is never looked in: not
   const dead = root('files-dEAd01', { pid: 2_000_000_001 })
   root('files-oTher1', { pid: process.pid })
   root('files-kEPt01', { pid: 2_000_000_001, kept: true })
+  // F149b: a root with no run.json is over only past any run's hold (every run writes one first); a young one may be a run starting.
   const unnamed = root('files-noNam1', null)
+  const then = new Date(Date.now() - 3 * 60 * 60 * 1000)
+  utimesSync(unnamed, then, then)
+  root('files-yOung1', null)
+  // F149b: a run.json that cannot be parsed (one being written) is a live run's.
+  mkdirSync(join(heavy, 'files-hALf01', 'cpuStartIdle-1a2b3c'), { recursive: true })
+  writeFileSync(join(heavy, 'files-hALf01', 'run.json'), '{"pid": 20')
   // The real liveness probe: this process is the other slot's live runner.
   const over = overRoots(own)
   assert.deepEqual(over.sort(), [dead, unnamed].sort())
-  assert.equal(leftoverPatterns({ temp: join(own, 'cpuStartIdle-1a2b3c'), roots: over }).some(pattern => /oTher1|kEPt01|files-\*/.test(pattern)), false)
+  assert.equal(leftoverPatterns({ temp: join(own, 'cpuStartIdle-1a2b3c'), roots: over }).some(pattern => /oTher1|kEPt01|yOung1|hALf01|files-\*/.test(pattern)), false)
   assert.deepEqual(overRoots(''), [], 'outside a tools/test.mjs run: no root')
 })
 /** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
