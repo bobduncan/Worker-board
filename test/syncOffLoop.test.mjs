@@ -212,6 +212,14 @@ test('one runner for every git and PowerShell start: always windowsHide (no cons
   assert.equal(gitRunner().length, 1)
   assert.match(String(gitRunner), /run = runHere/, 'the board\'s other git looks (and the state thread\'s) start through the same runner')
   assert.match(String(powershell), /run = runHere/)
+  // F156 (clean-up E2): the exit runners moved onto the same runner start through it by default (an answer at 'close'; a cut is an error).
+  const { gitCall } = await import('../src/goliveRunner.mjs')
+  const { runOnce } = await import('../src/newProject.mjs')
+  const { powershell: browsersPowershell } = await import('../src/supervisor/browsers.mjs')
+  const { callClaude } = await import('../src/dayRecap.mjs')
+  for (const [name, one] of [['goliveRunner gitCall', gitCall], ['newProject runOnce', runOnce], ['supervisor/browsers powershell', browsersPowershell], ['dayRecap callClaude', callClaude]]) {
+    assert.match(String(one), /\brun = runHere\b/, `${name} starts through runHere by default`)
+  }
 })
 
 // F156 (exit runners): Node may give a child's 'exit' before its output is read; the one runner answers at 'close', and a child

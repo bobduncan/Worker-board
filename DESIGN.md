@@ -9688,7 +9688,7 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
   **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner`, `powershell` and the carry
-  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; a child's stdin is no pipe unless its job has input (`input`, as the carry's git may have), and then a pipe that is ended right after that input (F156), so a git that would ask reads the end and fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.

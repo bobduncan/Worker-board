@@ -183,3 +183,19 @@ test('F156: the sampler\'s stop reads its rows after the close, also the lines w
   // F156 (review): the seam starts the sampler hidden (no console window pops up, 758178e5).
   assert.equal(given.windowsHide, true)
 })
+
+// F156 (clean-up E1): a grandchild may keep the sampler's output open after the kill, so 'close' never comes: 2 s after it, stop answers.
+test('F156: the sampler\'s stop answers about 2 s after the kill when its output is never closed', { timeout: 10_000 }, async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, stdout: new PassThrough() })
+  child.kill = () => { setImmediate(() => child.emit('exit', 1)) }
+  const sampler = startSampler({ platform: 'win32', spawnChild: () => child })
+  child.stdout.write('{"lp0":10,"lp1":20,"lp2":30,"lp3":40,"lp_Total":25,"msmpeng":50}\n')
+  await new Promise(resolve => setImmediate(resolve))
+  const began = Date.now()
+  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
+  const rows = await Promise.race([sampler.stop(), deadline])
+  assert.deepEqual(rows, [{ lp: [10, 20, 30, 40], total: 25, msmpengCores: 0.5 }])
+  assert.ok(Date.now() - began < 4000, `answered after ${Date.now() - began} ms`)
+})
