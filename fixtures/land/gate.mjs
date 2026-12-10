@@ -8,7 +8,7 @@
 //     | compare <plan> <file> (a test that also fails on main: see below)
 //     | board-hang-open | board-hang-late | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -137,7 +137,9 @@ else if (mode === 'mod-in-queue') {
   const waiting = () => readdirSync(`${process.env.HEAVY_RUN_LOCK}.queue`).filter(name => name.endsWith('.json')).sort().map(name => label(join(`${process.env.HEAVY_RUN_LOCK}.queue`, name)))
   const saw = { cwd: process.cwd(), priority: getPriority(), holder: label(process.env.HEAVY_RUN_LOCK), waiting: waiting(), env: process.env }
   writeFileSync(`${from}.new`, JSON.stringify(saw))
-  copyFileSync(`${from}.new`, `${from}.json`)
+  // F156 (b): a rename, not a copy: a copy makes the target first and holds it while it writes, so the test that waits for it to exist
+  // read it half written (EBUSY). The target is absent (the test removes it before each run), so the rename is whole at once.
+  renameSync(`${from}.new`, `${from}.json`)
   const until = Date.now() + 60_000
   const look = setInterval(() => {
     if (!existsSync(`${from}.go`) && Date.now() < until) return
