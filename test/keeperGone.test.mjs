@@ -10,7 +10,7 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { childTemp } from './childTemp.mjs'
 
@@ -33,8 +33,28 @@ const exited = child => new Promise(done => {
   else child.once('exit', code => done(code))
 })
 
-/** Ended or not within `ms`: the exit code, or 'running'. */
-const endedWithin = (child, ms) => Promise.race([exited(child), new Promise(done => setTimeout(() => done('running'), ms))])
+/** Ended or not within `ms`: the exit code, or 'running'. The timer is cleared at once (a timer left would hold the file's test slot). */
+async function endedWithin(child, ms) {
+  let timer
+  try {
+    return await Promise.race([exited(child), new Promise(done => { timer = setTimeout(() => done('running'), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/**
+ * F157 (chat 1's review, item 1): a preload that waits until the channel is gone, so the board's main begins with its keeper
+ * already gone ('disconnect' has passed with no listener): only the early exit at main's top ends that board. Its wait is capped
+ * loudly (3).
+ */
+const GONE_FIRST = `const end = performance.now() + 20_000
+while (process.connected && performance.now() < end) await new Promise(done => setTimeout(done, 20))
+if (process.connected) {
+  console.error('F157 preload: the keeper's channel did not close within 20 s')
+  process.exit(3)
+}
+`
 
 /** A board whose keeper is gone ends with 0 within GONE_CAP_MS: not an orphan ('running'), and no crash (another code). */
 function endsClean(end, said) {
@@ -68,14 +88,14 @@ describe('a board and its keeper', () => {
   })
 
   /** Starts the copy on a port of its own: with a channel (`isKept`, as its keeper starts it) or without one. */
-  async function start(label, { isKept }) {
+  async function start(label, { isKept, preload = null }) {
     const port = await freePort()
     const [project, app] = ['project', 'app'].map(name => join(dir, name))
     await writeFile(join(board, 'config.json'), JSON.stringify({
       name: 'keeper-gone', refreshSeconds: 2, project, port, gamePort: 7364, gameRepo: '', appSessions: app, transcripts: join(dir, 'transcripts'), usageHistory: join(app, 'none.json'),
     }))
     const temp = childTemp(label)
-    const child = spawn(process.execPath, [join(board, 'server.mjs')], {
+    const child = spawn(process.execPath, [...(preload === null ? [] : ['--import', pathToFileURL(preload).href]), join(board, 'server.mjs')], {
       cwd: board,
       env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CHILD: '1', TEMP: temp, TMP: temp, TMPDIR: temp },
       stdio: isKept ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
@@ -107,6 +127,15 @@ describe('a board and its keeper', () => {
     const { child } = await start('gone-at-once', { isKept: true })
     child.disconnect()
     endsClean(await endedWithin(child, GONE_CAP_MS), said(child))
+  })
+
+  test('a keeper gone before the board\'s main begins (a preload waits for it): the board ends at once', { timeout: 120_000 }, async () => {
+    const preload = join(dir, 'gone-first.mjs')
+    await writeFile(preload, GONE_FIRST)
+    const { child } = await start('gone-first', { isKept: true, preload })
+    child.disconnect()
+    endsClean(await endedWithin(child, GONE_CAP_MS), said(child))
+    assert.doesNotMatch(out.get(child), /Worker board: http/, 'it ended before it listened')
   })
 
   test('a board started without a keeper (no channel) goes on running', { timeout: 120_000 }, async () => {
