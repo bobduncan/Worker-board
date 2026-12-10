@@ -512,11 +512,15 @@ describe('F99: the folder look starts no program (2026-11-30: git in 26 folders 
     await rest()
     await ui.press({ key: 'folder:wt-3' })
     expect(await ui.find({ type: 'Text', text: '○ main' })).toBeDefined()
+    // wt-20, whose files the look is holding at, is checked out on another branch meanwhile: the look has something to
+    // write (B1851: else it only compares, and a write of the list it began with would go unseen).
+    ;(world.repos['D:/Work/project/wt-20'] as Repo).head = 'ref: refs/heads/moved-on\n'
     // The look ends and writes its rows: the branches git told stay.
     world.readHold = undefined
     free()
     await rest()
     await rest()
+    expect((await ui.find({ key: 'folder:wt-20' }))?.text).toBe('▸ wt-20 · moved-on')
     expect(await ui.find({ type: 'Text', text: 'Reading its branches…' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '○ main' })).toBeDefined()
     expect(world.asked.length).toBe(1)
