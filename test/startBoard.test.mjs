@@ -7,12 +7,13 @@ import { cpus, tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import { createConnection } from 'node:net'
 import { dirname, join } from 'node:path'
-import test, { after, describe } from 'node:test'
+import test, { describe } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
+import { childTemp } from './childTemp.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import { refuseOnLiveBoard } from './liveBoard.mjs'
 import { sharedPs } from './psHost.mjs'
@@ -21,29 +22,15 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'start-board.
 /** F134: who asks for the demos here: this file's own process, so none stays up when this run is ended before its clean-up (src/testOwner.mjs). */
 const OWNER = String(process.pid)
 /**
- * startBoard's leftovers (2026-12-10): every process this file starts gets a TEMP of its own in one folder of the file, removed when the
- * file ends. A powershell.exe ended while it starts (a board's or the script's listing, when a case ends its board, job or script)
- * leaves its execution-policy probe pair (__PSScriptPolicyTest_*.ps1/.psm1) in its TEMP: the gate counted it as this file's leftover.
- * The sub-folder names the start that left it (KEEP_TEST_TEMP=1 keeps them for reading).
- */
-const CHILDREN = mkdtempSync(join(tmpdir(), 'start-board-children-'))
-after(() => process.env.KEEP_TEST_TEMP === '1' ? undefined : rmSync(CHILDREN, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
-let started = 0
-/** `env` with TEMP, TMP and TMPDIR in a new sub-folder of CHILDREN named after the start (`label`). */
-function childEnv(env, label) {
-  const dir = join(CHILDREN, `${String(++started).padStart(3, '0')}-${String(label).replace(/[^A-Za-z0-9.-]+/g, '-').slice(0, 40)}`)
-  mkdirSync(dir, { recursive: true })
-  return { ...env, TEMP: dir, TMP: dir, TMPDIR: dir }
-}
-/**
  * B1555 (faster slow tests): spawnSync's answer, without holding this process: the cases that wait on a slow board run side by side
  * (a spawnSync would hold every other case's waits too). `{ status, stdout, stderr }`, the child killed at `timeout`.
  * B1577 (chat 1's review): the kill at 120 s, above the script's own limits (two 20 s listings, a 30 s WMI start, the 20 s wait): a slow
  * but right start is never killed; each case's own words say whether it ended at once.
  */
 function spawnAsync(command, args, { timeout = 120_000, env = process.env, label = command } = {}) {
+  const temp = childTemp(label)
   return new Promise(done => {
-    const child = spawn(command, args, { env: childEnv(env, label), windowsHide: true })
+    const child = spawn(command, args, { env: { ...env, TEMP: temp, TMP: temp, TMPDIR: temp }, windowsHide: true })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
@@ -137,7 +124,8 @@ const RELEASE_FAKE = "const http = require('node:http'); const fs = require('nod
 /** A made-up board of this folder on `port` that answers after `delayMs`; resolves once it listens. */
 async function fakeBoard(t, port, delayMs, script = FAKE) {
   // Its command line is the demo's own board's (this folder's server.mjs, --demo, the port): what start-board.mjs --demo looks for.
-  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true, env: childEnv(process.env, `fake-board ${port}`) })
+  const temp = childTemp(`fake-board ${port}`)
+  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   t.after(() => { try { child.kill() } catch {} })
   // B1577: 30 s to listen (5 s failed twice in full checks); the loop returns as soon as the port is open.
   const until = Date.now() + 30_000
@@ -155,7 +143,8 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   // A board of this folder that answers late holds the script in its 15 s wait: time to read the script's own priority.
   await fakeBoard(t, port, 12_000)
   const mask = ((1n << BigInt(Math.min(64, cpus().length))) - 1n) ^ ((1n << BigInt(Math.min(64, cpus().length) - 2)) - 1n)
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: childEnv(startEnv(process.env), `low-script ${port}`) })
+  const temp = childTemp(`low-script ${port}`)
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: { ...startEnv(process.env), TEMP: temp, TMP: temp, TMPDIR: temp } })
   const ps = psRun
   // The script (by its command line too), then any demo keeper it may start once the fake board is gone, swept until none is left:
   // nothing of this test lingers (re-check (d): a demo board left running from the gate).
@@ -192,7 +181,8 @@ test('F24, re-check (c): importing start-board.mjs raises nothing (only the scri
   const file = join(tmpdir(), `imports-start-board-${process.pid}.mjs`)
   writeFileSync(file, `import ${JSON.stringify(new URL('../start-board.mjs', import.meta.url).href)}\nconsole.log(process.pid)\nsetTimeout(() => {}, 20000)\n`)
   t.after(() => rmSync(file, { force: true }))
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: childEnv(process.env, 'low-import') })
+  const temp = childTemp('low-import')
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   let out = ''
   const pid = await new Promise(done => shell.stdout.on('data', chunk => { out += chunk; const found = Number(out.trim().split(/\s+/)[0]); if (found) done(found) }))
   t.after(() => { spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); shell.kill() })
