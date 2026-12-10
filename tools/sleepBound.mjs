@@ -6,8 +6,9 @@
 // "The strict set" is the brief's rule re-run on the newest 60 landed gates (strictSet); a named file outside it is refused.
 // For each file: the whole PC's busy CPU (os.cpus() times: the test file, its boards, git, PowerShell and Defender's scans alike) over the
 // file's run alone (`node tools/test.mjs <file>`, as a go-live runs it), between two 20 s idle looks (each look after a file is the next one's
-// look before). Its threads are the run's busy threads less the looks' mean; looks that differ by more than MOST_THREADS, or a negative
-// reading, leave the file not measured (its old entry stays). A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used
+// look before). Its threads are the run's busy threads less the looks' mean; looks that differ by more than MOST_THREADS give only a bound,
+// the run less the quieter look (F152: fileThreads), said as "≤ X threads (bound from the quieter look ...)"; a bound over MOST_THREADS or a
+// negative reading leaves the file not measured (its old entry stays). A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used
 // MOST_THREADS or fewer. Its band is the 10th to 90th percentile of its times in the landed gates. The runs' output: one folder, LOGS.
 // Each entry keeps the day and the time it was measured (`measuredAt`: the drift check holds it against a landing's time). An old entry
 // lives only while its file is in today's strict set: one that left it is dropped, and said so ("left the strict set: dropped <file>").
@@ -96,15 +97,33 @@ export const busyMs = (cpus = os.cpus()) => cpus.reduce((total, { times }) => to
 
 /**
  * A file's threads: its run's busy threads (busy ms / wall ms) less the PC's idle load, the mean of the idle looks before and after it
- * (`idle`: two `{ busy, ms }`). `{ threads }`, or `{ why }` when it is not measured: the two looks differ by more than MOST_THREADS (the
- * PC's own load moved), or the reading is negative. Never clamped: a busy idle look must not make a file look quiet. PURE.
+ * (`idle`: two `{ busy, ms }`). `{ threads }`, or `{ why }` when it is not measured: the reading is negative. Never clamped: a busy idle
+ * look must not make a file look quiet.
+ * F152 (chat 1, 2026-12-10): looks that differ by more than MOST_THREADS (the PC's own load moved; oldLimitBoard's three runs: 0.68,
+ * 4.11 and 1.66 apart) give an upper bound instead, the run's busy threads less the QUIETER look: `{ threads, bound: true }` when it is
+ * MOST_THREADS or fewer, else `{ why }`. It is a bound only if the PC's own load during the run was not below both looks (a load that
+ * fell under both while the file ran makes it too low), so the line says "≤ ... (bound from the quieter look)", never a measure. PURE.
  */
 export function fileThreads({ busy, wallMs, idle }) {
   const [before, after] = idle.map((look) => look.busy / look.ms)
-  if (Math.abs(before - after) > MOST_THREADS) return { why: `the idle looks differ by ${Math.abs(before - after).toFixed(2)} threads` }
-  const threads = busy / wallMs - (before + after) / 2
+  const run = busy / wallMs
+  if (Math.abs(before - after) > MOST_THREADS) {
+    const bound = run - Math.min(before, after)
+    if (!(bound >= 0)) return { why: `a reading of ${bound.toFixed(2)} threads` }
+    if (bound <= MOST_THREADS) return { threads: bound, bound: true }
+    return { why: `the idle looks differ by ${Math.abs(before - after).toFixed(2)} threads, and the bound from the quieter look is ${bound.toFixed(2)}, over ${MOST_THREADS}` }
+  }
+  const threads = run - (before + after) / 2
   if (!(threads >= 0)) return { why: `a reading of ${threads.toFixed(2)} threads` }
   return { threads }
+}
+
+/** F152: a file's threads on the measurement's line, a measure or a bound (≤), with the run's busy threads and both looks beside it. PURE. */
+export function threadsWords({ reading, busy, wallMs, idle }) {
+  const [before, after] = idle.map((look) => (look.busy / look.ms).toFixed(2))
+  const numbers = `run ${(busy / wallMs).toFixed(2)}, idle looks ${before} and ${after}`
+  if (reading.why) return `not measured (${reading.why}; ${numbers})`
+  return reading.bound ? `≤ ${reading.threads.toFixed(2)} threads (bound from the quieter look; ${numbers})` : `${reading.threads.toFixed(2)} threads (${numbers})`
 }
 
 /**
@@ -217,7 +236,7 @@ async function main(words) {
     const ran = await runAlone(file, path.join(LOGS, `${path.basename(file)}.log`))
     const after = await look()
     const reading = fileThreads({ busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
-    const looks = `idle looks ${(before.busy / before.ms).toFixed(2)} and ${(after.busy / after.ms).toFixed(2)}`
+    const words = threadsWords({ reading, busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
     before = after
     const bytes = (() => {
       try {
@@ -227,13 +246,13 @@ async function main(words) {
       }
     })()
     if (reading.why) {
-      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  not measured (${reading.why}): not listed, its old entry kept  ${file}`)
+      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  ${words}: not listed, its old entry kept  ${file}`)
       continue
     }
     const one = { file, hash: bytes === null ? null : contentHash(bytes), wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
     measured.push(one)
     const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
-    console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${one.threads.toFixed(2)} threads (${looks})  ${verdict}  ${file}`)
+    console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${words}  ${verdict}  ${file}`)
   }
   const oldText = readOrNull(SLEEP_LIST)
   const old = oldText === null ? { entries: [] } : sleepListOf(oldText)
