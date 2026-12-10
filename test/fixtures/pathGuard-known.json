@@ -20,7 +20,7 @@
     "project: to: inProject(config.project, picture),"
   ],
   "src/assets.mjs": [
-    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` → `.claude/assets`). */",
+    "claude: /** The folder of the asset requests: `assets` beside the work store's folder (`.claude/work` 2192 `.claude/assets`). */",
     "claude: // request in a folder of its own, `.claude/assets/A<n>/` of the project (beside the work store's `.claude/work`):"
   ],
   "src/bridge.mjs": [
