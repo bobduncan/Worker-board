@@ -14,6 +14,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 
 import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
 import { startEnv } from '../src/keeper.mjs'
+import { refuseOnLiveBoard } from './liveBoard.mjs'
 import { sharedPs } from './psHost.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'start-board.mjs')
@@ -251,6 +252,8 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
     })
 
     test('F10: --stop writes the stop sign first (so the watcher leaves the board down), ends the keeper and its board, and writes the sign again once they are gone; --anew starts a new keeper while one answers', windows, async t => {
+      // F151: its --stop is this folder's board's: never where that board is live (the live checkout stopped the real board, 2026-12-10).
+      await refuseOnLiveBoard(dirname(SCRIPT), { look: psRun })
       const port = String(await freePort())
       const first = await runAsync('--demo', '--port', port, '--owner', OWNER)
       const pid = Number(first.stdout.match(/process (\d+)/)?.[1])
