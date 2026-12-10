@@ -92,7 +92,13 @@ export const hasCompactingMoved = (before, after) => (before?.compacting ?? null
  * (an older one, or one whose app did not answer) or there is none: then the board does not know, and Pause all takes it as
  * one that may be (work/pause.mjs `backgroundKindOf`).
  */
-export const agentsOf = report => (report.background === true && typeof report.agents === 'boolean' ? { agents: report.agents } : {})
+export const agentsOf = report => (report.background !== true ? {} : {
+  ...(typeof report.agents === 'boolean' ? { agents: report.agents } : {}),
+  // B1640 (remark 2): `unsure`, the mod's background is only its guess after a load (it could not tell what runs), carried beside
+  // `agents` so that every copy of a report keeps it (parseReport, reportsKept.mjs `savedEntry`, state.mjs, keptDecide.mjs), also over a
+  // board restart. Kept only when true; a report without it is known work, as before.
+  ...(report.unsure === true ? { unsure: true } : {}),
+})
 
 /** The report's `word` and `turn` as kept: only what the mod gave, in a shape `savedEntry` accepts again. */
 function wordOf(value, now) {
@@ -195,7 +201,10 @@ function asleepLane(entry, { since, now, offAfterMs, holdsTask, hasBlockingAsk, 
   if (entry.state === 'asking' || hasBlockingAsk) return { state: 'waiting', ...asleep }
   // The asset wait: the provider draws while the chat sleeps; the provider's word wakes it (deliver.mjs).
   if (worksForAsset) return { state: 'working', why: 'asset', ...asleep }
-  if (entry.background === true && !isTaskReported) return { state: 'interrupted', ...asleep }
+  // B1640 (remark 2): background the mod only guessed (`unsure`, after a load it could not read) is no work once the process ended: the
+  // app's crash took it with it, and the checks below decide (a step held, or free). Known background work stays as before. What failing
+  // would look like: a finished idle chat read "interrupted" after a crash and woken with "go on from where you were".
+  if (entry.background === true && entry.unsure !== true && !isTaskReported) return { state: 'interrupted', ...asleep }
   if (waitsForPartner) return { state: 'working', why: 'partner', ...asleep }
   if (holdsTask) return { state: 'interrupted', ...asleep }
   return { state: 'free', ...asleep }

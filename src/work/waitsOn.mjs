@@ -88,6 +88,25 @@ export function waitWhoProblem(who, { self = '', names = [], prefix = '' } = {})
 /** The reminder a checkpoint's answer carries while a wait stands (the forgotten record). */
 export const waitReminder = (wait, id) => (wait === null ? '' : ` You still wait on ${wait.who} since ${hourMinute(wait.since)} (${wait.what}): work unblock ${id} once it gave its answer.`)
 
+/** F137 (chat 1, 2026-12-06; round 2, the review of 2026-12-09): minutes a chat wait may stand before `work step` must say it still stands. */
+export const WAIT_WORK_GAP_MINUTES = 10
+/** The History line of a renewed block (same who): it renews the grace, never the wait's since (its Late) or its landing wait. */
+export const waitRenewedLine = who => `renewed its wait on ${who}`
+const RENEWED = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})(?::\d{2})?\s+[^:]{1,80}: renewed its wait on /
+/** When the grace counts from: the wait's own time, or the newest renewal of it (History), whichever is later. */
+export const waitGraceFrom = (item, wait) => Math.max(wait.since, ...(item.sections?.get('History') ?? []).map(line => RENEWED.exec(line)).filter(Boolean).map(hit => waitSinceMs(hit[1])).filter(Number.isFinite))
+/**
+ * F137 round 2: why `work step` is refused, or null. A work step never ends a wait by itself: while a chat wait stands and its grace
+ * (10 min from the block or the latest renewal) is over, the step must say `on=<who>` (the wait stays as it is) or the wait must be
+ * cleared with `work unblock`. Not while the person's pause holds (`holding`): a stop checkpoint is never refused.
+ */
+export function waitStepProblem({ item, wait, on, now, holding = false, id, same }) {
+  if (wait === null || wait === undefined || holding === true || !Number.isFinite(now)) return null
+  if (!(now - waitGraceFrom(item, wait) >= WAIT_WORK_GAP_MINUTES * MIN)) return null
+  if (typeof on === 'string' && on.trim() !== '' && same(on, wait.who)) return null
+  return `${id} waits on ${wait.who} since ${hourMinute(wait.since)} (${wait.what}): say on="${wait.who}" if you still wait, or work unblock ${id} first.`
+}
+
 /** The lane's suspension for a standing wait (the parked shape, kind chat): every reader treats it as on purpose. */
 export const waitSuspension = wait => (wait === null ? null : { by: 'parked', kind: 'chat', on: [wait.who], what: wait.what, since: wait.since, limit: null, named: null, ...(typeof wait.asked === 'string' ? { asked: wait.asked } : {}) })
 
