@@ -46,8 +46,8 @@ function text(head, sections = {}) {
   return `${lines.join('\n')}\n`
 }
 /** B1081 as Worker 4 held it at 11:18: in progress, its branch pushed, its checkpoint "wait for its go"; `waits` adds the record. */
-const b1081 = ({ waits = null, history = [], owner = 'Worker 4', state = 'in progress', commit = '8522bc6c' } = {}) => text(
-  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), Since: stamp(at(10, 58)), Branch: BRANCH, Checkpoint: `${commit} · gate green, branch pushed; tell chat 1 done, wait for its go, then land · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
+const b1081 = ({ waits = null, blocked = null, history = [], owner = 'Worker 4', state = 'in progress', commit = '8522bc6c' } = {}) => text(
+  { Id: 'B1081', Kind: 'step', Title: 'Fix: the board makes a check task for a step whose fix is still open', Priority: 'fix', State: state, Owner: owner, Activity: 'Garden', Goal: 'G15', ...(waits === null ? {} : { 'Waits on': waits }), ...(blocked === null ? {} : { 'Blocked by': blocked }), Since: stamp(at(10, 58)), Branch: BRANCH, Checkpoint: `${commit} · gate green, branch pushed; tell chat 1 done, wait for its go, then land · ${stamp(WAIT_AT)}`, 'Taken for': '30 min', Refined: 'ready' },
   { History: [`- ${stamp(at(10, 58))} Worker 4: queued → taken`, `- ${stamp(at(10, 58))} Worker 4: taken → in progress`, `- ${stamp(WAIT_AT)} Worker 4: checkpoint 8522bc6c · gate green, branch pushed; tell chat 1 done, wait for its go, then land`, ...history] })
 
 /// The work API: the record. F74 (2026-11-27): these tests keep the step HELD (a checkpoint without a commit is not put down); the
@@ -86,7 +86,7 @@ test('the record: the holder writes a wait on a chat with work block (the live B
   // The same who and why two minutes later (or no why): the record stands, with its first since.
   for (const why of ['Its go to land', undefined]) {
     const again = await chat(dir, 'Worker 4', { action: 'block', id: 'B1081', on: 'Chat 1', ...(why === undefined ? {} : { why }) }, WAIT_AT + 2 * MIN)
-    assert.deepEqual([again.ok, again.result.changed], [true, false])
+    assert.deepEqual([again.ok, again.result.changed], [true, true]) // F137 round 2: a renewal of the grace, the since stands
     assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
   }
   // B1307 (chat 1's review 5): a new why is a new wait with a fresh clock; the old words again put the first why back, on a new clock too.
@@ -103,14 +103,14 @@ test('the record: the holder writes a wait on a chat with work block (the live B
   t.after(() => rm(cutDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   assert.equal((await chat(cutDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'chat 1', why: CUT }, WAIT_AT)).result.changed, true)
   const cutLine = await field(cutDir, 'B1081', 'Waits on')
-  assert.equal((await chat(cutDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'chat 1', why: CUT }, WAIT_AT + 5 * MIN)).result.changed, false)
+  assert.equal((await chat(cutDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'chat 1', why: CUT }, WAIT_AT + 5 * MIN)).result.changed, true) // F137 round 2: renews the grace only
   assert.equal(await field(cutDir, 'B1081', 'Waits on'), cutLine)
   // B1307 (chat 1's re-check b): on a board chat a new why changes nothing, as before: only a side chat's wait is renewed.
   const boardDir = await storeDir({ B1081: b1081({ commit: 'none' }) })
   t.after(() => rm(boardDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
   assert.equal((await chat(boardDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'Worker 5', why: 'its review' }, WAIT_AT)).result.changed, true)
   const boardLine = await field(boardDir, 'B1081', 'Waits on')
-  assert.equal((await chat(boardDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'Worker 5', why: 'another reason' }, WAIT_AT + 5 * MIN)).result.changed, false)
+  assert.equal((await chat(boardDir, 'Worker 4', { action: 'block', id: 'B1081', on: 'Worker 5', why: 'another reason' }, WAIT_AT + 5 * MIN)).result.changed, true) // F137 round 2: renews the grace only
   assert.equal(await field(boardDir, 'B1081', 'Waits on'), boardLine)
   // A board chat by name is a who too (the list's names).
   // The forgotten record: a checkpoint while it stands reminds the holder.
@@ -284,4 +284,82 @@ test('the words: the landing refusal, roles/worker.md and roles/main.md tell the
   assert.match(main, /work block id=B<n> on="chat 1"/)
   assert.match(main, /say "unblock first"/)
   assert.match(design, /^## Waits on: a worker that waits on purpose is not stuck/m)
+})
+
+// F137 round 2 (chat 1's review of 2026-12-09): a work step never ends a wait; past its grace it must say on=<who> or be refused.
+const blockedStep = async t => {
+  const dir = await storeDir({ B1081: b1081({ commit: 'none' }) })
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  assert.equal((await chat(dir, 'Worker 4', { action: 'block', id: 'B1081', on: 'chat 1', why: 'its go to land' }, WAIT_AT)).ok, true)
+  return dir
+}
+const cp = (dir, minutes, body = {}, who = 'Worker 4') => chat(dir, who, { action: 'step', id: 'B1081', commit: 'none', next: 'proof green, waiting for chat 1', ...body }, WAIT_AT + minutes * MIN)
+const SAME = async dir => [await field(dir, 'B1081', 'Waits on'), await field(dir, 'B1081', 'Checkpoint'), (await history(dir, 'B1081')).length]
+
+test('F137: within 10 min a checkpoint saves as before; past it, without on it is refused with no change, with on it saves and the wait stays untouched', async t => {
+  const dir = await blockedStep(t)
+  const soon = await cp(dir, 9)
+  assert.equal(soon.ok, true, soon.why)
+  assert.match(soon.result.text, /You still wait on chat 1/)
+  const before = await SAME(dir)
+  for (const body of [{}, { on: 'chat 2' }, { step: 2, minutes: 30, commit: undefined, next: undefined }]) {
+    const refused = await cp(dir, 10, body)
+    assert.equal(refused.status, 409, JSON.stringify(refused))
+    assert.match(refused.why, /^B1081 waits on chat 1 since 11:18 \(its go to land\): say on="chat 1" if you still wait, or work unblock B1081 first\.$/)
+    assert.deepEqual(await SAME(dir), before)
+  }
+  for (const on of ['chat 1', 'Chat 1']) {
+    const kept = await cp(dir, 30, { on })
+    assert.equal(kept.ok, true, kept.why)
+    assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
+  }
+  const plan = await chat(dir, 'Worker 4', { action: 'step', id: 'B1081', step: 2, minutes: 30, on: 'chat 1' }, WAIT_AT + 40 * MIN)
+  assert.equal(plan.ok, true, plan.why)
+  assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
+  assert.equal((await chat(dir, 'Worker 5', { action: 'step', id: 'B1081', commit: 'none', next: 'x', on: 'chat 1' }, WAIT_AT + 40 * MIN)).ok, false)
+})
+
+test('F137: a renewed block renews the grace and keeps the since; work unblock lets a plain checkpoint through; a pause never refuses', async t => {
+  const dir = await blockedStep(t)
+  assert.equal((await cp(dir, 12)).ok, false)
+  const renewed = await chat(dir, 'Worker 4', { action: 'block', id: 'B1081', on: 'chat 1', why: 'its go to land' }, WAIT_AT + 12 * MIN)
+  assert.equal(renewed.ok, true, renewed.why)
+  assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
+  assert.match((await history(dir, 'B1081')).at(-1), /Worker 4: renewed its wait on chat 1$/)
+  assert.equal((await cp(dir, 21)).ok, true)
+  assert.equal((await cp(dir, 22)).ok, false)
+  // The pause: never refused, the wait stands.
+  const pdir = await blockedStep(t)
+  await writeFile(join(pdir, 'pause.json'), `${JSON.stringify({ state: 'pausing', since: WAIT_AT + 5 * MIN })}
+`)
+  assert.equal((await cp(pdir, 30)).ok, true)
+  assert.equal(await field(pdir, 'B1081', 'Waits on'), WAITS_ON)
+  // Unblock first: no wait, no refusal.
+  assert.equal((await chat(dir, 'Worker 4', { action: 'unblock', id: 'B1081' }, WAIT_AT + 40 * MIN)).ok, true)
+  assert.equal((await cp(dir, 41)).ok, true)
+})
+
+test('F137: the landing wait survives a checkpoint with on', async t => {
+  const dir = await storeDir({ B1081: b1081({ commit: 'none', waits: `chat 1 · its go to land · ${stamp(WAIT_AT).slice(0, 16)}` }) })
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  const kept = await cp(dir, 30, { on: 'chat 1' })
+  assert.equal(kept.ok, true, kept.why)
+  assert.equal(await field(dir, 'B1081', 'Waits on'), WAITS_ON)
+  assert.equal(waitsOnOf((await readStore(dir)).items.get('B1081')).since, WAIT_AT)
+  assert.equal((await cp(dir, 31)).status, 409)
+})
+
+test('F137: a step Blocked by a step with its record, a pushed branch and a chat wait keeps both after an on= checkpoint: no put-down (F74), the wait untouched', async t => {
+  const blocker = text({ Id: 'B1079', Kind: 'step', Title: 'The blocker', State: 'review', Owner: 'Worker 5', Activity: 'Garden', Since: stamp(at(10, 0)), Branch: 'b1079-x' }, { History: [`- ${stamp(at(10, 0))} Worker 5: in progress → review`] })
+  const dir = await storeDir({ B1081: b1081({ blocked: 'B1079', waits: WAITS_ON, history: [`- ${stamp(WAIT_AT - MIN)} Worker 4: blocked by B1079`] }), B1079: blocker })
+  t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  // The branch is on the remote: without the chat wait the board would put the step down in this very call.
+  const kept = await chat(dir, 'Worker 4', { action: 'step', id: 'B1081', commit: '8522bc6c', next: 'merge once B1079 landed', on: 'chat 1' }, WAIT_AT + 30 * MIN, { isPushed: async () => true })
+  assert.equal(kept.ok, true, kept.why)
+  assert.doesNotMatch(kept.result.text, /put B1081 down/)
+  const item = (await readStore(dir)).items.get('B1081')
+  assert.deepEqual([valueOf(item, 'State'), valueOf(item, 'Owner'), valueOf(item, 'Blocked by'), valueOf(item, 'Waits on'), valueOf(item, 'Put down')], ['in progress', 'Worker 4', 'B1079', WAITS_ON, null])
+  // Without on: refused, nothing changes, nothing is put down.
+  assert.equal((await chat(dir, 'Worker 4', { action: 'step', id: 'B1081', commit: '8522bc6c', next: 'again' }, WAIT_AT + 31 * MIN, { isPushed: async () => true })).status, 409)
+  assert.equal(await field(dir, 'B1081', 'State'), 'in progress')
 })

@@ -32,13 +32,19 @@ export type KeptCopy = {
    * one before it, so a record of a later-born copy is a newer copy's: an older copy never writes over it, nor takes a number above it.
    */
   born: number
+  /**
+   * B1640 (remark 1): when the record was last written (the copy's clock), null in one from before it (0.47.0). A copy refreshes it at
+   * least once a minute while it runs (register.tsx `writeCopy`, at its ping), so a record older than KEPT_FRESH_MOST_MS is one no
+   * copy keeps any more: a rolled-back older copy that writes none may run in between (`beginOf`).
+   */
+  at: number | null
   run: number
   seq: number
   tickets: number
   typedRun: string
   isMarked: boolean
-  /** Without `agents` (B1648): the next copy asks anew, as a helper may start or end in between. */
-  report: Omit<TurnReport, 'agents'>
+  /** Without `agents` (B1648) or `unsure` (B1640): the next copy asks anew, as a helper may start or end in between. */
+  report: Omit<TurnReport, 'agents' | 'unsure'>
   word: string | null
   wordTurn: number | null
   /**
@@ -123,7 +129,7 @@ export function parseKept(raw: unknown): KeptCopy | null {
   const takes = isRecord(raw.takes) ? raw.takes : {}
   const me = raw.me
   return {
-    copy: raw.copy, born: isTime(raw.born) ? raw.born : 0, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
+    copy: raw.copy, born: isTime(raw.born) ? raw.born : 0, at: isTime(raw.at) ? raw.at : null, run: raw.run, seq: raw.seq, tickets: raw.tickets, typedRun: raw.typedRun, isMarked: raw.isMarked === true,
     report: { state: report.state as TurnReport['state'], since: report.since, background: report.background },
     word: textOf(raw.word), wordTurn: isTime(raw.wordTurn) ? raw.wordTurn : null,
     background: raw.background as KeptCopy['background'], dropped,
@@ -163,14 +169,27 @@ export type AtLoad = { raw: unknown; isWritten: boolean; mark: string | null; is
  *   background" for 45 minutes after a slow start.
  * B1645 (fix 5): a mark the process would not give (`mark` null after a minute of refusals) takes nothing over from a record that
  * needs one: `unsure`, as for another process's mark.
+ * B1640 (remark 1): a record of this process that no copy kept fresh (`at` after `now`, or over KEPT_FRESH_MOST_MS before it; one with no
+ * `at` is a copy's from before 0.47.0 and goes on, chat 1's review)
+ * is `unsure` too, with an earlier copy here (`isHere`): after a rollback (0.38.1, then 0.38.0, then a newer copy in one process) the
+ * newest copy found 0.38.1's record, trusted it at any age and missed the background work begun under 0.38.0, which keeps none. Nothing
+ * of such a record comes back: no held or waiting line, no turn. The price: a copy that loads within a minute after a PC's sleep reads
+ * unsure too (UNSURE_MS at most), the safe side. What failing would look like: a chat says nothing runs while its command still does.
  */
 export type Begin = { how: 'goOn'; kept: KeptCopy } | { how: 'new' } | { how: 'unsure'; isHere: boolean }
-export function beginOf(at: AtLoad): Begin {
+export function beginOf(at: AtLoad, now: number): Begin {
   const kept = parseKept(at.raw)
   if (kept === null) return at.isWritten ? { how: 'unsure', isHere: at.isOwn !== true } : { how: 'new' }
   if (kept.isMarked && at.mark !== kept.typedRun) return { how: 'unsure', isHere: false }
+  // Chat 1's review of B1640 (BIG): a record with no time is a copy's from before 0.47.0 and goes on as before. Else, at the update to
+  // 0.47.0, every chat would lose its background list, its held line and its turn, and a worker on a long run would read Stopped (the
+  // 0.38.0 incident again). Only copies up to 0.38.0 keep no record, and every record from 0.47.0 on has its time: a rollback is still seen.
+  if (kept.at !== null && (kept.at > now || now - kept.at > KEPT_FRESH_MOST_MS)) return { how: 'unsure', isHere: true }
   return { how: 'goOn', kept }
 }
+/** B1640 (remark 1): how often a running copy writes its record's time anew at the latest, and the oldest a next copy trusts. */
+export const KEPT_FRESH_MS = 60_000
+export const KEPT_FRESH_MOST_MS = 3 * 60_000
 
 /** How many numbers a record keeps ahead of the reports sent, so a ping every 5 s writes no record of its own. */
 export const SEQ_BLOCK = 1000

@@ -5686,7 +5686,12 @@ ping; a copy looks there, for 1 s at most, before its first hook does its work (
   The turn's end tells the turn's own start, report and "For you" block, also before the new copy's `session.start`.
 - **Nothing of this mod's in `$.state`:** a new process: idle, nothing runs, a new `run`.
 - **Anything else is not sure:** a damaged record, one without its process's mark (the two disagree), a copy from before 0.38.1.
-  Nothing is taken over, and the chat says idle WITH background for 10 minutes (`unsureUntil`, in the record with its end time:
+  B1640 (the Workers mod 0.47.0): also a record no copy kept fresh. It keeps its time (`at`), written anew at the ping once a minute
+  (no change of its own); one in the future or one over 3 minutes old at the new copy's load (a late host answer adds no age) is
+  not sure, while one with none (a 0.46.0 copy's, at the update to 0.47.0) goes on as before (chat 1's review: else every worker on
+  a long run would read Stopped at that update; only copies up to 0.38.0 keep no record, so a rollback is still seen), so no held or waiting line of it comes back. The case: 0.38.1, then a rollback to 0.38.0 (which keeps no record),
+  then a newer copy, all in one process: it trusted 0.38.1's record at any age and missed the background work begun under 0.38.0.
+  The price: a copy that loads within a minute after a PC's sleep reads not sure too. Nothing is taken over, and the chat says idle WITH background for 10 minutes (`unsureUntil`, in the record with its end time:
   a load in between goes on with it and never begins it anew). The board then refuses the chat's clear and its restart and
   sends it no go-on line and takes no step back. **It does not hold a hand-out:** a free worker still gets its next step, only
   without the clear it owes (the log is refused, its line is typed into the conversation as it is). Chosen over "idle" because
@@ -6367,6 +6372,13 @@ timers. Now each chat says it (principle 3, know don't guess).
 - **Whether a helper runs** (B1648, 2026-12-01, the mod's part of B1612; the person, 2026-11-30: "A the mod says when a
   helper runs"). An idle report with `background: true` also says `agents`: **true** while a helper of the chat runs, **false**
   when only commands and monitors do. No other report has it (board.ts `reportOf`).
+  - *Only a guess* (B1640, the Workers mod 0.47.0): beside it `unsure: true` when that background is nothing but the load's guess
+    (the 10 minutes of "it may run" after an unsure start, or a call that ran at the load whose result is not read yet), with no
+    task the copy keeps and no subagent listed; a list of agents that did not answer counts as known (a subagent may run). The board
+    carries it in every copy of the report (`agentsOf`, also over its restart) and, once the chat's process ended (an asleep lane,
+    `asleepLane`), counts such background as no work: a finished idle chat reads Free, one holding a step Interrupted for its step.
+    Known work, and a report without the field, stay Interrupted as before. What failing would look like: a finished chat woken with
+    "go on from where you were" after the app crashed while its mod was unsure.
   - *A helper* is a subagent that the engine's list names as pending, running or waiting (`agentsRunning`, the one rule: the
     clear and the compaction go by it too, `busyWhy`), or a **workflow**. The list leaves a workflow's agents out (the
     API types of Claude Code 2.1.330), so a workflow is kept like a background command, by the `taskId` of its result
@@ -6510,7 +6522,7 @@ timers. Now each chat says it (principle 3, know don't guess).
   it, once (deliver.mjs `sendOnce`, say.mjs `wakeFor`), a running chat's hands send it (B753), and the given task waits
   `START_WAIT_MS` for it, not the 2 min of a chat that runs. Asking, or a blocking ask on the person, is Your turn, no
   wake; waiting for the partner's answer stays so (the answer's word wakes it). A turn that ran (busy, or background
-  work, which ended with the process) or a task it holds is Interrupted, "resumes by itself": the board makes one
+  work, which ended with the process; B1640: not background the mod only guessed, its report's `unsure`) or a task it holds is Interrupted, "resumes by itself": the board makes one
   resume word per asleep spell, Resume all's line "resume your step B<id> from your checkpoint" (a chat with no step,
   such as the main chat, the partner or the supervisor: "Your chat stopped in the middle of your turn: go on from where
   you were."), as a hand's job (`src/hands.mjs` `handJobs`, `asleep:<asleepSince>:<chat>`): the server keeps what it gave
@@ -8984,6 +8996,7 @@ The B1081 case: Worker 4 wrote at 11:18 in its checkpoint "wait for its go", wen
 record with a who, a what and a since, never a guess (idle + holds a step). Chat 1's plan `.claude/plans/2026-11-09-one-wait-system-plan.md`,
 part P1 (rev 2, three reviews folded in); built by chat 3.
 
+- **F137: a work step says whether the wait still stands** (chat 1, 2026-12-06; round 2 after its core review of 2026-12-09: W5 B1708, W6 B1789, W4 B1727 and W2 B1645 kept a wait after the answer came, so the board told chat 1 the person is asked in 30 min). A work step never ends a wait by itself (a checkpoint's `next` is never read, so a guess would end real waits, the landing wait and the Late). One rule, `waitStepProblem` in `src/work/waitsOn.mjs` (`WAIT_WORK_GAP_MINUTES` = 10), the one copy; `roles/worker.md` points here. While a chat wait stands and its grace is over (10 min from the block or the newest renewal), `work step` (plan or checkpoint, the work API's `step`) without `on` naming that chat is refused at once, 409, nothing changed: `B<n> waits on <who> since HH:MM (<what>): say on="<who>" if you still wait, or work unblock B<n> first.` With `on` the step saves and the wait stays as it is: its since, its Late, the landing wait (F33) and F74's put-down untouched. A block again on the same chat renews the grace (History "renewed its wait on <who>", `waitRenewedLine`), never the since. Not while the person's pause holds. Only `work unblock`, the landing clear, a report, a take and a give-back end a wait, so the Supervisor's WAIT_CLEARED regex reads no new line. What failing would look like: a worker that works on for hours with a wait nobody ended (a false Late), a refusal in a pause or within the grace, or a step with `on` that clears or restarts the wait.
 - **The record**: the step's head field `Waits on: <who> · <what> · <YYYY-MM-DD HH:MM>` (`src/work/waitsOn.mjs`), its own field,
   separate from `Waits for` (B306: rethink holds, cleared by the main chat or the person only, `clearWaits`) and from `Blocked by`
   (steps). Written and cleared in the work API's `blockOn` BEFORE the step-id check: an `on` that is no step id is a chat.
@@ -12270,7 +12283,8 @@ in one commit.
 - **The ten readers and what each asks**, the same real lines as before (the result check reads the same rules since B1629):
   - `isHandedIn` (a move to review or into the go-live line, or "reported again"; never the landing's "in line → review"): the
     clear owed and the step handed back (`clearOwed.mjs`), the check that runs (`handover.mjs` `checkPendingOf`), when a worker's
-    step ended for it (`endedByOf`, the health summary's "last report"). Also the owed result check's record.
+    step ended for it (`endedByOf`, the health summary's "last report"; B1640: the summary reads it for all chats in one pass,
+    `endedByAll`, by the same rule). Also the owed result check's record.
   - `isReport` (a move to review, the landing's too, or "reported again"): one recap per report (`recap.mjs`), the board's own
     update just after a report (`selfUpdate.mjs` `reportedNotLogged`), the warnings in `work next` and the cut result (`api.mjs`
     `reportedAtMs`, `cutField`). Also the result check since the last report (`resultCheck.mjs`).

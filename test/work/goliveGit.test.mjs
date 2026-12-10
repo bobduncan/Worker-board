@@ -15,6 +15,7 @@ import { goFileOf, goFor, parseGos, readGos, takenBackAfter, withGo, withWithdra
 import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { valueOf } from '../../src/work/item.mjs'
+import { copyTemplate, templateOf } from '../gitFixture.mjs'
 import { LAMP, fresh, item, remove } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
 
@@ -47,6 +48,12 @@ async function commit(cwd, file, words, message) {
 async function repos(t) {
   const root = await mkdtemp(join(tmpdir(), 'golive-git-'))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  // F147 part 1 (G1): built once per file, copied per case (test/gitFixture.mjs).
+  await copyTemplate(await templateOf('golive-git', buildRepos), root)
+  return { root, origin: join(root, 'origin.git'), author: join(root, 'author'), board: join(root, 'board') }
+}
+/** The repositories of `repos`, in `root`: the template every case copies. */
+async function buildRepos(root) {
   const origin = join(root, 'origin.git')
   await must(['init', '-q', '--bare', '-b', 'main', origin])
   const author = join(root, 'author')
@@ -57,7 +64,6 @@ async function repos(t) {
   await must(['push', '-q', '-u', 'origin', 'main'], author)
   const board = join(root, 'board')
   await must(['clone', '-q', origin, board])
-  return { root, origin, author, board }
 }
 /** The branch `name` from main's head in the author's clone, with one commit of its own, pushed: its head. */
 async function branchOf(author, name, file = `src/${name}.mjs`) {
