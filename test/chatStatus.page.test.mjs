@@ -187,3 +187,15 @@ test('B1720: a late restart (Restarting, flagged attention) is amber on the lane
     assert.match(style, /\.simple-worker\.is-late \.simple-left/)
   } finally { await page.close() }
 })
+
+test('B1720: the Advisor card\'s pill is amber for a late restart as the lane\'s is (one rule, isLateStatus), and quiet for a plain Restarting', async () => {
+  const card = (more = {}) => ({ ...lane(STATUSES.RESTARTING, { name: 'Advisor', ...more }), isMain: false })
+  for (const [attention, isLate] of [[true, true], [false, false]]) {
+    const page = await openPage({ state: { ...stateOf([]), advisor: card({ attention, why: 'its restart did not happen' }) }, now: NOW })
+    try {
+      const pill = page.all('.lane.is-advisor .pill')[0]
+      assert.ok(pill !== undefined, 'the Advisor card has a pill')
+      assert.equal(pill.classList.contains('is-late'), isLate, `attention ${attention}`)
+    } finally { await page.close() }
+  }
+})

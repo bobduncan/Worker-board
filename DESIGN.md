@@ -6843,8 +6843,7 @@ decides on, **status** is what the pill shows.
   check runs), 4 **Handing** / **Offered** (the step), 5 **Held** (its why; attention), 6 **Did not answer** (the step;
   attention). 7 **Paused**: the app's stop line, a standing pause note, a parked step (`until B..`), the hand-over's SUSPENDED
   (the person's pause, a full limit), or the person's pause once the chat has stopped (one cut off with no checkpoint since
-  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING (B1720: past its 15 minutes with why "its restart did not happen" and the `attention`
-  flag: the lane's tone and the Workers pane's follow it), a Workers-mod rollout asked of the
+  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING (past its 15 minutes: see "Small remarks, batch 6 (B1720)", 5), a Workers-mod rollout asked of the
   chat (the main chat, the partner, the supervisor, the Product owner), or a new conversation (a clear) that has not reported
   yet, for two minutes from the moved card's `cleared.at`. 6b **Compacting** (B1653, F103 part 2; since HH:MM): an idle chat
   whose fresh report carries `compacting`, the time its compaction began (the Workers mod 0.43.0 says it from the start of the
@@ -7195,8 +7194,7 @@ this order, the first that holds wins:
    Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
 5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; 15 minutes after it still
-   **restarting**, why "its restart did not happen" (B1720: it was unknown, which says there is no report, yet the worker reports;
-   the pill asks for a look, as only the person's restart of the chat ends it). Here too: **held** (its last envelope failed; released by a turn end after it, or by
+   **restarting** or unknown, by the rule in "Small remarks, batch 6 (B1720)", 5. Here too: **held** (its last envelope failed; released by a turn end after it, or by
    its report saying idle with nothing in the background when the background work or the set was what failed: B930, the
    lane's count, the one the clear's refusal reads; or, once per step, by its next idle report when its clear failed on the
    board's own time-out) and

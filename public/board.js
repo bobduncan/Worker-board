@@ -4685,7 +4685,7 @@ function drawAdvisorLane(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', advisor.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(advisor))
+  names.append(el('h3', '', advisor.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(advisor)) ? ' is-late' : ''}`, standing.label), ...standingParts(advisor))
   const runChip = drawRunChip(runChipOf(advisor))
   if (runChip !== null) names.append(runChip)
   who.append(sign, names)
@@ -4812,7 +4812,7 @@ function drawHelperCard(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', helper.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(helper))
+  names.append(el('h3', '', helper.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(helper)) ? ' is-late' : ''}`, standing.label), ...standingParts(helper))
   const runChip = drawRunChip(runChipOf(helper))
   if (runChip !== null) names.append(runChip)
   who.append(sign, names)
@@ -4875,7 +4875,7 @@ function drawOwnerCard(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', owner.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(owner), el('small', 'owner-role', view.label))
+  names.append(el('h3', '', owner.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(owner)) ? ' is-late' : ''}`, standing.label), ...standingParts(owner), el('small', 'owner-role', view.label))
   if (view.setting !== null) {
     const chip = el('small', `owner-setting${view.setting.isSet ? '' : ' is-unset'}`, view.setting.text)
     chip.title = view.setting.isSet ? 'The board holds it at this model and effort' : 'The board is setting it to this model and effort'
