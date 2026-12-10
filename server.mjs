@@ -2432,6 +2432,16 @@ async function main(args) {
    * B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. B1721: one
    * of the start's files (`isOwed`) that could not be read is owed instead (the loops wait for it), never noted as started without.
    */
+  /**
+   * B1721: the rounds and the refine gate, read at the start and at each gain (`readStartFiles`), one read: a file that can't be read
+   * is owed and what was known stays.
+   */
+  const readRoundFiles = async () => {
+    const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
+    const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
+  }
   const kept = async (file, parse = JSON.parse, report = null, { isOwed = false } = {}) => {
     const read = await readKept(file, clock(), undefined, { parse })
     // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
@@ -2493,8 +2503,7 @@ async function main(args) {
       // B406: a file torn by a restart or a power cut is set aside, and the board starts without it (the page says so).
       finishedSeen = await kept(FINISHED_FILE)
       // B1721: a round that was due, or the refine gate's first step, read as none would lose a round or a step's word: owed instead.
-      roundsKept = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
-      refineKept = await kept(REFINE_FILE, undefined, null, { isOwed: true })
+      await readRoundFiles()
       taskTimes = await kept(TASK_TIMES_FILE) ?? taskTimes
     } else {
       // The history of the board that is running; this one records nothing and keeps what is sent in memory.
@@ -5415,10 +5424,7 @@ async function main(args) {
    */
   const readStartFiles = async ({ afterOther = false } = {}) => {
     if (isDemo || historyFrom !== undefined) return
-    const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
-    if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
-    const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
-    if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
+    await readRoundFiles()
     // Round 2 (chat 1's review, 1): the ideas and the wake record are read again only when owed, or after another process's hold
     // (src/supervisor/loop.mjs `replacesOnGain`); a gain of its own (one failed lock check) keeps what this process holds. Round 3:
     // the ideas merge (src/ideas.mjs `reread`: one being made or not on file stays); the wake record: the file first, and it wins.
