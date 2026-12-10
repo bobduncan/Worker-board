@@ -6,6 +6,7 @@
 // be); src/dayRecap.mjs makes the call and keeps the recaps.
 
 import { sinceMs, valueOf } from './item.mjs'
+import { doneMoveAt, minuteOf, ownWordsOf } from './reportLines.mjs'
 
 /** A day's recap is written again at most this often while its day is today. */
 export const RECAP_EVERY_MS = 30 * 60_000
@@ -29,7 +30,13 @@ export const dayAfter = (day, count) => {
   return dayOf(at.getTime())
 }
 
-const MOVED_DONE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)\s+[^:]+:\s+(?:\S+ → done\b|ticked\b)/
+/**
+ * B1715 (chat 1's early core review, 2): when a step went done, by its History line: the move to done (reportLines.mjs `doneMoveAt`, the
+ * one rule; before, a copy that took one word before the arrow and any words after "done"), or a "ticked" line of the board's older
+ * stores (its words start so; no store kept one on 2026-12-10). Never "→ done" in a checkpoint or a why.
+ */
+const TICKED = /^ticked\b/
+const movedDoneAt = line => doneMoveAt(line) ?? (ownWordsOf(line, TICKED) !== null ? minuteOf(line) : null)
 const firstLine = lines => (lines ?? []).map(one => one.trim()).filter(one => one !== '').join(' ')
 
 /**
@@ -41,8 +48,8 @@ export function doneSteps(items, { prefix = '' } = {}) {
   const found = []
   for (const item of items) {
     if (valueOf(item, 'Kind') !== 'step' || valueOf(item, 'State') !== 'done') continue
-    const moved = (item.sections.get('History') ?? []).findLast(line => MOVED_DONE.test(line))
-    const at = moved === undefined ? Number.NaN : sinceMs(MOVED_DONE.exec(moved)[1])
+    const moved = (item.sections.get('History') ?? []).map(movedDoneAt).findLast(one => one !== null)
+    const at = moved === undefined ? Number.NaN : sinceMs(moved)
     if (!Number.isFinite(at)) continue
     const owner = valueOf(item, 'Owner')
     found.push({

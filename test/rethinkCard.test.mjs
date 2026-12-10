@@ -16,7 +16,8 @@ const GOALS = (asked = true) => ['Last id: G6', 'Focus: G6', '', '- [~] G6 The p
 const step = (id, state, history = []) => parseItem(`Id: ${id}\nKind: step\nTitle: Step ${id}\nState: ${state}\nSince: 2026-11-08 22:00\n\n${history.length === 0 ? '' : `## History\n${history.join('\n')}\n`}`)
 const words = (minute, text) => `## Your words\n1. ${minute} · note (rethink, ${minute})\n   You: ${text}\n\n`
 const held = (id, minute, { state = 'refined', history = [], text = null } = {}) => parseItem(`Id: ${id}\nKind: step\nTitle: Step ${id}\nState: ${state}\nWaits for: ${HOLD(minute)}\nSince: 2026-11-08 22:00\n\n${text === null ? '' : words(minute, text)}## History\n${history.join('\n')}\n`)
-const STOP = ['- 2026-11-08 21:00 Game - Worker 5: queued → taken', '- 2026-11-08 22:27 Game - Worker 5: stopped for the rethink of G6 "Side stairs" (2026-11-08 22:27): its stop checkpoint is in']
+// B1715 (entry 14): the stop as the board writes it, its give-back move with the why (api.mjs `giveBackStopped`); a chat's own words never stop a step.
+const STOP = ['- 2026-11-08 21:00 Game - Worker 5: queued → taken', '- 2026-11-08 22:27 server: in progress → refined (stopped for the rethink of G6 "Side stairs" (2026-11-08 22:27): its stop checkpoint is in)']
 const free = name => ({ name: `Game - ${name}`, state: 'free', task: null, isLeftover: false })
 const busy = name => ({ name: `Game - ${name}`, state: 'working', task: { step: 1, steps: 2 }, isLeftover: false })
 const ASK = parseItem('Id: Q9\nKind: ask\nTitle: Rebuild G6: side stairs\nState: open\nOwner: Game - Advisor\nSince: 2026-11-08 23:00\n')

@@ -15,6 +15,7 @@ import { holdsBack } from './stepAsks.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { checkpointOf } from './pause.mjs'
 import { logBranchName } from '../landing.mjs'
+import { moveOf, ownWordsOf } from './reportLines.mjs'
 
 const MIN = 60_000
 /** A worker resting this long on an open ask of the step it holds in progress: the step moves to waiting on you. */
@@ -24,8 +25,15 @@ export const REST_GUARD = 'its worker rests on an open ask'
 /** The states of a step its worker works on now. */
 export const ACTIVE = ['taken', 'in progress']
 
-const PARK_LINE = /:\s+parked \(resumes after (B\d+)\)\s*$/
-const WAIT_LINE = / → waiting on you\b/
+/**
+ * B1715 (entry 15): the board's park line, its whole words by "server" (reportLines.mjs `ownWordsOf`, as `parkWords` writes them), and a
+ * move to waiting on you as the line's own words (`moveOf`). Never the same words in a checkpoint, a plan or a why. Failing would look
+ * like: a checkpoint " → waiting on you" after the park makes a parked step not go on by itself; or one that ends ": parked (resumes after
+ * B<n>)" makes a step read as parked that never was.
+ */
+const PARK_WORDS = /^parked \(resumes after (B\d+)\)$/
+const parkOf = line => ownWordsOf(line, PARK_WORDS, 'server')?.[1] ?? null
+const isWaitLine = line => moveOf(line)?.to === 'waiting on you'
 
 const stateOf = item => valueOf(item, 'State')
 const idOf = item => valueOf(item, 'Id')
@@ -63,10 +71,10 @@ export function workingOnOther(items, item, prefix = '') {
 export function parkedAfter(item, items = null) {
   if (stateOf(item) !== 'waiting on you') return null
   const history = item.sections?.get('History') ?? []
-  const at = history.findLastIndex(line => PARK_LINE.test(line))
-  if (at < 0 || history.findLastIndex(line => WAIT_LINE.test(line)) > at) return null
+  const at = history.findLastIndex(line => parkOf(line) !== null)
+  if (at < 0 || history.findLastIndex(isWaitLine) > at) return null
   if (items !== null && openAskIds(items, idOf(item)).length > 0) return null
-  return history[at].match(PARK_LINE)[1]
+  return parkOf(history[at])
 }
 
 /**

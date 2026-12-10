@@ -6,7 +6,7 @@
 import { changesOf, followedOf, makesOfFailed, namedIds, newPoint, placesOf, pointNamed, wordsIn } from './checkNotes.mjs'
 import { agreedPoints, askFiledMs, madeAtMs, openBlockersOf, owedPoints, sinceMs, valueOf } from './item.mjs'
 import { linksOf } from './links.mjs'
-import { isHandedIn, isReport, isRoundWritten, saysOf, wordsOf } from './reportLines.mjs'
+import { isHandedIn, isReport, isRoundWritten, minuteOf, moveOf, ownWordsOf, saysOf, wordsOf, writerOf } from './reportLines.mjs'
 import { standardOf } from './standard.mjs'
 
 export { agreedPoints, owedPoints } from './item.mjs'
@@ -69,6 +69,16 @@ export function parsePoints(value) {
 }
 
 const historyOf = item => item?.sections?.get('History') ?? []
+/**
+ * B1715 (chat 1's line on the patterns called strict, and the round-4 line on `wordsOf` without its writer): the words of a line the
+ * BOARD wrote (writer "server"), '' for any other. Its own check of a report ("check passed", "check failed", "check pending") and "owes
+ * a result check" are only ever the board's (all 2,115 such lines on 2026-12-10), while two lines start with someone else's free words:
+ * the person's tick of a step (its verdict, writer "person") and a chat's rename ("<old name> renamed to <new name>"). A rename's chat
+ * named "check failed: x" would otherwise read as a failed check. The result check's own lines ("result check passed ...", `RESULT`) are
+ * written by the checker, a worker, the partner or the person: there the writer is not asked, and only the person's verdict or a chat's
+ * name could start the same; neither is a check the board acts on (a ticked step is done already, and no chat's name starts so).
+ */
+const boardWordsOf = line => (writerOf(line) === 'server' ? wordsOf(line) : '')
 const RESULT = /^result check (?:passed|failed|waits)\b/
 
 /** The words of the step's History since its last report (reportLines.mjs): a report anew asks for a check anew (the review). */
@@ -105,6 +115,17 @@ function fixNamedOf(item) {
 }
 
 /**
+ * B1715 (entry 22): every fix a failed result check of the step named, each from its whole line as `checked` writes it: the last one
+ * since the last report by its stored score (`fixNamedOf`), an older one by the longest score that fits (its record is no longer its
+ * own). Read by handOut.mjs `isNearlyFinished`, never "result check failed: ... fix B<n>" quoted in a checkpoint or inside a score.
+ */
+export function failedFixesOf(item) {
+  const last = lastResult(item)
+  return historyOf(item).map(wordsOf).filter(words => FAILED_HEAD.test(words))
+    .map(words => (words === last ? fixNamedOf(item) : FIX_NAMED.exec(words)?.[1])).filter(id => id !== undefined)
+}
+
+/**
  * Where the step's last result check since its last report stands: 'passed', 'failed', 'waits' (for the person), or
  * null (none yet).
  */
@@ -131,7 +152,7 @@ const OWES = /^owes (a|no) result check\b/
  */
 function owesRecordOf(item) {
   const lines = historyOf(item)
-  return lines.slice(Math.max(0, lines.findLastIndex(one => isHandedIn(one)))).map(one => OWES.exec(wordsOf(one))?.[1]).filter(Boolean).at(-1) ?? null
+  return lines.slice(Math.max(0, lines.findLastIndex(one => isHandedIn(one)))).map(one => OWES.exec(boardWordsOf(one))?.[1]).filter(Boolean).at(-1) ?? null
 }
 
 /**
@@ -363,7 +384,7 @@ export const selfCheckedSinceReport = item => sinceReport(item).some(one => SELF
 
 /** Whether the board's own check (git) passed last: its History's last "check passed", "failed" or "pending". */
 export function gitCheckPassed(item) {
-  const last = historyOf(item).map(wordsOf).filter(one => /^check (?:passed|failed|pending)\b/.test(one)).at(-1)
+  const last = historyOf(item).map(boardWordsOf).filter(one => /^check (?:passed|failed|pending)\b/.test(one)).at(-1)
   return last !== undefined && last.startsWith('check passed')
 }
 
@@ -378,7 +399,7 @@ export const WARNINGS_MARK = ' | warnings: '
  * all warnings). A report since has its check pending again, or failed, so the warnings are gone then.
  */
 export function boardWarningsOf(item) {
-  const words = historyOf(item).map(wordsOf)
+  const words = historyOf(item).map(boardWordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
   const found = at < 0 ? null : WARNED.exec(words[at])
   if (found === null) return null
@@ -412,7 +433,7 @@ export function warningLines(warnings) {
  * reported before the board kept the lines) has none to wait for.
  */
 export function boardCheckPending(item) {
-  const last = historyOf(item).map(wordsOf).filter(one => BOARD_CHECK_LINE.test(one)).at(-1)
+  const last = historyOf(item).map(boardWordsOf).filter(one => BOARD_CHECK_LINE.test(one)).at(-1)
   return last !== undefined && last.startsWith('check pending')
 }
 
@@ -422,7 +443,7 @@ export function boardCheckPending(item) {
  * (ms), or NaN: the History line's own minute.
  */
 export function gitCheckAtMs(item) {
-  const line = historyOf(item).filter(one => wordsOf(one).startsWith('check passed')).at(-1)
+  const line = historyOf(item).filter(one => boardWordsOf(one).startsWith('check passed')).at(-1)
   return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1])
 }
 
@@ -493,8 +514,15 @@ function staleNotesOf(item, items) {
   return { notes, at: times.length === 0 ? Number.NaN : Math.max(...times) }
 }
 
-/** B1784 (R2): a fix the person's (or the partner's) Send back on an Accept card made (api.mjs `acceptAnswer`, its first History line). */
-const SEND_BACK = /: made by your (?:partner's )?Send back in Q\d+/
+/**
+ * B1784 (R2): a fix the person's (or the partner's) Send back on an Accept card made (api.mjs `acceptAnswer`, its first History line:
+ * "made by your Send back in Q<n>, open: the partner refines it from your words"). B1715 (entry 22): the one rule for it, read from the
+ * start of the line's words (reportLines.mjs `ownWordsOf`), also by handOut.mjs `isNearlyFinished`; never the words quoted in a
+ * checkpoint or a why. Its writer is the person's or the partner's role, so none is asked. Failing would look like: a quote makes a fix
+ * the newest round of its step, or ranks it as nearly finished; or a real Send back's fix not seen as one.
+ */
+const SEND_BACK = /^made by your (?:partner's )?Send back in Q\d+, open: /
+export const isSendBackLine = line => ownWordsOf(line, SEND_BACK) !== null
 /**
  * B1784 (chat 1's review, 2 and R2): the fix of the newest round of the step, among its fixes `fixes` (sorted by id): the one its last
  * check named, unless a Send back made a later one (then the newest fix); the newest fix when the check named none. undefined for none.
@@ -504,7 +532,7 @@ function roundFixOf(item, fixes) {
   const named = id === undefined ? undefined : fixes.find(one => valueOf(one, 'Id') === id)
   if (named === undefined) return fixes.at(-1)
   const later = fixes.filter(one => numberOf(one) > numberOf(named))
-  return later.some(one => historyOf(one).some(line => SEND_BACK.test(line))) ? fixes.at(-1) : named
+  return later.some(one => historyOf(one).some(isSendBackLine)) ? fixes.at(-1) : named
 }
 
 /** B1784: the words of a stale check's wait. */
@@ -527,11 +555,16 @@ const isOpenStep = item => !['done', 'dropped'].includes(valueOf(item, 'State'))
  */
 export const openFixesOf = (id, items) => fixesOf(id, items).filter(isOpenStep).sort((a, b) => numberOf(a) - numberOf(b)).map(one => valueOf(one, 'Id'))
 
-/** B665: when a step left the open steps (ms): its last move to done or dropped in its History, else its Since; NaN while it is open. */
-const LEFT = /→ (?:done|dropped)$/
-function leftAtMs(item) {
+/**
+ * B665: when a step left the open steps (ms): its last move to done or dropped in its History, else its Since; NaN while it is open.
+ * B1715 (entry 19): the move as the line's own words with no why (reportLines.mjs `moveOf`), as before only one that ends there; never
+ * free words that end in "→ done". Failing would look like: a dropped fix's wait counted from a later checkpoint or hold (or from an
+ * older move when a real one is not seen).
+ */
+const isLeftLine = one => { const move = moveOf(one); return move !== null && ['done', 'dropped'].includes(move.to) && move.why === null }
+export function leftAtMs(item) {
   if (isOpenStep(item)) return Number.NaN
-  const line = historyOf(item).filter(one => LEFT.test(wordsOf(one))).at(-1)
+  const line = historyOf(item).filter(isLeftLine).at(-1)
   return sinceMs(line?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1] ?? valueOf(item, 'Since'))
 }
 
@@ -540,10 +573,12 @@ function leftAtMs(item) {
  * and counted from the drop 96 min before): the newest "no longer blocked by B<n>" line in a step's History, `{ id, at }`
  * (ms), or undefined.
  */
-const UNBLOCKED = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}) [^:]+: no longer blocked by (B\d+)\b/
+// B1715 (chat 1's line on the patterns called strict): from the start of the line's words (reportLines.mjs `ownWordsOf`), the one
+// reading of where the words start, by any writer (the chat's own unblock, the board's); the same lines as before.
+const UNBLOCKED = /^no longer blocked by (B\d+)\b/
 export function unblockedOf(item) {
-  const found = historyOf(item).map(one => one.match(UNBLOCKED)).filter(Boolean).at(-1)
-  return found === undefined ? undefined : { id: found[2], at: sinceMs(found[1]) }
+  const line = historyOf(item).filter(one => ownWordsOf(one, UNBLOCKED) !== null).at(-1)
+  return line === undefined ? undefined : { id: ownWordsOf(line, UNBLOCKED)[1], at: sinceMs(minuteOf(line)) }
 }
 
 /**
@@ -790,7 +825,7 @@ export const isAgainFailed = line => saysOf(line, AGAIN_FAILED, 'server')
 export function backStandOf(item) {
   if (valueOf(item, 'State') !== 'review') return null
   const lines = historyOf(item)
-  const words = lines.map(wordsOf)
+  const words = lines.map(boardWordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
   if (at < 0) return null
   if (words[at].startsWith('check failed')) {
@@ -816,7 +851,7 @@ export const checkingCheckOf = item => { const stand = backStandOf(item); return
  */
 export function endsRerun(item) {
   const lines = historyOf(item)
-  const at = lines.map(wordsOf).findLastIndex(one => BOARD_CHECK_LINE.test(one))
+  const at = lines.map(boardWordsOf).findLastIndex(one => BOARD_CHECK_LINE.test(one))
   const start = lines.findLastIndex(isAgainStart)
   return start > at && !lines.slice(start + 1).some(isAgainFailed)
 }
@@ -843,7 +878,7 @@ export function reportCheckFailedOf(item) {
  */
 export function failedCheckOf(item) {
   const lines = historyOf(item)
-  const words = lines.map(wordsOf)
+  const words = lines.map(boardWordsOf)
   const at = words.findLastIndex(one => BOARD_CHECK_LINE.test(one))
   if (at < 0 || !words[at].startsWith('check failed') || lines.slice(at + 1).some(one => isReport(one))) return null
   return failedLineOf(lines[at], words[at])

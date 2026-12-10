@@ -9,17 +9,19 @@ import { sizeMinutes, withoutNotes } from '../backlog.mjs'
 import { backStepsOf, checkingStepsOf } from '../clearOwed.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { checkpointOf } from './pause.mjs'
-import { isMoveToReview, takenForOf } from './reportLines.mjs'
+import { isMoveToReview, isTakeLine, ownWordsOf, takenForOf } from './reportLines.mjs'
 import { estimateAtOf, planOf } from './stepPlan.mjs'
 
 /** The states in which a step is its worker's work now, in the order one of them is picked over another (R1). */
 export const HELD_RANK = ['in progress', 'waiting on you', 'taken']
 /** A History line and who wrote it: `- <date time> <who>: <words>`. */
 const LINE_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*(.*)$/
-/** Addendum 4: the words of a take: a move to taken, taken to in progress, or a claim (by the holder itself). */
-const TAKE_WORDS = /(?:→ taken\b|^taken → in progress\b|^claimed\b)/
-/** eta-remaining (review A): the work API's History line that it asked the holder a fresh estimate, for the estimate given then. */
-export const ASKED_ESTIMATE = /\basked a fresh estimate \(estimated (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\)/
+/**
+ * eta-remaining (review A): the work API's History line that it asked the holder a fresh estimate, for the estimate given then. B1715
+ * (entry 18): the board's whole words (reportLines.mjs `ownWordsOf`, writer "server"), never a checkpoint that quotes them. Failing would
+ * look like: a quoted "asked a fresh estimate (estimated <time>)" counts as asked, so the holder is not asked again for its estimate.
+ */
+export const ASKED_ESTIMATE = /^asked a fresh estimate \(estimated (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\)$/
 /** Addendum 7: a checkpoint's next action is clipped to this many characters (B855's ran to ~300). */
 export const NEXT_CHARS = 120
 
@@ -40,12 +42,14 @@ function activityOf(item, name, prefix) {
 /**
  * Addendum 4: when the step's current Owner took it: the newest History line `→ taken`, `taken → in progress` or `claimed`
  * written by that Owner (or the server's `→ taken (for <Owner>)`). Never the head's Since, which every move rewrites (B855's
- * read 11:52; it was taken 11:10). Null when the History holds no such line.
+ * read 11:52; it was taken 11:10). Null when the History holds no such line. B1715 (entry 11): the Owner's own take only as its move or
+ * its claim (reportLines.mjs `isTakeLine`). Failing would look like: a checkpoint "... → taken" makes the row's "since" its minute and
+ * hides a checkpoint from before it; or a real take not seen ("since" from an older take, or none).
  */
 export function takenAtOf(item, prefix = '') {
   const owner = valueOf(item, 'Owner')
   if (owner === null) return null
-  const takes = linesOf(item).filter(line => (plain(line.who, prefix) === plain(owner, prefix) && TAKE_WORDS.test(line.words))
+  const takes = linesOf(item).filter(line => (plain(line.who, prefix) === plain(owner, prefix) && isTakeLine(line.line))
     // B1727: the server's take for a chat only as its whole move, "queued → taken (for Worker 1)" (reportLines.mjs `takenForOf`).
     || (plain(line.who) === 'server' && plain(takenForOf(line.line) ?? '', prefix) === plain(owner, prefix)))
   return takes.length === 0 ? null : Math.max(...takes.map(line => line.at))
@@ -128,8 +132,8 @@ export function heldOf(items, chatName, prefix = '', { handoverStep = null } = {
 
 /** eta-remaining: the estimate time (ms) of the newest "asked a fresh estimate" History line, or null. */
 export function askedForOf(item) {
-  const found = (item?.sections?.get('History') ?? []).map(String).findLast(one => ASKED_ESTIMATE.test(one))
-  const at = found === undefined ? Number.NaN : sinceMs(ASKED_ESTIMATE.exec(found)[1])
+  const found = (item?.sections?.get('History') ?? []).map(one => ownWordsOf(one, ASKED_ESTIMATE, 'server')).findLast(one => one !== null)
+  const at = found === undefined ? Number.NaN : sinceMs(found[1])
   return Number.isFinite(at) ? at : null
 }
 

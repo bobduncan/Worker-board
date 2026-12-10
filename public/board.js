@@ -8071,6 +8071,11 @@ function stepStory(item, items = [], goalTitle = null) {
 }
 
 /**
+ * B1715 (entry 28): the board's give-back move as a History line, whole (holderTimers.mjs `givenBackLine` without the put-down: a step put
+ * down waits for its builder, it was not "given back").
+ */
+const GIVEN_BACK_LINE = /^\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? server: (?:taken|in progress|waiting on you|review) → refined \(given back by the board: [^()]+? (?:did not resume it \(asked [^()]*\)|left the list of chats)\)$/u
+/**
  * The one quiet status line of a step: its model and effort, the time it takes (the refine's size, else what the board
  * kept for that effort level, `efforts`), and who holds it since when (the stamp of its last History line).
  */
@@ -8080,8 +8085,11 @@ function stepStatus(item, { size = '', efforts = [] } = {}) {
   const time = String(size ?? '').trim() !== '' ? String(size).trim() : kept === undefined ? null : `about ${effortMinutes(kept.typicalMin)}`
   const stamp = (item.history ?? []).at(-1)?.match(/^(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1] ?? null
   const holder = item.owner === null || item.owner === undefined ? `Nobody has it yet (${item.state})` : `${item.owner} holds it (${item.state})`
-  // Signals change 3: a step the board gave back (its History line, the store's give-back move) says who goes on with it.
-  const back = (item.history ?? []).findLast(line => /\bgiven back by the board: .+? (?:did not resume it|left the list of chats)\b/.test(line)) ?? null
+  // Signals change 3: a step the board gave back (its History line, the store's give-back move) says who goes on with it. B1715 (entry 28):
+  // only the board's own give-back move, the whole line, as holderTimers.mjs `givenBackLine` reads it (the page can't import it; one test
+  // gives both the same lines): never those words in a checkpoint, a wait or another line of the board's that repeats them. Failing would
+  // look like: "given back, continues with ..." on a step that was not given back, or missing on one that was.
+  const back = (item.history ?? []).findLast(line => GIVEN_BACK_LINE.test(String(line).replace(/^[-*]\s+/, '').trimEnd())) ?? null
   const isHeld = item.owner !== null && item.owner !== undefined && ['queued', 'taken', 'in progress', 'waiting on you'].includes(item.state)
   const given = back === null || !['refined', 'queued', 'taken', 'in progress', 'waiting on you'].includes(item.state) ? null
     : isHeld ? `given back, continues with ${item.owner} from its checkpoint` : 'given back, continues with the next free worker from its checkpoint'
