@@ -188,7 +188,9 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     const log = join(dir, 'rebuilds.log')
     // Chat 1's third review: each read of the state takes 1.5 s here, so a read started after a moved call is still under way when the
     // chat's next arrives: only a next answered from the kept state (`stateWhy` kept) shows apart from one that waited for it.
-    await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log, WORKER_BOARD_READ_DELAY_MS: '1500' })
+    // F156: and a hold file (WORKER_BOARD_READ_HOLD) for the moved list below: under load the 1.5 s were over before the next arrived.
+    const readHold = join(dir, 'read-hold')
+    await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log, WORKER_BOARD_READ_DELAY_MS: '1500', WORKER_BOARD_READ_HOLD: readHold })
     const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
     const work = body => fetch(`http://127.0.0.1:${port}/api/bridge/work`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key }, body: JSON.stringify(body),
@@ -286,12 +288,15 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     await put(join(chats, 'units-new4.json'), JSON.stringify({ name: 'Units', role: 'worker', state: 'waiting', task: null, at: NOW }))
     await put(join(chats, 'units-new3.json'), JSON.stringify({ movedTo: 'units-new4', at: NOW }))
     before = await settle()
+    // F156: the read the list starts is held (its hold file) until the next was answered, so it is surely still under way then.
+    await writeFile(readHold, 'held by the test\n')
     assert.equal((await work({ action: 'list', chat: 'Units', session: 'units-new4' })).status, 200)
     const fourthAt = Date.now()
     const fourth = await work({ action: 'next', chat: 'Units', session: 'units-new4' })
     assert.equal(fourth.status, 200, JSON.stringify(fourth.body))
     const fourthTrace = await traceOf('next', fourthAt)
     assert.deepEqual([fourthTrace.status, fourthTrace.moved, fourthTrace.stateWhy], [200, true, 'kept'], 'the next right after a moved list waited for a read')
+    await rm(readHold, { force: true })
     // A stranger is still refused after the move: the chain ends at the chat's new session, not at the stranger's.
     assert.equal((await work({ action: 'next', chat: 'Units', session: 'units-stranger-2' })).status, 409)
     // End to end under the chat's name: the take and a checkpoint are the chat's (the store's owner and state), not refused.
