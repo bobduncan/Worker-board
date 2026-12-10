@@ -5545,7 +5545,7 @@ async function main(args) {
       if (owns) await claimBridge()
       // B1721: a start whose read is owed says so, never that another board runs the loops.
       else if (owedNow().length > 0) console.error(`The worker board: ${owedWhy()}. It shows the page, and sends and writes nothing until it has read them.`)
-      else console.error('Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.')
+      else console.error(await loopNo('start'))
     }
     // The start-up check (2026-11-05): once, when the first state can be read; it does not wait for the board's other looks.
     if (owns && checker !== null) {

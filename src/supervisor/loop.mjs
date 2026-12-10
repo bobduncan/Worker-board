@@ -804,13 +804,15 @@ export const LOOP_NOT_YET = 'This board does not run its loops yet: try again in
 /**
  * B1862 (chat 1's review: one rule, one place): why this board refuses what only the process that runs the loops may do, once the
  * gate said no. Only a no that is another process's (`heldByOther`, loopGate's) names that one, with the words of the place that
- * asks (`site`: `write` the page's and the chats' writes, `wake` the wake-again, `chat-logs` the chat logs' save) and its port; any
- * other no is this board's own, never "another board process" with this board's own address (as after B1721's owed read, for about a
- * second). The status codes stay the places' own.
+ * asks (`site`: `write` the page's and the chats' writes, `wake` the wake-again, `chat-logs` the chat logs' save, `start` the start's
+ * console line, `check` the Check now's sweep) and its port; any other no is this board's own, never "another board process" with this
+ * board's own address (as after B1721's owed read, for about a second). The status codes stay the places' own.
  */
 export function loopNoWhy({ heldByOther, site = 'write', port = null, host = '127.0.0.1' }) {
   if (heldByOther !== true) return LOOP_NOT_YET
   if (site === 'wake') return 'Another board process of this project wakes the chats: use its page.'
+  if (site === 'start') return 'Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.'
+  if (site === 'check') return 'another board process of this project runs its checks: use its page'
   if (site === 'chat-logs') return `Another board process of this project keeps the chat logs${port === null ? '' : ` (port ${port})`}: try again in a moment.`
   return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${host}:${port}/`}.`
 }

@@ -360,15 +360,12 @@ test('B1862: the keeper starts the board anew while its messages are held: the n
   const historyBefore = await readFile(one.history, 'utf8')
   const outboxBefore = await readFile(one.outbox, 'utf8')
   await one.hold([one.outbox, one.history])
+  // Its keeper's end (makeBoard's cleanup) ends the board it runs: its channel closes.
   await one.startKept()
-  let lastPid = null
-  // Whatever board the keeper runs at the end is ended too (its keeper's end ends it as well; this is only in case).
-  t.after(() => { if (lastPid !== null) try { process.kill(lastPid) } catch { /* gone */ } })
   const { headers, state } = await pageOf(one.port)
   assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['history.jsonl, EBUSY', 'outbox.jsonl, EBUSY'])
   await until(async () => (await boardPid(one.data)) !== null, 'the first board wrote its start')
   const firstPid = await boardPid(one.data)
-  lastPid = firstPid
   // The page's click on Restart: the board ends with the restart code and its keeper starts the next one, files still held.
   const origin = `http://127.0.0.1:${one.port}`
   const restarted = await fetch(`${origin}/api/restart`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Origin: origin }, body: '{}' })
@@ -376,7 +373,6 @@ test('B1862: the keeper starts the board anew while its messages are held: the n
   await until(async () => {
     const pid = await boardPid(one.data)
     if (pid === null || pid === firstPid) return false
-    lastPid = pid
     return fetch(`${origin}/api/state`, { headers, signal: AbortSignal.timeout(5000) }).then(res => res.status === 200, () => false)
   }, 'the keeper started the next board, and it answers', 90_000)
   // The next board owes the read as the first did: the same files, the reason on the page, a word of the page refused with it.
@@ -430,12 +426,15 @@ test('B1862: while the read is owed a take, a work call and a click get the reas
     assert.match(got.text, reason, what)
     assert.doesNotMatch(got.text, /Another board process/, what)
   }
-  // Asked again a while later (the mod repeats its call, the page its click): the same.
+  // Asked again a while later (the mod repeats its call, the page its click): the same, with the same words.
   await wait(2000)
-  for (const ask of [take, note, click]) assert.equal((await ask()).status, 409)
+  for (const [what, ask] of [['take', take], ['work call', note], ['click', click]]) {
+    const got = await ask()
+    assert.equal(got.status, 409, `${what} again: ${got.text}`)
+    assert.match(got.text, reason, `${what} again`)
+    assert.doesNotMatch(got.text, /Another board process/, `${what} again`)
+  }
   await one.free()
-  assert.equal(await readFile(requestsFile, 'utf8'), before.requests, 'no answer of a work call saved meanwhile')
-  assert.equal(await readFile(one.clicksFile, 'utf8'), before.clicks, 'no click recorded meanwhile')
   await until(async () => (await state()).board.unread.length === 0, 'every file read', 30_000)
   // Read: the gate's next check gains the loops. Until then a call gets this board's own words (the mod asks again), never another
   // board's with its own page's address (it did for about a second, B1862).
@@ -457,17 +456,29 @@ test('B1862: while the read is owed a take, a work call and a click get the reas
     handed.push(...(JSON.parse(got.text).messages ?? []).map(word => word.id))
   }
   assert.deepEqual(handed.filter(id => /^w\d$|^told$/.test(id)).sort(), ['w1', 'w2'], 'each waiting word once, the told one not again')
+  // The loops run and every file is read: what was asked while owed changed nothing, on file or in memory (a call that ran then
+  // would be in the store, its answer saved with the loops' gain; a click's word in the outbox, its record in clicks.jsonl).
+  const work = join(one.project, '.claude', 'work')
+  const notesNow = async () => {
+    const found = []
+    for (const name of await readdir(work, { recursive: true })) {
+      if ((await readFile(join(work, name), 'utf8').catch(() => '')).includes('A note sent once.')) found.push(name)
+    }
+    return found
+  }
+  const clickLines = async () => (await readFile(one.clicksFile, 'utf8')).split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line))
+  await wait(2000)
+  assert.deepEqual(await notesNow(), [], 'no note in the store: the work call did not run while owed')
+  assert.deepEqual(JSON.parse(await readFile(requestsFile, 'utf8')), JSON.parse(before.requests), 'no answer of a work call saved')
+  assert.deepEqual(await clickLines(), before.clicks.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line)), 'no click recorded')
+  assert.equal(foldOutbox(await readFile(one.outbox, 'utf8')).some(word => word.click === CLICK || /Hello by a click/.test(word.text ?? '')), false, 'no word of the click')
   // The work call runs once: its repeat gets the first answer, and the store holds one such note.
   const first = await note()
   assert.equal(first.status, 200, first.text)
   const again = await note()
   assert.equal(again.status, 200, again.text)
   assert.deepEqual(JSON.parse(again.text), JSON.parse(first.text), 'the repeat gets the first answer')
-  const work = join(one.project, '.claude', 'work')
-  const notes = []
-  for (const name of await readdir(work, { recursive: true })) {
-    if ((await readFile(join(work, name), 'utf8').catch(() => '')).includes('A note sent once.')) notes.push(name)
-  }
+  const notes = await notesNow()
   assert.equal(notes.length, 1, `one note in the store: ${notes.join(', ')}`)
   // The click goes once: its repeat answers the first word, and the outbox holds one word of it.
   const clicked = await click()
