@@ -264,7 +264,7 @@ test('tempDir(t) removes its folder when the test ends, and keeps it with KEEP_T
 })
 
 test('B1833: a folder testDir made outside any test\'s chain is removed when the process exits, and kept with KEEP_TEST_TEMP=1', () => {
-  const lines = ["const dir = await testDir('temp-leaks-plain-')", "writeFileSync(dir + '/store.md', 'x')", 'writeFileSync(TOLD, dir)']
+  const lines = ["const dir = await testDir('temp-leaks-plain-')", "writeFileSync(dir + '/store.md', 'x')", 'writeFileSync(TOLD, dir)', 'process.exit(0)']
   const removed = child(lines, {}, { plain: true })
   assert.equal(removed.status, 0)
   assert.equal(gone(removed.told), true, 'the exit backstop removed it')
