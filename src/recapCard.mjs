@@ -17,6 +17,7 @@ import { linksRecap, standsForPerson } from './work/autopilot.mjs'
 import { isKeptLook } from './work/keptLook.mjs'
 import { sinceMs, valueOf } from './work/item.mjs'
 import { reworkOf } from './recapRound.mjs'
+import { moveOf } from './work/reportLines.mjs'
 import { checkedOf, fixesOf } from './work/resultCheck.mjs'
 import { standardOf } from './work/standard.mjs'
 
@@ -105,11 +106,15 @@ const STAMP = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
 /** When a step was made: its first History stamp, else its Since (ms; NaN when neither says). */
 const madeAtMs = item => sinceMs((item.sections?.get('History') ?? [])[0]?.match(STAMP)?.[1] ?? valueOf(item, 'Since'))
 
-/** A History line that moves a step out of a finished state to an open one: "done → in progress". */
-const REOPENED = /\b(?:done|closed|dropped) → (?!done\b|closed\b|dropped\b)/
+/**
+ * A History line that moves a step out of a finished state to an open one: "done → in progress". B1715 (entry 20): the move as the
+ * line's own words (work/reportLines.mjs `moveOf`), never "done → <words>" in a checkpoint ("tests done → review") or a why. Failing would
+ * look like: a step counted as one of the goal's next tries for a Send that never reopened; or a reopened step left out.
+ */
+const isReopenLine = line => { const move = moveOf(line); return move !== null && FINISHED.includes(move.from) && !FINISHED.includes(move.to) }
 
 /** Whether a step was reopened at or after `at` (ms): a History line of that time that moves it out of a finished state. */
-const isReopenedSince = (item, at) => (item.sections?.get('History') ?? []).some(line => REOPENED.test(line) && sinceMs(line.match(STAMP)?.[1]) >= at)
+export const isReopenedSince = (item, at) => (item.sections?.get('History') ?? []).some(line => isReopenLine(line) && sinceMs(line.match(STAMP)?.[1]) >= at)
 
 /**
  * T17.1 (the coordinator's review of 6f197a4): the goal's next tries for a Send at `at` (ms): its steps filed or reopened at or after the

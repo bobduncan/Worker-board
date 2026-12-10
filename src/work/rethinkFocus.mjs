@@ -4,12 +4,20 @@
 
 import { valueOf } from './item.mjs'
 import { plainTitle } from './rethink.mjs'
-import { takenForOf } from './reportLines.mjs'
+import { boardMoveOf, isTakeLine, takenForOf } from './reportLines.mjs'
 import { yourWordsOf } from './yourWords.mjs'
 
 const HOLD_OF = goal => new RegExp(String.raw`the rethink of ${goal} "([^"]*)" \((\d{4}-\d\d-\d\d \d\d:\d\d)\)`, 'g')
-const STOPPED = /stopped for the rethink of/
-const TAKEN = /→ taken\b|^taken → in progress\b|^claimed\b/
+/**
+ * B1715 (entry 14): the stop of a step for a rethink, read ONLY in the why of the board's own give-back (api.mjs `giveBackStopped`: from
+ * taken, in progress or waiting on you to refined, "(stopped for the rethink of G<n> "<title>" (<minute>): its stop checkpoint is in)"),
+ * by its own first words: the rest repeats the hold's words. Only the board writes that why (the server's `advance` with `giveBack`);
+ * a chat's own move or checkpoint, or another line of the board's that quotes it, is none. Failing would look like: the Focus page
+ * names a step as stopped that was not (and its "former worker"), or leaves a stopped step out.
+ */
+const STOP_FROM = ['taken', 'in progress', 'waiting on you']
+const STOP_WHY = /^stopped for the rethink of G\d+ "/
+const isStopLine = line => STOP_WHY.test(boardMoveOf(line, STOP_FROM, ['refined'])?.why ?? '')
 const LINE = /^-\s+\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)? ([^:]{1,80}):\s*(.*)$/
 const WORDS_CHARS = 400
 
@@ -18,17 +26,20 @@ const plain = (name, prefix) => {
   return (prefix !== '' && words.toLowerCase().startsWith(prefix.toLowerCase()) ? words.slice(prefix.length) : words).trim()
 }
 
-/** The worker that held a stopped step: the newest take line (`→ taken`, `taken → in progress`, `claimed`) before the stop line; null when none. */
+/**
+ * The worker that held a stopped step: the newest take line before the stop line (`isStopLine`); null when none. B1715 (entry 14): a
+ * chat's take only as its own move or claim (reportLines.mjs `isTakeLine`), the board's take for a chat only as its whole move (`takenForOf`).
+ */
 function formerWorker(item, prefix) {
   const history = item?.sections?.get('History') ?? []
-  const stopAt = history.findLastIndex(one => STOPPED.test(one))
+  const stopAt = history.findLastIndex(isStopLine)
   for (let at = stopAt - 1; at >= 0; at -= 1) {
     const found = LINE.exec(history[at])
     if (found === null) continue
     // B1727: the board's own take for a chat only as its whole move, "queued → taken (for Worker 1)" (reportLines.mjs `takenForOf`);
     // no other line of the board's is a take, whatever words it repeats.
     const server = found[1] === 'server' ? takenForOf(history[at]) : null
-    if (found[1] === 'server' ? server === null : !TAKEN.test(found[2])) continue
+    if (found[1] === 'server' ? server === null : !isTakeLine(history[at])) continue
     return plain(server ?? found[1], prefix) || null
   }
   return null
@@ -51,7 +62,7 @@ export function rethinkFocusOf({ node, items, prefix = '', lanes = null, partner
   const mine = holds.filter(one => one.part === first.part)
   const at = first.minute
   const free = worker => (lanes ?? []).some(lane => lane?.isLeftover !== true && plain(lane.name, prefix).toLowerCase() === worker.toLowerCase() && lane.state === 'free' && (lane.task ?? null) === null)
-  const freed = mine.filter(one => (one.item.sections?.get('History') ?? []).some(line => STOPPED.test(line)))
+  const freed = mine.filter(one => (one.item.sections?.get('History') ?? []).some(isStopLine))
     .map(one => {
       const worker = formerWorker(one.item, prefix)
       return { id: valueOf(one.item, 'Id'), worker, isFree: worker !== null && free(worker) }
