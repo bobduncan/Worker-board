@@ -3123,7 +3123,11 @@ files until it has read them; its start never ends on it (the page would be down
 4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
    the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
    real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
-   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again.
+   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again. B1862: once read, the
+   gate's no stands up to a second more (its cached answer, or a gain that failed): every no of these three, of the start's console
+   line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
+   its loops yet: try again in a moment." (one rule,
+   src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -10681,7 +10685,7 @@ branch pushes, the board steps, the backup and the PC-local record; B2 (chat 2, 
 src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16-t5-brief-chat3.md`.
 
 - **Roots** come from the board folder the command runs in: its config.json (read only), the store (`work`), its data, memory at
-  `<USERPROFILE>\.claude\projects\<project key>\memory` (config.mjs `transcriptsOf`), the user's settings; never from boards.json or
+  `<project key>\memory` in the chats' transcripts folder (config.mjs `transcriptsOf`: the `transcripts` setting first, else `CLAUDE_CONFIG_DIR\projects`, else `~\.claude\projects`), the user's settings; never from boards.json or
   another checkout. The PC-local record is `data/carry.json` (ignored by the board repo), or `<data folder>.carry.json` beside an
   explicit `--data`, so a rehearsal on scratch roots never becomes the live defaults; it keeps the Drive folder and the keep set
   from their last use and the last sync (kind, time, branch, commit, the blob ids written).
@@ -12384,7 +12388,7 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   `<its folder>/claude` and CODEX_HOME `<its folder>/codex`, each only where it points outside Temp (a test's own value in Temp stays), and the
   exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/projectPaths.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
   and every reader goes through it: the setup check's allow rules and stored routines (`readCodeJobs`, `scheduledTaskOf`), the weekly retrospective's
-  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
+  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`, in this order: the `transcripts` setting, then `CLAUDE_CONFIG_DIR/projects`, then `~/.claude/projects`; under test the second is the test board's own folder). `userCodexHome`
   already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or
   the PATH (a stand-in in Temp works). A real board (no marker) is unchanged: with both variables unset every path it reads is as before. Still
   the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used with Away on and by the F148 `work` pair, never read by a test board's setup check) and `tools/carry.mjs` (no board).

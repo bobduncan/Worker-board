@@ -6,7 +6,7 @@
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
 import { emptyWakes, textOfWakes } from '../src/wake.mjs'
+import { migrateBacklog } from '../src/work/migrate.mjs'
+import { writeStore } from '../src/work/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -41,8 +43,9 @@ async function hold(files, share = 'None') {
   return { free: async () => { if (child.exitCode === null) { child.stdin.end('\n'); await over } } }
 }
 
-function run(started, board, env, port) {
-  const child = spawn(process.execPath, [join(board, 'server.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
+function run(started, board, env, port, { isKept = false } = {}) {
+  // undefined: spawn leaves such a name out.
+  const child = spawn(process.execPath, [join(board, 'server.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, ...env, WORKER_BOARD_CHILD: isKept ? undefined : '1' }, windowsHide: true })
   started.push(child)
   return new Promise((done, fail) => {
     let out = ''
@@ -153,6 +156,9 @@ async function makeBoard(t, more = {}) {
     holdFor: hold,
     free: async () => { await held?.free(); held = null },
     start: () => run(started, board, env, port),
+    // B1862: `node server.mjs` as a command runs it: a keeper with the board as its child, which it starts again. A cold env (no
+    // child mark, key or token kept from a board this test may run under); the keeper's end ends its board (the channel closes).
+    startKept: () => run(started, board, { ...env, WORKER_BOARD_CHILD: undefined, WORKER_BOARD_KEY: undefined, WORKER_BOARD_TOKEN: undefined }, port, { isKept: true }),
   }
 }
 
@@ -344,4 +350,157 @@ test("B1721 round 3: a gain after another board process held the loops takes tha
   assert.deepEqual(units.flatMap(entry => entry.attempts.map(attempt => attempt.jobId)), ['job-of-the-other'], "the other's wake stays, once: no second attempt")
   // No second message to Units for that wake.
   assert.equal(foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Units' && word.at > at).length, 0, 'no word to Units since')
+})
+
+/** The pid of the board process that runs now (data/started.json, written by each board at its start), or null. */
+const boardPid = async data => JSON.parse(await readFile(join(data, 'started.json'), 'utf8').catch(() => '{}')).pid ?? null
+
+test('B1862: the keeper starts the board anew while its messages are held: the new board owes the read too, and once free it goes on as one start did', WINDOWS_ONLY, async t => {
+  const one = await makeBoard(t)
+  const historyBefore = await readFile(one.history, 'utf8')
+  const outboxBefore = await readFile(one.outbox, 'utf8')
+  await one.hold([one.outbox, one.history])
+  // Its keeper's end (makeBoard's cleanup) ends the board it runs: its channel closes.
+  await one.startKept()
+  const { headers, state } = await pageOf(one.port)
+  assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['history.jsonl, EBUSY', 'outbox.jsonl, EBUSY'])
+  await until(async () => (await boardPid(one.data)) !== null, 'the first board wrote its start')
+  const firstPid = await boardPid(one.data)
+  // The page's click on Restart: the board ends with the restart code and its keeper starts the next one, files still held.
+  const origin = `http://127.0.0.1:${one.port}`
+  const restarted = await fetch(`${origin}/api/restart`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', Origin: origin }, body: '{}' })
+  assert.equal(restarted.status, 200, await restarted.text())
+  await until(async () => {
+    const pid = await boardPid(one.data)
+    if (pid === null || pid === firstPid) return false
+    return fetch(`${origin}/api/state`, { headers, signal: AbortSignal.timeout(5000) }).then(res => res.status === 200, () => false)
+  }, 'the keeper started the next board, and it answers', 90_000)
+  // The next board owes the read as the first did: the same files, the reason on the page, a word of the page refused with it.
+  assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['history.jsonl, EBUSY', 'outbox.jsonl, EBUSY'])
+  const said = await post(one.port, '/api/say', { to: 'Main', text: 'Hello' }, headers)
+  assert.equal(said.status, 409)
+  assert.match(said.text, /can't read its messages: .*outbox\.jsonl, EBUSY/)
+  await wait(2000)
+  await one.free()
+  // Nothing of either board went into the files while they were held (a start that took them as empty would write a new history).
+  assert.equal(await readFile(one.history, 'utf8').then(text => text.startsWith(historyBefore)), true, 'the history as it was, at its head')
+  assert.equal(await readFile(one.outbox, 'utf8').then(text => text.startsWith(outboxBefore)), true, 'the outbox as it was, at its head')
+  await until(async () => (await state()).board.unread.length === 0, 'every file read by the next board', 30_000)
+  const toMain = async () => foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Main' && /could not read its messages/.test(word.text ?? ''))
+  await until(async () => (await toMain()).length > 0, "Main's line", 30_000)
+  await wait(5000)
+  assert.equal((await toMain()).length, 1, 'Main got exactly one line for both boards')
+  // The gap line once, from when the board last ran (an hour ago): neither board wrote one before it could read.
+  const gaps = (await linesOf(one.history)).filter(line => line.gap === true)
+  assert.equal(gaps.length, 1, 'one gap line')
+  assert.equal(gaps[0].at, NOW - HOUR)
+  // The waiting words wait, once each; the told key's word is not there twice.
+  const words = foldOutbox(await readFile(one.outbox, 'utf8'))
+  assert.deepEqual(words.filter(word => /^w\d$/.test(word.id)).map(word => word.state), ['waiting', 'waiting'])
+  assert.equal(words.filter(word => word.key === 'landed B7').length, 1)
+  assert.equal(words.find(word => word.id === 'told')?.state, 'delivered')
+})
+
+test('B1862: while the read is owed a take, a work call and a click get the reason and change nothing; once free each goes exactly once', WINDOWS_ONLY, async t => {
+  const KEY = 'ef'.repeat(32)
+  const one = await makeBoard(t, { WORKER_BOARD_KEY: KEY })
+  await writeStore(join(one.project, '.claude', 'work'), migrateBacklog(['# Backlog', '', '## Units', '- [ ] B1 Train the archers (about 1 h)', ''].join('\n'), { now: NOW }), undefined, { now: NOW })
+  const requestsFile = join(one.data, 'work-requests.json')
+  const before = { requests: await readFile(requestsFile, 'utf8'), clicks: await readFile(one.clicksFile, 'utf8') }
+  await one.hold([one.outbox, one.history, requestsFile, one.clicksFile])
+  await one.start()
+  const { headers, state } = await pageOf(one.port)
+  const base = `http://127.0.0.1:${one.port}`
+  const bridge = (path, body, more = {}) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': KEY, 'X-Workers-Mod': '0.43.0', ...more }, body: JSON.stringify(body) })
+    .then(async res => ({ status: res.status, text: (await res.text()).trim() }))
+  const take = () => bridge('/api/bridge/take', { chat: 'Units', session: 'units-id' })
+  const REQUEST = 'units-req-00000001'
+  const note = () => bridge('/api/bridge/work', { chat: 'Units', session: 'units-id', action: 'note', to: 'main', text: 'A note sent once.' }, { 'X-Work-Request': REQUEST })
+  const CLICK = 'click-b1862-0001'
+  const click = () => post(one.port, '/api/say', { to: 'Main', text: 'Hello by a click', click: CLICK, via: 'talk-send' }, headers)
+  const reason = /can't read its messages: .*outbox\.jsonl, EBUSY.*try again in a moment/
+  // Owed: each gets a 409 with the real reason, never another board's, and runs nothing.
+  for (const [what, ask] of [['take', take], ['work call', note], ['click', click]]) {
+    const got = await ask()
+    assert.equal(got.status, 409, `${what}: ${got.text}`)
+    assert.match(got.text, reason, what)
+    assert.doesNotMatch(got.text, /Another board process/, what)
+  }
+  // Asked again a while later (the mod repeats its call, the page its click): the same, with the same words.
+  await wait(2000)
+  for (const [what, ask] of [['take', take], ['work call', note], ['click', click]]) {
+    const got = await ask()
+    assert.equal(got.status, 409, `${what} again: ${got.text}`)
+    assert.match(got.text, reason, `${what} again`)
+    assert.doesNotMatch(got.text, /Another board process/, `${what} again`)
+  }
+  await one.free()
+  await until(async () => (await state()).board.unread.length === 0, 'every file read', 30_000)
+  // Read: the gate's next check gains the loops. Until then a call gets this board's own words (the mod asks again), never another
+  // board's with its own page's address (it did for about a second, B1862).
+  const seen = []
+  await until(async () => {
+    const got = await take()
+    seen.push(got.text)
+    if (got.status === 200) return true
+    assert.equal(got.status, 409, got.text)
+    assert.match(got.text, /^This board does not run its loops yet: try again in a moment\.$|can't read its messages/, 'its own reason')
+    return false
+  }, 'the take answered once the loops are gained', 30_000)
+  const firstTake = JSON.parse(seen.at(-1))
+  // The take hands out the two waiting words once; the told one never again.
+  const handed = [...(firstTake.messages ?? []).map(word => word.id)]
+  for (let n = 0; n < 2; n += 1) {
+    const got = await take()
+    assert.equal(got.status, 200, got.text)
+    handed.push(...(JSON.parse(got.text).messages ?? []).map(word => word.id))
+  }
+  assert.deepEqual(handed.filter(id => /^w\d$|^told$/.test(id)).sort(), ['w1', 'w2'], 'each waiting word once, the told one not again')
+  // The loops run and every file is read: what was asked while owed changed nothing, on file or in memory (a call that ran then
+  // would be in the store, its answer saved with the loops' gain; a click's word in the outbox, its record in clicks.jsonl).
+  const work = join(one.project, '.claude', 'work')
+  const notesNow = async () => {
+    const found = []
+    for (const name of await readdir(work, { recursive: true })) {
+      if ((await readFile(join(work, name), 'utf8').catch(() => '')).includes('A note sent once.')) found.push(name)
+    }
+    return found
+  }
+  const clickLines = async () => (await readFile(one.clicksFile, 'utf8')).split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line))
+  await wait(2000)
+  assert.deepEqual(await notesNow(), [], 'no note in the store: the work call did not run while owed')
+  assert.deepEqual(JSON.parse(await readFile(requestsFile, 'utf8')), JSON.parse(before.requests), 'no answer of a work call saved')
+  assert.deepEqual(await clickLines(), before.clicks.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line)), 'no click recorded')
+  assert.equal(foldOutbox(await readFile(one.outbox, 'utf8')).some(word => word.click === CLICK || /Hello by a click/.test(word.text ?? '')), false, 'no word of the click')
+  // The work call runs once: its repeat gets the first answer, and the store holds one such note.
+  const first = await note()
+  assert.equal(first.status, 200, first.text)
+  const again = await note()
+  assert.equal(again.status, 200, again.text)
+  assert.deepEqual(JSON.parse(again.text), JSON.parse(first.text), 'the repeat gets the first answer')
+  const notes = await notesNow()
+  assert.equal(notes.length, 1, `one note in the store: ${notes.join(', ')}`)
+  // The click goes once: its repeat answers the first word, and the outbox holds one word of it.
+  const clicked = await click()
+  assert.equal(clicked.status, 200, clicked.text)
+  const clickedAgain = await click()
+  assert.equal(clickedAgain.status, 200, clickedAgain.text)
+  assert.equal(JSON.parse(clickedAgain.text).again, true, `the repeat answers the first word: ${clickedAgain.text}`)
+  assert.equal(JSON.parse(clickedAgain.text).id, JSON.parse(clicked.text).id)
+  assert.equal(foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.click === CLICK || /Hello by a click/.test(word.text ?? '')).length, 1, 'one word of the click')
+  // A lock check of its own that fails (another program holds the lock file a moment, so its heartbeat can't replace it): the same
+  // words of its own, never another board's with its own address.
+  const lockHeld = await one.holdFor([join(one.project, '.claude', 'sync-loop.json')], 'Read')
+  try {
+    await until(async () => {
+      const got = await take()
+      if (got.status === 200) return false
+      assert.equal(got.status, 409, got.text)
+      assert.equal(got.text, 'This board does not run its loops yet: try again in a moment.')
+      return true
+    }, 'a take refused while its lock check fails', 20_000)
+  } finally {
+    await lockHeld.free()
+  }
+  await until(async () => (await take()).status === 200, 'the take answers again once the lock is free', 30_000)
 })
