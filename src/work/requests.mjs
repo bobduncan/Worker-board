@@ -7,7 +7,7 @@
 import { open, readFile, rename, rm, writeFile, mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
-import { writeUnflushed } from '../write.mjs'
+import { again, writeUnflushed } from '../write.mjs'
 import { outsideCall } from '../callTrace.mjs'
 
 /** How many answers are kept, and for how long: long enough for a repeat after a restart. */
@@ -32,13 +32,27 @@ export function requestKeeper({ file = null, clock = Date.now, fs = FILES, most 
   let loaded = null
   let saving = Promise.resolve()
 
+  /**
+   * B1721: a file that is there but can't be read (held by another program, too many open files: tried again first, write.mjs `again`)
+   * is no empty one: the load fails, nothing is kept or saved over the file, and the next call reads it again. Only a file that is not
+   * there, or a torn one, holds no answers.
+   */
   const load = () => {
     loaded ??= (async () => {
       if (file === null) return
+      let text = null
       try {
-        const raw = JSON.parse(await fs.readFile(file, 'utf8'))
+        text = await again(() => fs.readFile(file, 'utf8'))
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          loaded = null
+          throw Object.assign(new Error(`the answers of the work calls could not be read (work-requests.json, ${error?.code ?? error?.message}): a call already answered could run twice, so none runs until they are`), { code: error?.code })
+        }
+      }
+      try {
+        const raw = JSON.parse(text ?? '')
         for (const one of Array.isArray(raw?.answers) ? raw.answers : []) {
-          if (typeof one?.key === 'string' && Number.isFinite(one.at) && one.answer !== undefined) kept.set(one.key, { at: one.at, answer: one.answer })
+          if (typeof one?.key === 'string' && Number.isFinite(one.at) && one.answer !== undefined && !kept.has(one.key)) kept.set(one.key, { at: one.at, answer: one.answer })
         }
       } catch {
         // no file yet, or a torn one: nothing is kept, and the calls are made as they come
@@ -104,5 +118,13 @@ export function requestKeeper({ file = null, clock = Date.now, fs = FILES, most 
     }
   }
 
-  return { answer, known, saved: () => saving }
+  // B1721: `load`, the start's read (server.mjs): until it works the board takes no work call.
+  return {
+    answer, known, saved: () => saving, load,
+    /** B1721: reads the file again (a gain: the board that ran the loops wrote it last); what this one keeps in memory stays. */
+    reload: () => {
+      loaded = null
+      return load()
+    },
+  }
 }

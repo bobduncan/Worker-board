@@ -225,6 +225,8 @@ export const stampOf = ms => {
  * board starts without it: `setAside` names that file. One that is there but could not be read, or not kept aside, is
  * `unread` (why, in a few words): the board starts without it too, and its next write replaces it. `parse(text)` parses the text
  * (B1638: timed, for a file the Supervisor's sync reads). B1708: `missing` is true only for a file that is not there (ENOENT).
+ * B1721: one that could not be read also gives `code`, its error's (EBUSY, EMFILE, ...). Its value null is no empty file: a caller
+ * whose next write would replace the file reads it again first (server.mjs, the start's files), and writes nothing over it until then.
  */
 export async function readKept(file, now, fs = files, { parse = JSON.parse } = {}) {
   let text
@@ -232,7 +234,7 @@ export async function readKept(file, now, fs = files, { parse = JSON.parse } = {
     text = await again(() => fs.readFile(file, 'utf8'))
   } catch (error) {
     if (error?.code === 'ENOENT') return { value: null, setAside: null, unread: null, missing: true }
-    return { value: null, setAside: null, unread: `not readable: ${error?.code ?? error?.message}` }
+    return { value: null, setAside: null, unread: `not readable: ${error?.code ?? error?.message}`, code: typeof error?.code === 'string' ? error.code : 'not readable' }
   }
   try {
     return { value: parse(text.replace(/^\uFEFF/, '')), setAside: null, unread: null }

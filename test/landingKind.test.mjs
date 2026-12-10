@@ -23,7 +23,7 @@ const SITES = [
   ["$missing", null], ['"$missing (the gate worktree', null], ['"the PC\'s list of boards', null], ['"no trial copy of the main checkout', null], ["'node is not on the PATH'", null],
   ['"$What is not a git checkout', null], ['"$What is not clean', null], ['"the trial copy $dir is not a git checkout', null], ['"the trial copy $dir is on', null],
   ['"the trial copy $dir has no remote', null], ['"the trial copy $dir is at', null], ['"the check for a debugger could not run', null], ['"the check for a debugger gave no answer', null],
-  ['$inspection.refusal', null], ['"the board on $($board.port) was started without its keeper', null], ['"the main checkout $mainDir is not a git checkout', null],
+  ['$inspection.refusal', null], ['"the board on $($board.port) was started without its keeper', null], ["\"the board on $($board.port) can't read its messages", null], ['"the main checkout $mainDir is not a git checkout', null],
   ['"the main checkout is on', null], ['"there is no branch $Branch', null], ['"$Branch moved during the gate', null],
   // -Head (2026-12-01): the exact commit that lands; not a full hash (or empty), or not in the main checkout.
   ['"-Head must be the full commit hash', null], ['"-Head $(Short $script:wantHead) is not a commit in the main checkout', null],
