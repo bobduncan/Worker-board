@@ -11962,6 +11962,21 @@ Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (th
 names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
 fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
 
+**Part 2: one mutant per behaviour point** (chat 1's go on the plan, 2026-12-10). Of the brief's 6 failed first checks, 2 failed on
+"tests do not bite" (B1714, B1640): a point whose bite the builder never tried alone. No code and no new point; the B527 rule grows:
+- **The builder** (roles/worker.md, the Tests bite rule): on a step with agreed points, one mutant per point that changes behaviour
+  (no look, doc or ask point), in the step's one queue run; one result line each, `Tests bite: <the point's first words> · <what was
+  undone in a copy> → <the assertion that failed>`, or `· none (<why>)` for a point no test can fail. Lines that would pass the
+  result's 2000 characters go to the project folder's `logs/b<id>-bite.txt`, and the result keeps one line,
+  `Tests bite: <n> behaviour points, each in logs/b<id>-bite.txt → all caught` (or `→ <k> survived: ...`).
+- **The checker** (the Quality Assurance task, step 1): starts from those lines, repeats any it doubts, and makes its own for a
+  behaviour point with none or a weak one; a surviving mutant stays a `fail:` point.
+- **One place:** the form stands in roles/worker.md only; roles/protocol.md points to it. src/work/check.mjs `hasBite` already reads
+  every form with an arrow (a `none (<why>)` line alone does not count, so a step whose points no test can fail still gets the
+  board's warning), and `BITE_LINE`, the warning's example, stays the form for a change without points.
+Test: test/work/check.test.mjs (the worker's role holds the per-point form and the logs line; the protocol points to it and no
+longer holds the form).
+
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 
 A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes

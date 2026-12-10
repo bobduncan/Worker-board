@@ -320,7 +320,7 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   point but the Not in it lines, each `pass: <point>`, `fail: <point>` or `ask: <point>` for a point only the person can judge; a
   fix: every fail text, every `Makes pass` line and its `Target N:` line), `score` ("70 of 75") and `evidence`: your after
   picture's path, at will; on a board step then `; named tests: <N> files, fail 0`, what its one queue run covered (F154; no point
-  of its own). The board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
+  of its own). The result's `Tests bite:` lines (below) name the mutant of each behaviour point. The board refuses a report without `points` on such a step (or with fewer than its agreed points) and lists the points to tick; it
   keeps your self-check on the step (`## Self-check`, one History line). A self-check that fails a point or scores under the
   target is refused the first time: fix it in this step now, then report. Only when it cannot pass in this step (a look under its
   target: the look rule below), report again
@@ -364,6 +364,13 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   failed>`. Without that line a report of a change with test files still passes, with a warning, and the
   worker that checks it makes the mutant itself and demands it of the checker. A test that still passes without the fix tests
   nothing: make it bite first.
+  On a step with agreed points, one mutant per point that changes behaviour (no look, doc or ask point), all in the step's one
+  queue run (F154 part 2: both first checks that failed on "tests do not bite" had a point whose bite the builder never tried
+  alone): one line each, `Tests bite: <the point's first words> · <what was undone in a copy> → <the assertion that failed>`,
+  and `Tests bite: <the point's first words> · none (<why>)` for a point no test can fail. Keep each line short: the result is
+  cut at 2000 characters without a word. When the lines do not fit, write them to the project folder's `logs/b<id>-bite.txt`
+  and put one line in the result: `Tests bite: <n> behaviour points, each in logs/b<id>-bite.txt → all caught` (or `→ <k>
+  survived: <their first words>`).
 - A step with agreed points ("What we build") or a Standard line is done only after the result check (B356). Your report fixes
   whether it owes one (B1629: its History says "owes a result check: ..."); no edit of the points or the Standard after it
   changes that, and nobody refines a step in review. When its record shows "Agreed points from the last round", a new refine
@@ -455,7 +462,8 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    your own" hold for it: the mutant copy, the `yield:` label of its run, git without GIT_* variables or `git config`, and ending
    only your own processes. A test that still passes without the fix is a
    `fail:` point ("tests do not bite: <what was undone>"), which makes the fix step as any failed point. A report that names its
-   `Tests bite:` mutant needs no demand: you may repeat it.
+   `Tests bite:` mutants (one per behaviour point, the Tests bite rule, B527) needs no demand: start
+   from them, repeat any you doubt, and make your own for a behaviour point that has none or a weak one.
 2. Check it yourself (start no helper chat for it; the builder's self-check on the step, `## Self-check`, is no evidence: tick every
    point yourself): look at the result as the user would (the game at that place, the page, the
    merged change), tick every agreed point `pass`, `fail` or `ask` (ask: a look only the user can judge), and score it against
