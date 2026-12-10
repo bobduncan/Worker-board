@@ -12427,7 +12427,11 @@ in one commit.
   check read matched "server: check ..." anywhere in a line. B1714 made those strict too: see "Free words in the other readers of a
   step's History" below. B1715 did the rest of the step readers ("Free words in the readers of takes, waits, hand-outs, ends and
   refines"), and its early core review found three more and moved them too (goliveLine.mjs `leftLineByHistory`, the copies of "went
-  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). No step reader known on 2026-12-10 is left on a pattern of its own;
+  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). B1854 moved the last two (watch.mjs `takenAtOf`, goliveLine.mjs
+  `lineBuilderOf`) onto `queuedTakeOf` and `moveOf`/`writerOf`, and made the board's own take for a chat ("server: queued → taken (for
+  X)") X's take in `queuedTakeOf` (read as `takenForOf`, the whole line, writer "server"; the same words in a chat's line or a why stay
+  that chat's or none): the hand-over's "not offered again" and the lane's "did not resume" see it. On the live store 7 October lines read
+  that way (B243, B258, B259, B286, B287, B288, B303: Features, Support, Board, Units) and no answer of a lane or hand-out changed. No step reader is left on a pattern of its own;
   B1728 did the asks' and incidents' readers (entries 32 to 37): "Free words in the readers of asks and incidents". Nothing of the list
   is left unchanged.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
