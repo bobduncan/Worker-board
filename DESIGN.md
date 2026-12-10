@@ -12373,9 +12373,14 @@ answer took 5-7 s under load (B1786: restartKeepsToken's failures), and it read 
   (`%LOCALAPPDATA%\worker-board\codex-home`) lies in Temp; `findCodex` does not find the person's Codex there, and under test it never asks
   the Store (that PowerShell call made each test board's start 1-3 s slower). `findClaude` finds no app folder and looks on the PATH only.
   npm, run by a board, would use an empty cache in Temp.
-- **Outside B1789:** a test board still reaches the person's ~/.claude (settings, scheduled tasks, code jobs; where CLAUDE_CONFIG_DIR is
-  not set), ~/.codex (a picture job copies its login) and the Codex on the PATH: they go by the home folder and PATH, not these two
-  variables. A follow-up step gives test boards CLAUDE_CONFIG_DIR and CODEX_HOME in the test home and keeps findCodex off the PATH outside Temp.
+- **B1811: the person's ~/.claude and ~/.codex (2026-12-10):** the same swap (src/testApps.mjs `HOME_VARS`) gives a test board CLAUDE_CONFIG_DIR
+  `<its folder>/claude` and CODEX_HOME `<its folder>/codex`, each only where it points outside Temp (a test's own value in Temp stays), and the
+  exit clean-up covers them. One rule gives the person's Claude folder, `claudeHomeOf` (src/projectPaths.mjs: CLAUDE_CONFIG_DIR, else the home's `.claude`),
+  and every reader goes through it: the setup check's allow rules and stored routines (`readCodeJobs`, `scheduledTaskOf`), the weekly retrospective's
+  prompt (`retroSkillOf`), the plugin lists (`pluginsFile`, `marketsFile`) and a project's chat transcripts (`transcriptsOf`). `userCodexHome`
+  already follows CODEX_HOME, so a picture job copies no login. `findCodex` takes no Codex outside Temp under test, from the settings' path or
+  the PATH (a stand-in in Temp works). A real board (no marker) is unchanged: with both variables unset every path it reads is as before. Still
+  the person's: `keepAwakeDirOf` (~/.claude/keep-awake, a keeper's folder, used with Away on and by the F148 `work` pair, never read by a test board's setup check) and `tools/carry.mjs` (no board).
 - **The tests:** test/testApps.test.mjs (in test/guard-files.json): the swap, one owner per folder and the guard on made-up folders, the
   keeper's argument (a real command line as on main), the runner's marker (also when its events folder cannot be taken away), the import
   order of both boards, a start under a direct run (its folders, its threads and git, nothing left after it), and the start check

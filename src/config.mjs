@@ -7,6 +7,7 @@ import { EFFORTS, MODELS, modelIds } from './work/effort.mjs'
 import { parseRoutingPolicy } from './work/routing/policy.mjs'
 import { ASSET_KINDS, DEFAULT_PROVIDERS, PROVIDERS } from './providers/index.mjs'
 import { PICTURE_PLACES, isPictures } from './picturesSetup.mjs'
+import { claudeHomeOf } from './projectPaths.mjs'
 import { appEnv, outsideWords } from './testApps.mjs'
 
 /**
@@ -459,9 +460,8 @@ const NUMBERS = ['port', 'refreshSeconds', 'quietMinutes', 'estimateOldMinutes',
  * `C--Work-my-project`, `/Users/sam/game` is `-Users-sam-game`). '' when the user's home is not known.
  */
 export function transcriptsOf(project, env) {
-  const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
-  const home = byUpper.get('USERPROFILE') ?? byUpper.get('HOME') ?? ''
-  return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
+  const claude = claudeHomeOf(env)
+  return claude === '' ? '' : join(claude, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
 }
 
 /**
