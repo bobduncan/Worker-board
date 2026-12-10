@@ -238,6 +238,40 @@ const TICK_MS = Number(process.env.WORKER_BOARD_TICK_MS) > 0 ? Number(process.en
  */
 const READ_DELAY_MS = Number(process.env.WORKER_BOARD_READ_DELAY_MS) > 0 ? Number(process.env.WORKER_BOARD_READ_DELAY_MS) : 0
 const slowRead = () => (READ_DELAY_MS > 0 ? new Promise(done => setTimeout(done, READ_DELAY_MS)) : undefined)
+/** F156: how long a test's hold (below) may last before it fails loudly, and how often it looks at its file. */
+const HOLD_CAP_MS = 60_000
+const HOLD_LOOK_MS = 20
+/** F156: the exit code of a board whose leave hold was never let go: not START_ANEW, so its keeper and the test see the failure. */
+const LEAVE_HOLD_FAILED = 1
+/** F156: true once `file` is gone; false when it is still there after HOLD_CAP_MS. */
+const heldUntilGone = async file => {
+  for (const end = performance.now() + HOLD_CAP_MS; existsSync(file);) {
+    if (performance.now() >= end) return false
+    await new Promise(done => setTimeout(done, HOLD_LOOK_MS))
+  }
+  return true
+}
+/**
+ * F156: a test's hold on the board's whole read of its state: while the file WORKER_BOARD_READ_HOLD names is there, a read
+ * waits, so a read the test started is still under way when its next call arrives, however busy the PC is (a fixed delay was
+ * outrun under load). It throws after HOLD_CAP_MS. Unset (none) on a real board: it does nothing at all.
+ */
+const READ_HOLD = process.env.WORKER_BOARD_READ_HOLD ?? ''
+const readHold = async () => {
+  if (READ_HOLD === '') return
+  if (!await heldUntilGone(READ_HOLD)) throw new Error(`F156: the read hold was never let go (${READ_HOLD} is still there after ${HOLD_CAP_MS / 1000} s)`)
+}
+/**
+ * F156: a test's hold on the board's exit once it leaves (a restart or a shut down): while the file WORKER_BOARD_LEAVE_HOLD
+ * names is there, the board keeps answering `leaving`, so a test on a busy PC sees that state before the board ends. After
+ * HOLD_CAP_MS it says so and ends with LEAVE_HOLD_FAILED. Unset (none) on a real board: it does nothing at all.
+ */
+const LEAVE_HOLD = process.env.WORKER_BOARD_LEAVE_HOLD ?? ''
+const leaveHold = async () => {
+  if (LEAVE_HOLD === '' || await heldUntilGone(LEAVE_HOLD)) return
+  console.log(`F156: the leave hold was never let go (${LEAVE_HOLD} is still there after ${HOLD_CAP_MS / 1000} s); the board ends with ${LEAVE_HOLD_FAILED}.`)
+  process.exit(LEAVE_HOLD_FAILED)
+}
 /**
  * B934: a test's state rebuild that holds the event loop this long (as the stalls of 2026-11-02 did, X93), so a copy of the
  * board shows end to end that its stall log names the rebuild. 0 (none) on a real board.
@@ -2975,6 +3009,8 @@ async function main(args) {
     rebuilds += 1
     if (READ_LOG !== '') appendFileSync(READ_LOG, `${Date.now()}\n`)
     await slowRead()
+    // F156: a test's hold, so its read is surely still under way (nothing on a real board).
+    await readHold()
     blockRead()
     // B1579 (X93): the loop hands in small facts (src/stateBuild.mjs); the sources are read where the state is built, in its thread.
     const given = await readRaw(mark)
@@ -4059,6 +4095,8 @@ async function main(args) {
       // and a second before it ends (in parallel with the wait above, not after it).
       const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
       if (wait > 0) await new Promise(done => setTimeout(done, wait))
+      // F156: a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
+      await leaveHold()
       process.exit(START_ANEW)
     } }
   }
@@ -4088,6 +4126,8 @@ async function main(args) {
     // The page sees `leaving` once before the board ends, as for a restart (Gap 2 of the live proof).
     const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
     if (wait > 0) await new Promise(done => setTimeout(done, wait))
+    // F156: as for a restart, a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
+    await leaveHold()
     stopBy = 'command'
     process.exit(0)
   }
