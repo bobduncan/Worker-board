@@ -42,7 +42,7 @@ test('the words runTests gives node --test are the words this runner takes; any 
     '--test-reporter=file:///C:/x/r.mjs', '--test-reporter-destination=C:\\t\\e.jsonl', 'test/b.test.mjs', 'test/a.test.mjs']
   assert.deepEqual(optionsOf(words), {
     concurrency: 4, timeout: 600000, files: ['test/b.test.mjs', 'test/a.test.mjs'],
-    reporters: [{ name: 'spec', destination: 'stdout' }, { name: 'file:///C:/x/r.mjs', destination: 'C:\\t\\e.jsonl' }], sleep: [], sleepConcurrency: null,
+    reporters: [{ name: 'spec', destination: 'stdout' }, { name: 'file:///C:/x/r.mjs', destination: 'C:\\t\\e.jsonl' }], sleep: [], sleepConcurrency: null, imports: [],
   })
   assert.throws(() => optionsOf([...words, '--test-force-exit']), /--test-force-exit: a word this script does not know/)
   assert.throws(() => optionsOf([...words, '--test-name-pattern=x']), /a word this script does not know/)
