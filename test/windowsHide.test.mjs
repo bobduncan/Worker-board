@@ -39,6 +39,14 @@ test('the check finds a start without windowsHide, also over several lines, and 
   ].join('\n')
   assert.deepEqual(unhidden(file).map(found => found.line), [2, 8])
   assert.deepEqual(unhidden("const words = /x/.exec('x')"), [], 'a file without child_process is not looked at')
+  // F156 (review): a test seam's start (`spawnChild`, its default node's spawn) counts as a start; one that hands it one object does not.
+  const seams = [
+    "import { spawn } from 'node:child_process'",
+    "const child = spawnChild(command[0], args, { stdio: ['pipe', 'ignore', 'pipe'] })",
+    "const kept = spawnChild(program, args, { stdio: 'ignore', windowsHide: true })",
+    'const keeper = spawnChild({ dir, args, node, env })',
+  ].join('\n')
+  assert.deepEqual(unhidden(seams).map(found => found.line), [2])
 })
 
 test('every program the board code starts is started hidden (windowsHide: true), so no terminal window pops up', () => {

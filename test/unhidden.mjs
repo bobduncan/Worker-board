@@ -1,7 +1,10 @@
 // The programs a file starts without `windowsHide: true` (a terminal window would pop up): for test/windowsHide.test.mjs, which has the
 // why, and test/keeperStart.test.mjs. It is a file of its own, as no test file imports another (test/compareWithMain.test.mjs).
 
-const CALL = /(?<![.\w])(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)\s*\(/g
+// F156 (review): the tests' seams start the real child through a parameter named `spawnChild` (src/codex.mjs, src/games.mjs,
+// tools/perf/lag-probe.mjs), so that name is a start too. A call that hands it one object (src/keeperStart.mjs's `spawnChild({ dir })`,
+// a seam of its own whose default starts hidden) is no spawn-shaped start: `(?!\s*\{)`.
+const CALL = /(?<![.\w])(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork|spawnChild)\s*\((?!\s*\{)/g
 
 /** The child_process calls in `text` (a file that imports child_process) whose call has no windowsHide: `{ line, call }`. */
 export function unhidden(text) {

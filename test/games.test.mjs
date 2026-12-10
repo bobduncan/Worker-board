@@ -274,7 +274,9 @@ test('F156: the reason a game did not start is read to its end, also when Node g
   const { PassThrough } = await import('node:stream')
   const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdout: new PassThrough(), stderr: new PassThrough() })
   let ends = 0
-  const spawnChild = () => {
+  let given = null
+  const spawnChild = (file, args, options) => {
+    given = options
     setImmediate(async () => {
       child.emit('exit', 1)
       child.stdout.end()
@@ -288,4 +290,6 @@ test('F156: the reason a game did not start is read to its end, also when Node g
   const { ready } = launch({ path: 'D:/game', port: 0, onExit: () => { ends += 1 } })
   await assert.rejects(ready, /^Error: The game did not start\. vite: no index\.html in this folder$/)
   assert.equal(ends, 1)
+  // F156 (review): the seam starts the game hidden (no console window pops up, 758178e5).
+  assert.equal(given.windowsHide, true)
 })

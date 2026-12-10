@@ -177,6 +177,9 @@ test('F156: the sampler\'s stop reads its rows after the close, also the lines w
       child.emit('close', 1)
     })
   }
-  const sampler = startSampler({ platform: 'win32', spawnChild: () => child })
+  let given = null
+  const sampler = startSampler({ platform: 'win32', spawnChild: (file, args, options) => { given = options; return child } })
   assert.deepEqual(await sampler.stop(), [{ lp: [10, 20, 30, 40], total: 25, msmpengCores: 0.5 }])
+  // F156 (review): the seam starts the sampler hidden (no console window pops up, 758178e5).
+  assert.equal(given.windowsHide, true)
 })

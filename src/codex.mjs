@@ -232,6 +232,9 @@ export async function makePicture({ command, prompt, images, to, seconds, now = 
         resolve({ code, isLate, said })
       }
       child.once('exit', code => {
+        // F156 (review): Codex ended by itself: its time limit no longer counts (a run that ends just before it is never late, and its
+        // picture is kept), only the wait for its streams.
+        clearTimeout(late)
         grace = setTimeout(() => ended(code), EXIT_GRACE_MS)
       })
       child.once('close', code => ended(code))
