@@ -3084,7 +3084,109 @@ missing (113 of 300) or stood twice (55). Only the order in the file has a real 
    the history, the bound, the save's fold).
 10. **Limits**: an older board that copied a word's `w` into a line of its own (its kept write or a copy writes the whole
    word) has that line counted among the new process's lines; it only reaches its memory by a reload, which an older loop
-   holder does not do. A restart still starts from the file alone (B1668's limits).
+   holder does not do. A restart still starts from the file alone (B1668's limits). B1721: a start whose read fails no longer
+   starts from an empty file: the next part.
+
+### A start that can't read its messages (B1721)
+
+The Advisor's trials (logs/start-read-trial, 2026-12-01, files held for real: EBUSY): a board whose start could not read
+`outbox.jsonl` and `history.jsonl` started after 2 ms with no words and no history (the store's `read` gave '' for every error),
+handed out none of the waiting words, did not know a key it had told (its word went again), and counted the time it was off as
+running time. The other files of its start did the like (work-requests.json, clicks.jsonl, ideas.json, refine-gate.json,
+rounds.json, wakes.json, chat-logs.json: below). No real case at a start is known; a real failed read is: 14 November,
+12:10:50-12:10:58, too many open files (EMFILE). Chat 1's decision: the board starts, but does nothing that depends on these
+files until it has read them; its start never ends on it (the page would be down too, and nobody would see why).
+
+1. **Only a missing file is empty.** ENOENT is a new board, as before. Any other error (EBUSY, EPERM, EACCES, EIO, EMFILE, ...)
+   counts as not read, never as empty; broken lines of a file that can be read are skipped as before. The start tries a file
+   for `START_READ_MS` (3 s, each try `again`'s five, about 0.4 s): Windows' short holds (a virus scanner, the indexer: B1707
+   saw up to about 2 s) are the normal case, and the page is down while the start waits. Then the store starts without it
+   and owes its read (`unread()`, each `{ file, code, since }`).
+2. **The store holds nothing it doesn't know** (src/store.mjs). While the outbox is not read a take or a hand's take gives
+   nothing, and every write of it fails with UNREAD ("this board can't read its messages: outbox.jsonl, EBUSY; it keeps trying"),
+   `say` and `sayAll` too: their word leaves the outbox and the caller gets the error, as after a failed write (B1668). A
+   `sayKept` word waits in memory and is written once the read works (the next look's `writeKept`). While the history is not read
+   no line is recorded; while either is not read no alive time is written.
+3. **The owed read is B1717's owed reload**, the same mechanism and the same tries: the start counts as a failed gain.
+   `loopGate`'s `isOwed` makes `onGained` run at the first yes too (`was` is null at a start), and the gate answers no until
+   it works; each check (about every second) tries it again. The board holds the loop lock meanwhile, with its heartbeat, as
+   after a failed gain: a second process on the folder reads the same files and would meet the same hold (and only a copy on
+   another port is one), and a lock handed to and fro would leave neither running the loops. A board without the lock (a copy
+   that only shows, a project of none) has the same gate with an owner that always says yes.
+4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
+   the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
+   real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
+   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again.
+5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
+   start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
+   line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
+   reads no second time off. The lone-clear sweep of the start runs then too. A taken word is known, a told key too.
+6. **The page and Main.** Meanwhile the loop "start-read" fails with its own words, the files, their errors and since when (the
+   page's head, board-errors.log once); the start's console says so instead of naming another board; `/api/state`'s
+   `board.unread` lists them. Once every file is read Main gets one line ("Note from the worker board: it could not read its
+   messages (outbox.jsonl, EBUSY) from 17:20 to 17:31 (11 min). ... Please tell chat 1.") with the whole stretch: a file that
+   came free and was held again meanwhile (a virus scanner after the holder) stays in it, so Main never gets two
+   (src/supervisor/loop.mjs `owedStretch`). Round 2 (chat 1's review): the stretch ends only once the line was made (a state that
+   can't be read fails the gain, and the next tries again); a board without the loops whose look pays the read notes the stretch
+   first, so its gain still says it. A clicks record that can't be read is owed and counts as none in the state, so the state
+   (and this reason) still shows; no click is settled while a file is owed.
+7. **The other files of the start, one list**: read by one function (server.mjs `readStartFiles`) at each gain,
+   and as the start's owed read. Each that is there but can't be read is owed as the outbox is (the loops wait, the writes get
+   the 409), and its memory is never replaced by none. The ones read only at first use (work-requests.json, clicks.jsonl,
+   chat-logs.json) are read at the start as well, before the server answers. Their keepers keep the rule themselves too:
+
+   | File | Read as none would | Now |
+   |---|---|---|
+   | outbox.jsonl, history.jsonl | words not handed out, a told key's word again, the off time counted as running | owed (above) |
+   | work-requests.json | a call answered before runs again; the next save drops the older answers | owed; its load fails and runs no call |
+   | clicks.jsonl | a click that has its word looks new, also once free (read again only when the file changed) | owed; a failed read is not counted as read |
+   | ideas.json | the next idea replaces the file: the person's older ideas gone | owed; nothing is written over it until read |
+   | refine-gate.json | `since` becomes the newest step: older unrefined steps get no word | owed |
+   | rounds.json | a round that was due doesn't come | owed |
+   | wakes.json | a chat woken twice; the next change replaces the record | owed; never written until read, then put in place |
+   | chat-logs.json | an unfinished log forgotten; the next save replaces the journal | owed; its load fails, no save |
+   | finished.json, task-times.json, reports.json, spending | made again from the chats (harmless, as before) | not changed |
+   | alive.json | the gap line from the history's last line instead | read again when the owed gap is written |
+   | stop.json | why the board stopped: taken at the start, used when the gap is written | not changed |
+   | sync and supervisor files | B1708 | not changed |
+   | check.json, recaps.json, app-account.json, setup.json, cpu.json, plan-writes.json, the go-live line's, guard-waiting.json | not read at the start as the board's memory of sent words (each is read where it is used, or is the board's own settings) | not changed |
+
+   A gain read only some of these again before: a process that served the page while another ran the loops could, once it
+   gained them, write its start's wakes.json, ideas.json or work-requests.json over the newer ones. Every gain now reads them,
+   but the two kept in memory whole are read again only when owed, or when the gain follows another process's hold
+   (`loopGate`'s `onGained({ afterOther })`, passed on by both gates: round 3, chat 1's check; `replacesOnGain`). At such a gain the
+   wake record's file is read first and wins; a change of this process's own not saved yet is dropped with one line in the
+   board's log naming it (no merge of spells is simple). Before the gain's first await the wake saver is paused (`pause`: its timer
+   cleared, a save under way waited for), so no save of this process's older record lands over the other's file first. The ideas merge: one of this process's own that is being made, or not on
+   file, stays (`reread`); while the ideas are not read, no change of them is made at all. A gain of its own (one failed lock
+   check) reads neither and saves its own change (the wake saver's `isSaved`: no change waiting, the last save good; a failed
+   save counts as a change, so the next change or flush writes it again). Round 2 (chat 1's review, 1): gains come every second while a file is owed, and after one
+   failed lock check; a read of the file then would put back an older record over a wake verdict or idea not saved yet. The work
+   calls' answers merge (memory wins), the clicks are read again only when the file changed, the journal waits for its writes.
+8. **Senders of `say`** (each fails while owed and sends again): the look's (the outbox pass, the resumes, the side words, the
+   wakes, the owner's start, the asks: they run only with the loops), the work store's lines (deliver.mjs, its next pass), the
+   hand-over's restart word, say.mjs `sayStopWords`, the Supervisor's `tell` (its loop), the page's say and the retrospective
+   (the page's 409 first). The `sayKept` senders (the partner's mode, the goal map's words, the wake carry, the board's own
+   resumes) keep their word; as in B1668 a restart before the read works loses a kept word that is not written yet: the
+   partner's mode is set again at the next evaluation's start or end, a wake's carry by the next wake pass, a resume by the
+   next pause check. Not in this part: a file for owed words (only with a real case; chat 1), and a program that holds a
+   running board's file while the board writes it (B1707).
+9. **The go-live** (land.ps1): a board counts as back only once it runs the commit AND `board.unread` is empty, within the
+   same come-back time (`Wait-BoardCommit`); else "came back with <commit> but it can't read its messages (outbox.jsonl, EBUSY)
+   within N s" and the go-live rolls back, waited for the same way. Its load check (version.mjs `loads`) only imports
+   server.mjs, so it passed before, and land.ps1 looked only at the commit: a board that could not send counted as good. A
+   board before B1721 says no `unread` and counts as before; so this step's own go-live still runs the land.ps1 it finds in the
+   main checkout (the script is read whole when it starts), and the new wait counts from the next go-live. A rollback whose
+   board still can't read is a rollback that failed (exit 3, with the state): never a version that starts from an empty outbox,
+   as every version from B1721 on waits for its read. Round 2 (chat 1's review, 3): a board that already can't read its messages
+   is refused before anything changes (`Test-CanRead`, beside the keeper check, before the gate and again under the lock), never
+   landed and rolled back. It reads a board again for up to 10 s first: a hold of a second or two refuses no go-live whose gate
+   passed; once a board said it can't read, only an answer that names no file passes (no answer is no proof).
+10. **What failing would look like**: after a start the page has no words while the outbox has waiting ones, or an old line
+   comes again; the page says it can't read its messages while the file is free; Main gets two lines for one stretch. Tests:
+   test/startRead.test.mjs (the store with files held for real and with made-up errors, the tries, the gap line, the gate, each
+   keeper) and test/startReadBoard.test.mjs (the board's own server started with its files held, then freed), and the B1721
+   case of test/landScriptFull.test.mjs.
 
 ### A chat that was stopped, or replaced (B577)
 
@@ -4163,7 +4265,9 @@ someone deleted it.
    about 0.45 s; nothing is emptied, torn or left beside; a call or loop that needs a file fails, shows it and tries again at
    its next look. A read whose result is written back over the same file (chat 1's review of B1707) is tried again too, and only a
    file that is not there counts as empty (or one that does not parse, where the code took that before): any other error stops
-   the write, as the write now outlasts a shortage that the read gave up on. Such reads: the PC's list of boards, the providers' setup,
+   the write, as the write now outlasts a shortage that the read gave up on (B1721: so do the files the board reads at its start,
+   above, "A start that can't read its messages": `readKept` gives their error's `code`, and one that could not be read is owed,
+   never started without). Such reads: the PC's list of boards, the providers' setup,
    the backlog view and its record, the kept limit readings (src/limitReadings.mjs: a failed read builds the state from the last
    readings read, so no limit's stop ends for it; each read and write there is one run of the loop 'limit-readings', so a failure
    shows, clears once it works, and never stops a hand's report), the plan's record of the board's writes, the asset queue's asks,
@@ -9722,7 +9826,9 @@ Until now every landing of the worker board was done by hand or with a scratch s
 up, restart both boards. `tools/land.ps1` is the one safe, logged command for it, for any chat that has the lead's or the
 person's go (the script grants no right; a landing is never done by hand). **Run it in the background** (the Bash or PowerShell
 tool's `run_in_background`) and wait for its notice: the gate takes about ten minutes and a chat's foreground call dies after two to
-ten, which cuts the landing in half (no `finally` runs). What a cut one leaves is swept by the next run, below.
+ten, which cuts the landing in half (no `finally` runs). What a cut one leaves is swept by the next run, below. B1721: a board
+counts as back only once it answers with the commit AND has read its messages (`board.unread` empty in /api/state; "A start that
+can't read its messages", point 9), for the landing and its rollback alike.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"]
 
