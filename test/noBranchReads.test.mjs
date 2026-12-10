@@ -15,6 +15,7 @@ import { lineReads } from '../src/goliveRunner.mjs'
 import { loopRecord } from '../src/loops.mjs'
 import { buildState } from '../src/state.mjs'
 import { ownBranchOf } from '../src/work/check.mjs'
+import { isNoBranch } from '../src/work/noBranch.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { holdersOf } from '../src/work/pause.mjs'
@@ -63,6 +64,17 @@ test('B1833: no reader of a step\'s Branch writes the no-branch words out again;
     assert.doesNotMatch(text, /\[''?, '-', 'none'\]/, `${file} writes the no-branch list out again`)
     assert.doesNotMatch(text, /own !== '-'/, `${file} writes the dash out again`)
   }
+})
+
+// Chat 1's review of B1833 (the branch 7 regression): a value that is no text is a branch by its text; only null and undefined are none.
+test('B1833: isNoBranch takes a number as its text (7 is a branch); only null and undefined are no branch for a value that is no text', () => {
+  assert.equal(isNoBranch(7), false)
+  assert.equal(isNoBranch(0), false)
+  assert.equal(isNoBranch(null), true)
+  assert.equal(isNoBranch(undefined), true)
+  assert.equal(branchKey(7), '7')
+  assert.equal(ownBranchOf(7, [{ base: 'main' }]), '7')
+  assert.equal(ownBranch(7), '7')
 })
 
 test('B1833: the branch key and the resume\'s held branch go by the same rule (None, a dash, spaces)', () => {

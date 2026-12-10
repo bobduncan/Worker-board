@@ -13,7 +13,7 @@ import { assetWaitOf } from './assetWait.mjs'
 import { isNoBranch } from './noBranch.mjs'
 
 /** B1833: a held step's own branch for the resume and the mod, or null when it names none (`None`, `-` too: noBranch.mjs). */
-const ownBranchName = branch => (isNoBranch(branch) ? null : branch.trim())
+const ownBranchName = branch => (isNoBranch(branch) ? null : String(branch).trim())
 
 export const PAUSE_FILE = 'pause.json'
 export const PAUSE_STATES = ['pausing', 'resuming', 'running']

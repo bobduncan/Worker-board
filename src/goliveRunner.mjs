@@ -96,7 +96,7 @@ export function lineReads({ pauseFile = null, readItem = async () => null, loops
         const file = await again(() => readItem(id)).catch(absentAs(null))
         loops.succeeded('golive-step')
         const branch = file?.item?.head?.get('Branch') ?? null
-        return isNoBranch(branch) ? null : branch.trim()
+        return isNoBranch(branch) ? null : String(branch).trim()
       } catch (error) {
         loops.failed('golive-step', error)
         return null

@@ -90,7 +90,7 @@ async function repoHolding(commit, repos, run) {
 /** The step's own branch: its Branch, unless it is none ('', '-', none) or a repository's base branch; else null. */
 export const ownBranchOf = (branch, repos) => {
   if (isNoBranch(branch)) return null
-  const own = branch.trim()
+  const own = String(branch).trim()
   return repos.some(repo => repo.base === own) ? null : own
 }
 
@@ -272,7 +272,7 @@ async function ownUnmerged(own, repo, run) {
  */
 export async function findUnmerged({ id, branch, result, touches = [], project = '', repos, run, homes = null }) {
   // B1833: the one no-branch rule; a step with none ('', '-', none in any case) has no own branch to look at.
-  const own = isNoBranch(branch) ? '' : branch.trim()
+  const own = isNoBranch(branch) ? '' : String(branch).trim()
   const named = new RegExp(`(?<![\\w-])${escape(id)}(?![\\w-])`)
   const files = [...pathsIn(result, homes ?? project), ...pathsIn((Array.isArray(touches) ? touches : [touches]).join('\n'), homes ?? project)].filter(one => one.isCertain && !one.path.endsWith('/')).map(one => one.path.toLowerCase())
   const isFile = added => files.some(path => added === path || added.endsWith(`/${path}`) || path.endsWith(`/${added}`))
@@ -382,7 +382,7 @@ async function gitFacts(held, unheld, { id, branch, result, merged, repos, run, 
   for (const { repo } of found) facts.push(await baseFact(repo, run))
   for (const commit of unheld) facts.push(fact('back', `the commit ${commit} is in no repository the board knows: name in merged only the commits on a base branch`))
   // B1833: the one no-branch rule. A step with none gets true words below, never "branch gone".
-  const own = isNoBranch(branch) ? '' : branch.trim()
+  const own = isNoBranch(branch) ? '' : String(branch).trim()
   const isOnBase = own !== '' && found.some(({ repo }) => repo.base === own)
   const standing = []
   if (own !== '' && !isOnBase) for (const { repo } of found) standing.push(...await branchFacts(repo.dir, own, run, repo.base))
@@ -513,7 +513,7 @@ export async function stepFiles({ id, branch, merged, dir, run }) {
     if (named.test(message.join('\n'))) add(await run(['-C', dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', hash.trim()]))
   }
   const other = await run(['-C', dir, 'rev-parse', '--verify', '--quiet', `${commit}^2`])
-  const own = isNoBranch(branch) ? '' : branch.trim()
+  const own = isNoBranch(branch) ? '' : String(branch).trim()
   if (other === null) add(await run(['-C', dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', commit]))
   else if (own !== '' && (await run(['-C', dir, 'log', '-1', '--format=%s', commit]) ?? '').includes(own)) add(await run(['-C', dir, 'diff', '--name-only', `${commit}^2`, commit]))
   return [...files]

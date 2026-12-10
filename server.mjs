@@ -2338,7 +2338,7 @@ async function main(args) {
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
     // B1833: the one no-branch rule (src/work/noBranch.mjs), so ' none ' or 'None ' is no branch here either.
-    const named = isNoBranch(branch) ? null : branch.trim()
+    const named = isNoBranch(branch) ? null : String(branch).trim()
     // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
     // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
     // start is the base's). No repository knows the commit: not pushed, not on main.
