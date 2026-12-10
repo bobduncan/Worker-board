@@ -117,3 +117,23 @@ test('F141: the product\'s own limits stay: git add gets 20 s and 20 ms per path
   assert.equal(calls.find(one => one.verb === 'add').timeoutMs, 20_060, 'the removals count as paths too')
   assert.equal(calls.find(one => one.verb === 'push').timeoutMs, 60_000)
 })
+
+// F156 (chat 1's review): gitRunner's DEFAULT runner (no `run` given) answers at the child's close, not its exit. A real child that
+// exits before its output is all there: git runs an alias whose node script writes a line, starts a grandchild on the same stdout and
+// exits at once; the grandchild writes the last line 500 ms later. The old runner (answered at 'exit') lost that line.
+test('F156: gitRunner\'s default runner keeps output that a real child\'s pipe delivers after the child exited', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'carry-late-'))
+  try {
+    const script = join(root, 'late.cjs')
+    await writeFile(script, [
+      "const { spawn } = require('child_process')",
+      "if (process.argv[2] === 'late') setTimeout(() => process.stdout.write('late line\\n'), 500)",
+      "else { process.stdout.write('early line\\n'); spawn(process.execPath, [__filename, 'late'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }).unref(); process.exit(0) }",
+      '',
+    ].join('\n'))
+    const slash = path => path.replace(/\\/g, '/')
+    const done = await gitRunner()(root, ['-c', `alias.late=!"${slash(process.execPath)}" "${slash(script)}"`, 'late'], { timeoutMs: LOCAL_MS * LOAD })
+    assert.equal(done.code, 0, done.err)
+    assert.deepEqual(lines(done), ['early line', 'late line'], 'the line after the exit is in the answer')
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

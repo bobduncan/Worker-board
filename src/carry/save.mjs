@@ -10,7 +10,7 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, ensureDataClone, isAnonymouslyReadable, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAnonymouslyReadable, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
@@ -82,7 +82,7 @@ export async function save(roots, options = {}, deps) {
   // Review b: a branch that holds a data home (data/) is never saved onto from a PC without one: this save would prune it. Round 3 (minor): a
   // dry run with the folder on the other kind's branch looks at this branch's own tree when the folder has it (no fetch: a dry run touches nothing).
   const dataInBranch = async () => (!dryRun || clone.onBranch === true ? lines(await git(roots.dataDir, ['ls-files', '--', 'data']))
-    : clone.exists ? lines(await git(roots.dataDir, ['ls-tree', '-r', '--name-only', branch, '--', 'data'])) : [])
+    : clone.exists && await commitOf(git, roots.dataDir, `refs/heads/${branch}`) !== null ? lines(await git(roots.dataDir, ['ls-tree', '-r', '--name-only', branch, '--', 'data'])) : [])
   if (layoutOf(roots) === 'project' && (await dataInBranch()).length > 0) {
     const refusal = layoutRefusal('data', 'project')
     log(`Refused: ${refusal.text}`)
@@ -112,14 +112,15 @@ export async function save(roots, options = {}, deps) {
     if (step.branch === null || step.branch === 'none') continue
     const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch)
     if (worktree === null) { noWorktree.push({ id: step.id, chat: step.chat, branch: step.branch }); warnings.push(`${step.id}: its branch ${step.branch} is checked out in no worktree here: uncommitted work there cannot be checked`); continue }
-    const changed = await trackedChanges(git, worktree).catch(() => [])
+    // F156 (chat 1's review): a failed status stops the save (trackedChanges throws); it is never read as "nothing changed".
+    const changed = await trackedChanges(git, worktree)
     if (changed.length > 0) dirtySteps.push({ id: step.id, chat: step.chat, folder: worktree, files: changed })
   }
   const pushes = noBranches ? [] : await branchPushes({ git, roots, items, boardBranches, warnings })
   const notFastForward = pushes.filter(one => !one.fastForward).map(one => ({ branch: one.branch, repo: basename(one.repo) }))
   const mainsDirty = []
   for (const repo of [roots.gameRepo, roots.boardDir]) {
-    const files = await trackedChanges(git, repo).catch(() => [])
+    const files = await trackedChanges(git, repo)
     const { count } = await commitsNotOnOrigin(git, repo)
     if (files.length > 0 || count > 0) mainsDirty.push({ repo: basename(repo), files, ahead: count })
   }
