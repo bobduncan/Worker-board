@@ -12,12 +12,13 @@
 // the item first and tries again later, and three in a row stop the line with a note to Main.
 
 import './gitEnv.mjs' // first (F125)
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { heavyRoot } from './heavyRoot.mjs'
+import { runHere } from './spawnThread.mjs'
 import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
@@ -122,17 +123,17 @@ export const NO_ANSWER = -1
 /**
  * git as the runner calls it: `{ code, out, err }`, never throwing; always hidden (no console window pops up). Part B's last check (6c): a
  * git that could not start or was ended by its limit answers NO_ANSWER with the reason in `err`, never a code git uses (1 is also
- * "not an ancestor"), so every reader counts it as no answer (`cannot`), never as a no.
+ * "not an ancestor"), so every reader counts it as no answer (`cannot`), never as a no. `run` (spawnThread.mjs `runHere`) for tests.
+ * F156: on the board's one child runner, which answers at the child's 'close'. execFile with a time limit could call back with no error
+ * and its output cut, when git ended with 0 just as the limit fired: a cut is `error` here ('timeout' even with code 0), never code 0.
  */
-export function gitCall(args, { cwd, timeout = GIT_MS } = {}) {
-  return new Promise(resolve => {
-    execFile('git', ['--no-optional-locks', ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error === null) return resolve({ code: 0, out: String(stdout ?? '').trim(), err: String(stderr ?? '').trim() })
-      const ran = Number.isInteger(error.code) && error.code >= 0 && !error.killed && (error.signal === null || error.signal === undefined)
-      const err = String(stderr ?? '').trim()
-      resolve({ code: ran ? error.code : NO_ANSWER, out: String(stdout ?? '').trim(), err: ran ? err : `git ${args[0] ?? ''} gave no answer (${error.killed ? `ended after ${timeout} ms` : error.signal ? `signal ${error.signal}` : error.code ?? error.message}): ${err}`.trim() })
-    })
-  })
+export async function gitCall(args, { cwd, timeout = GIT_MS, run = runHere } = {}) {
+  const done = await run('git', ['--no-optional-locks', ...args], { cwd, timeoutMs: timeout, maxBuffer: 4 * 1024 * 1024 })
+  const out = String(done.stdout ?? '').trim()
+  const err = String(done.stderr ?? '').trim()
+  if (done.error === null && Number.isInteger(done.code)) return { code: done.code, out, err }
+  const why = done.error === 'timeout' ? `ended after ${timeout} ms` : done.error === 'maxBuffer' ? 'wrote more than 4 MB' : done.error ?? 'ended by a signal'
+  return { code: NO_ANSWER, out, err: `git ${args[0] ?? ''} gave no answer (${why}): ${err}`.trim() }
 }
 
 /** The options land.ps1 is started with: its own process group (it outlives the board), no console window, no pipes held. */

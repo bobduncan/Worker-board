@@ -11,6 +11,7 @@ import { subscribe, unsubscribe } from 'node:diagnostics_channel'
 import { EventEmitter } from 'node:events'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { PassThrough } from 'node:stream'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -19,7 +20,7 @@ import { powershell, windowsProcesses } from '../src/cpu.mjs'
 import { inUtf8 } from '../src/psText.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { heldBy, holderWords, rebuildMarks, withHolds } from '../src/rebuildMarks.mjs'
-import { MOST_FAILURES, queueOf, runHere, spawnThread } from '../src/spawnThread.mjs'
+import { MOST_FAILURES, queueOf, runChild, runHere, spawnThread } from '../src/spawnThread.mjs'
 import { stallOf, stallWords } from '../src/stallWords.mjs'
 import { stallLog, watchLoop } from '../src/stalls.mjs'
 import { createSupervisor } from '../src/supervisor/index.mjs'
@@ -211,6 +212,41 @@ test('one runner for every git and PowerShell start: always windowsHide (no cons
   assert.equal(gitRunner().length, 1)
   assert.match(String(gitRunner), /run = runHere/, 'the board\'s other git looks (and the state thread\'s) start through the same runner')
   assert.match(String(powershell), /run = runHere/)
+})
+
+// F156 (exit runners): Node may give a child's 'exit' before its output is read; the one runner answers at 'close', and a child
+// whose time limit fired between its 'exit' and its 'close' answers 'timeout' (a cut), never a clean code 0.
+const exitFirstChild = () => {
+  const child = new EventEmitter()
+  child.pid = 1
+  child.kill = () => {}
+  Object.assign(child, { stdin: null, stdout: new PassThrough(), stderr: new PassThrough() })
+  return child
+}
+
+test('F156: a child that exits 0 and is cut by its time limit before its close answers "timeout", never a clean answer', async () => {
+  const child = exitFirstChild()
+  const tools = { spawn: () => child, setPriority: () => {}, clock: () => 0 }
+  const answer = new Promise(resolve => { runChild({ file: 'git', args: [], input: null, timeoutMs: 5, maxBuffer: 1024 }, tools, resolve) })
+  child.emit('exit', 0)
+  await new Promise(resolve => setTimeout(resolve, 40))
+  child.stdout.end()
+  child.stderr.end()
+  child.emit('close', 0)
+  const done = await answer
+  assert.equal(done.error, 'timeout')
+})
+
+test('F156: a child that exits 0 before its output is read answers with all of its output, at its close', async () => {
+  const child = exitFirstChild()
+  const tools = { spawn: () => child, setPriority: () => {}, clock: () => 0 }
+  const answer = new Promise(resolve => { runChild({ file: 'git', args: [], input: null, timeoutMs: 5000, maxBuffer: 1024 }, tools, resolve) })
+  child.emit('exit', 0)
+  child.stdout.end('abc123 refs/heads/x\n')
+  child.stderr.end('')
+  await new Promise(resolve => setImmediate(resolve))
+  child.emit('close', 0)
+  assert.deepEqual(await answer, { code: 0, stdout: 'abc123 refs/heads/x\n', stderr: '', error: null })
 })
 
 test('sync reads the store the board keeps: a write and its reset show at the next run, never the read from before it', async () => {

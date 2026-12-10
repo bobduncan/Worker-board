@@ -9696,8 +9696,12 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
   the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
   own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
-  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
-  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/providers/elevenlabs-key.mjs (reg).
+  `gitWrite` (a leftover's clean-up, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat),
+  src/providers/elevenlabs-key.mjs (reg). F156: src/supervisor/browsers.mjs `powershell` (a leaked browser's close), src/goliveRunner.mjs
+  `gitCall`, src/newProject.mjs `runOnce` and src/dayRecap.mjs `callClaude` run in-process through `runHere` (an answer at 'close'; a cut
+  is an error, never a clean code 0); src/codex.mjs `makePicture` and src/games.mjs `gameLauncher` keep their own child (it is stopped
+  or read while it runs) and read its end at 'close', 2 s after 'exit' at the latest.
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory

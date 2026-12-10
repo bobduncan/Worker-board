@@ -769,3 +769,18 @@ test('last check, 6d, real git: "warning" inside DESIGN.md\'s own lines is file 
   void h0
 })
 
+
+test('F156: a git cut by its limit or its output just as it ended with 0 answers NO_ANSWER, never code 0 with a cut output', async () => {
+  const asked = []
+  const answering = answer => async (file, args, options) => {
+    asked.push([file, args, options.timeoutMs])
+    return answer
+  }
+  const late = await gitCall(['merge-base', '--is-ancestor', 'a', 'b'], { cwd: '.', timeout: 500, run: answering({ code: 0, stdout: '', stderr: '', error: 'timeout' }) })
+  assert.deepEqual(late, { code: -1, out: '', err: 'git merge-base gave no answer (ended after 500 ms):' })
+  const cut = await gitCall(['log'], { cwd: '.', run: answering({ code: 0, stdout: 'abc', stderr: '', error: 'maxBuffer' }) })
+  assert.equal(cut.code, -1)
+  const no = await gitCall(['merge-base', '--is-ancestor', 'a', 'b'], { cwd: '.', run: answering({ code: 1, stdout: '', stderr: '', error: null }) })
+  assert.deepEqual(no, { code: 1, out: '', err: '' })
+  assert.deepEqual(asked[0], ['git', ['--no-optional-locks', 'merge-base', '--is-ancestor', 'a', 'b'], 500])
+})
