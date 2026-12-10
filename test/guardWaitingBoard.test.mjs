@@ -97,6 +97,35 @@ const reviewed = (id, of, qa, before = []) => [
 const look = (id, of) => item({ Id: id, Kind: 'ask', Title: 'Is the light warm?', State: 'open', Of: of, Asks: 'look', Owner: 'Digger', Since: ago(5), Filed: String(NOW - 5 * MIN) }, { Text: ['Context: the lamps are in.'], History: [`- ${ago(5)} Digger: asked`] })
 
 /** A running board with the goals and items given; `settings` joins its config.json. */
+/**
+ * F159 (B1866's gate: "fetch failed: read ECONNRESET" right after a restart, which said no call): every call of a garden goes on a
+ * connection of its own (`connection: close`), so no socket kept alive to a board this test ended with SIGKILL is used again for
+ * the next call, and a failed call names itself. A board answers each call; nothing is tried again.
+ */
+async function call(what, url, init = {}) {
+  try {
+    return await fetch(url, { ...init, headers: { ...init.headers, connection: 'close' } })
+  } catch (error) {
+    throw new Error(`${what}: ${error.message}${error.cause?.code === undefined ? '' : ` (${error.cause.code})`}`, { cause: error })
+  }
+}
+
+test('F159: each call of a garden goes on a connection of its own, and a call that fails names itself', async t => {
+  let connections = 0
+  const server = createServer((request, reply) => reply.end(request.headers.connection ?? ''))
+  server.on('connection', () => { connections += 1 })
+  await new Promise(done => server.listen(0, '127.0.0.1', done))
+  t.after(() => new Promise(done => { server.closeAllConnections(); server.close(done) }))
+  const url = `http://127.0.0.1:${server.address().port}/`
+  for (let one = 0; one < 3; one += 1) {
+    assert.equal(await (await call('a read', url)).text(), 'close')
+    // A socket kept alive is back in the pool by now: a call that keeps it would take it again.
+    await wait(50)
+  }
+  assert.equal(connections, 3, 'three calls, three connections: none was used again')
+  await assert.rejects(call('the state', 'http://127.0.0.1:1/'), /^Error: the state: fetch failed/)
+})
+
 async function garden(t, { goals, items, focus = null, settings = {} }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-guard-waiting-'))
   const started = []
@@ -139,17 +168,17 @@ async function garden(t, { goals, items, focus = null, settings = {} }) {
     start: async () => {
       child = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' })
       key = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8')).key
-      token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
+      token = /[0-9a-f]{64}/.exec(await call('the page', `${base}/`).then(reply => reply.text()))?.[0]
       assert.ok(token, 'the served page carries the token')
     },
     stop: () => stop(child),
-    state: () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json()),
+    state: () => call('the state', `${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json()),
     person: async (path, body) => {
-      const reply = await fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify(body) })
+      const reply = await call(`the person's ${path}`, `${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify(body) })
       return { status: reply.status, text: await reply.text() }
     },
     chat: async (chat, body) => {
-      const reply = await fetch(`${base}/api/bridge/work`, {
+      const reply = await call(`${chat}'s work call`, `${base}/api/bridge/work`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': MOD },
         body: JSON.stringify({ chat, session: `${chat.toLowerCase()}-id`, ...body }),
       })

@@ -164,7 +164,8 @@ describe('the app on another account', { concurrency: 2 }, () => {
     await until(async () => (await askOf()) !== undefined, 'the account ask in the store')
     const asked = await askOf()
     assert.deepEqual([asked.head.get('State'), asked.head.get('Asks'), asked.head.get('Options')], ['open', 'decide', 'A Run the board on this account | B Keep waiting until I switch back'])
-    assert.equal((await state()).pause.ask, asked.head.get('Id'), 'the away line links to it')
+    // F156: the link is set after the ask is filed (tend's finally, src/appAccount.mjs), so the test waits on the link itself.
+    await until(async () => (await state()).pause?.ask === asked.head.get('Id'), 'the away line links to it')
     await new Promise(done => setTimeout(done, 3000))
     assert.equal([...(await readStore(join(project, '.claude', 'work'))).items.values()].filter(item => item.head.get('Kind') === 'ask').length, 1, 'one ask, not one per read')
     // Back on the board's account: after the settle time the hold lifts, the ask closes by itself and B738 goes to Worker 4.

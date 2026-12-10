@@ -1222,6 +1222,15 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
     else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
     the work by it. A reset older than a figure says nothing of it.
+  - *A sample just after a reset (B1869, F158: the app wrote its old 100% 0.4 s after the 14:20 reset of 2026-12-10, and the stop
+    word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
+    the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
+    has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gaps (chat 1's delta checks): a switch to
+    account B around A's reset while the board still shows A (its account read is cached a few seconds, and an unread read is kept for
+    a minute) tags B's sample as A's (the old window) until B's next figure; and a board start or a read gap between the stale sample
+    and the first build that reads it gives the sample no account (the board sees the app only from the start or the gap's end), so
+    its stop stays until the next usage lookup (about 2 min), as before this rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
@@ -1863,7 +1872,7 @@ Decided on 2026-10-12:
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
 | History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646; such a line is no worked time, B1651). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
-| Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
+| Server | `127.0.0.1:4310`, serves the page, `GET /api/state` (B1771: and the light `GET /api/version`, the go-live's come-back read), and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
 
@@ -9845,7 +9854,7 @@ person's go (the script grants no right; a landing is never done by hand). **Run
 tool's `run_in_background`) and wait for its notice: the gate takes about ten minutes and a chat's foreground call dies after two to
 ten, which cuts the landing in half (no `finally` runs). What a cut one leaves is swept by the next run, below. B1721: a board
 counts as back only once it answers with the commit AND has read its messages (`board.unread` empty in /api/state; "A start that
-can't read its messages", point 9), for the landing and its rollback alike.
+can't read its messages", point 9), for the landing and its rollback alike; B1771: it is read from the light `GET /api/version`, then one full state read ("Restart and verify", below).
 
     powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"]
 
@@ -9976,8 +9985,16 @@ can't read its messages", point 9), for the landing and its rollback alike.
   the stop and the start of its own self-update (2026-11-05 22:03: 4310 was found "not answering" and started while it came
   back by itself): it gets the come-back time (90 s) to answer first, and one that then runs the new commit counts as
   restarted; only a board that stays silent is started with `node start-board.mjs`.
-  A board counts as landed when it answers `/api/state` with `version.commit` equal to its folder's head (short or full, by
-  prefix) within 90 s.
+  A board counts as landed when it answers with `version.commit` equal to its folder's head (short or full, by prefix) within 90 s.
+  B1771: the commit is read with the light `GET /api/version` (`{ version: { commit, since, canRestart }, unread }`: what the running
+  process knows of itself, from the one function `versionOwn` that `/api/state`'s `version` takes them from too; no state build, the
+  page's token only), because a fresh main board under load serves calls but can't build its first state in the 10 s a poll waited
+  (three rollbacks of a good board in ~240 landings: 2026-11-14, 11-20, 12-05). Once the commit matches and nothing is unread, ONE full
+  `/api/state` read must answer too, with a per-call limit of 60 s, never past the 90 s come-back deadline (`Read-BoardState`): a board
+  that answers its version but never builds its state is rolled back ("came back with <commit> but built no state within 90 s"). An
+  older board (a 404 on `/api/version`: before the restart the boards run the old code, and a rollback may restart older code) is read
+  from `/api/state` with 10 s as before, and the log says "has no light version read". `Get-BoardVersion` stays the one reader of every
+  caller (`via`: `version` or `state`).
 - **Rollback**: a board that does not come back gets ONE revert commit on main whose tree is the old head's
   (`git commit-tree <before>^{tree} -p <after>`), fast-forwarded here, the trial copy and both boards restarted on the LOCAL revert
   first, and the revert pushed LAST (no force: the remote keeps the landing in its history). A push that fails leaves the boards
@@ -11943,6 +11960,21 @@ Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (th
 names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
 fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
 
+**Part 2: one mutant per behaviour point** (chat 1's go on the plan, 2026-12-10). Of the brief's 6 failed first checks, 2 failed on
+"tests do not bite" (B1714, B1640): a point whose bite the builder never tried alone. No code and no new point; the B527 rule grows:
+- **The builder** (roles/worker.md, the Tests bite rule): on a step with agreed points, one mutant per point that changes behaviour
+  (no look, doc or ask point), in the step's one queue run; one result line each, `Tests bite: <the point's first words> · <what was
+  undone in a copy> → <the assertion that failed>`, or `· none (<why>)` for a point no test can fail. Lines that would pass the
+  result's 2000 characters go to the project folder's `logs/b<id>-bite.txt`, and the result keeps one line,
+  `Tests bite: <n> behaviour points, each in logs/b<id>-bite.txt → all caught` (or `→ <k> survived: ...`).
+- **The checker** (the Quality Assurance task, step 1): starts from those lines, repeats any it doubts, and makes its own for a
+  behaviour point with none or a weak one; a surviving mutant stays a `fail:` point.
+- **One place:** the form stands in roles/worker.md only; roles/protocol.md points to it. src/work/check.mjs `hasBite` already reads
+  every form with an arrow (a `none (<why>)` line alone does not count, so a step whose points no test can fail still gets the
+  board's warning), and `BITE_LINE`, the warning's example, stays the form for a change without points.
+Test: test/work/check.test.mjs (the worker's role holds the per-point form and the logs line; the protocol points to it and no
+longer holds the form).
+
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 
 A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
@@ -13093,7 +13125,10 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
   file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
   file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
-  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  of a thread give only a bound (F152, chat 1, 2026-12-10: oldLimitBoard's looks differed by 0.68, 4.11 and 1.66 in three runs): the run's
+  busy threads less the QUIETER look, a bound only if the PC's own load during the run was not below both looks; the line says `≤ X threads
+  (bound from the quieter look; run R, idle looks A and B)`, never a measure, and the file counts as at most X. A bound over 0.5, or a
+  negative reading, mean not measured (no clamp): the old entry stays. Each line names the run's busy threads and both looks. Sleep-bound: passed, 20 s or longer, 0.5 of a
   thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date, time (`measuredAt`) and its band (10th to 90th
   percentile in the gates). An old entry stays only while its file is in today's strict set; one that left it is dropped, with the line
   `left the strict set: dropped <file>` (it could never be measured again; chat 1, 2026-12-08). The run logs go to one fixed folder in Temp

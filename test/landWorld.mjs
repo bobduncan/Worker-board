@@ -126,6 +126,9 @@ export async function boardState(port) {
   try {
     const page = await (await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(10_000) })).text()
     const token = page.match(/name="board-token" content="([^"]+)"/)[1]
+    // B1771: the light read first (a made-up board with `--slow-state` answers /api/state late); the state for an older board (a 404).
+    const light = await fetch(`http://127.0.0.1:${port}/api/version`, { headers: { 'X-Board-Token': token }, signal: AbortSignal.timeout(10_000) })
+    if (light.ok) return (await light.json()).version
     return (await (await fetch(`http://127.0.0.1:${port}/api/state`, { headers: { 'X-Board-Token': token }, signal: AbortSignal.timeout(10_000) })).json()).version
   } catch {
     return null
