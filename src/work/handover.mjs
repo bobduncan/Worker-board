@@ -15,7 +15,7 @@ import { waitsOnOf } from './waitsOn.mjs'
 import { giveCountOf, match } from './handOut.mjs'
 import { GIVE_BACK_MINUTES, RESUME_KIND, RESUME_MINUTES, continuationLine, continuationOf, givenBackLine, holderTimers, markerStep } from './holderTimers.mjs'
 import { sinceMs, valueOf } from './item.mjs'
-import { boardCheckOf, boardMoveOf, isHandedIn } from './reportLines.mjs'
+import { boardCheckOf, boardMoveOf, isHandedIn, queuedTakeOf } from './reportLines.mjs'
 import { boardCheckPending, reportCheckFailedOf } from './resultCheck.mjs'
 import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
@@ -238,15 +238,19 @@ export const isQueuedFor = (items, id, name, prefix) => {
   return item !== undefined && stateOf(item) === 'queued' && isMine(item, name, prefix)
 }
 
-/** When the worker last took a step (a History line of its own moving one to taken or in progress), or -Infinity. */
+/**
+ * When the worker last took a step (a History line of its own moving one from queued to taken or in progress), or -Infinity. B1715
+ * (entry 13): the move as the line's own words, the one rule reportLines.mjs `queuedTakeOf` (with its cheap look first), never ": queued
+ * → taken" quoted in a checkpoint or a why. Failing would look like: a quote reads as a newer take, so a task the worker did not take is
+ * offered to it again; or a real take not seen, so a task taken back from it before that take stays barred.
+ */
 function lastTakeAt(items, name, prefix) {
   let newest = -Infinity
   for (const item of items.values()) {
     if (kindOf(item) !== 'step') continue
     for (const line of historyOf(item)) {
-      if (!/: queued → (?:taken|in progress)\b/.test(line)) continue
-      const found = LINE_WHO.exec(line)
-      if (found !== null && plain(found[2], prefix) === plain(name, prefix)) newest = Math.max(newest, sinceMs(found[1]))
+      const take = queuedTakeOf(line)
+      if (take !== null && plain(take.who, prefix) === plain(name, prefix)) newest = Math.max(newest, sinceMs(take.at))
     }
   }
   return newest

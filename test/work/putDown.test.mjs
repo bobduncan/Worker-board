@@ -364,13 +364,14 @@ test('not put down: a checkpoint without a record, a record the main chat wrote 
 })
 
 test('nearly finished covers the real fix rounds (a failed result check; the person\'s Send back, read from the fix\'s own words) and never a next try of an unbuilt or dropped root; the pick rule comes first', () => {
-  const checked = (root, fix, goal = 'G108') => step(root, 'review', { Owner: 'Worker 2', Goal: goal }, { History: [said(40, 'Worker 2', 'in progress → review'), said(20, 'Partner', `result check failed: one point; fix ${fix} for Worker 2`)] })
+  // B1715: the failed check in its real words ("<n> of <m> points pass; fix B<n> for"), as isNearlyFinished reads it whole (resultCheck.mjs `failedFixesOf`).
+  const checked = (root, fix, goal = 'G108') => step(root, 'review', { Owner: 'Worker 2', Goal: goal }, { History: [said(40, 'Worker 2', 'in progress → review'), said(20, 'Partner', `result check failed: 1 of 2 points pass; fix ${fix} for Worker 2`)] })
   const items = mapOf([
     step('B1', 'refined', { Goal: 'G108' }),
     step('B4', 'refined', { Goal: 'G108', 'Fix of': 'B40' }), checked('B40', 'B4'),
     step('B6', 'refined', { Goal: 'G108', 'Fix of': 'B60' }, { History: [said(30, 'server', 'made by your Send back in Q1, open: the partner refines it from your words')] }), step('B60', 'done', { Owner: 'Worker 2', Goal: 'G108' }),
     step('B5', 'refined', { Goal: 'G108', 'Fix of': 'B50' }), step('B50', 'refined', { Goal: 'G108' }),
-    step('B7', 'refined', { Goal: 'G108', 'Fix of': 'B70' }), step('B70', 'dropped', { Goal: 'G108' }, { History: [said(20, 'Partner', 'result check failed: x; fix B7 for Worker 2')] }),
+    step('B7', 'refined', { Goal: 'G108', 'Fix of': 'B70' }), step('B70', 'dropped', { Goal: 'G108' }, { History: [said(20, 'Partner', 'result check failed: 1 of 2 points pass; fix B7 for Worker 2')] }),
     step('B8', 'refined', { Goal: 'G2', 'Fix of': 'B80' }), checked('B80', 'B8', 'G2'),
     step('B9', 'refined', { Goal: 'G108', 'Fix of': 'B90' }), step('B90', 'review', { Owner: 'Worker 2', Goal: 'G108' }, { History: [said(40, 'Worker 2', 'in progress → review')] }),
   ])
@@ -380,7 +381,7 @@ test('nearly finished covers the real fix rounds (a failed result check; the per
   assert.deepEqual(ready.held.filter(one => one.id === 'B8').map(one => one.why), [CHOICE_WHY], 'an unpicked fix round outside the focus waits for the pick')
   assert.deepEqual([isNearlyFinished(items.get('B4'), items), isNearlyFinished(items.get('B6'), items), isNearlyFinished(items.get('B9'), items)], [true, true, false])
   const picked = new Map(items)
-  picked.set('B80', step('B80', 'review', { Owner: 'Worker 2', Goal: 'G2', Pinned: 'Worker 2' }, { History: [said(20, 'Partner', 'result check failed: one point; fix B8 for Worker 2')] }))
+  picked.set('B80', step('B80', 'review', { Owner: 'Worker 2', Goal: 'G2', Pinned: 'Worker 2' }, { History: [said(20, 'Partner', 'result check failed: 1 of 2 points pass; fix B8 for Worker 2')] }))
   assert.equal(list(picked).ready.find(one => one.id === 'B8')?.rank, NEARLY_RANK)
 })
 

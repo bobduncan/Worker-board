@@ -29,7 +29,7 @@ import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
-import { writerName } from './reportLines.mjs'
+import { wordsOf, writerName, writerOf } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
 import { OBSOLETE_FILE, parseObsolete } from './obsolete.mjs'
 
@@ -37,7 +37,12 @@ const files = { readFile, writeFile, rename, rm, mkdir, readdir, open, stat }
 const ITEM_FILE = /^([A-Z]\d+|L-[0-9a-f]{8})\.md$/
 const CLAIM_FILE = /^([A-Z]\d+)\.claim$/
 const NUMBERED = /^[A-Z]\d+$/
-const MIGRATED = /server: migrated from the backlog$/
+/**
+ * The migration's own line (migrate.mjs: "server: migrated from the backlog"), read by `carried`, which only tools/migrate-backlog.mjs
+ * runs. B1715 (entry 30): the whole line, the board's words exactly by "server", never a checkpoint that ends so. Failing would look
+ * like: a carried step whose file lacks the real line does not get it (a checkpoint counted as it), or gets it twice.
+ */
+const isMigratedLine = line => writerOf(line) === 'server' && wordsOf(line).trimEnd() === 'migrated from the backlog'
 
 // B467: `fallback` only for a file that is not there. One Windows holds is tried again; one that stays held, or cannot
 // be read, fails the read: a step is never lost from the store, nor delivered.json read as empty (every line again).
@@ -398,7 +403,7 @@ export function appendHistory(item, who, what, now) {
  * A freshly migrated item over the file that is there: while its state stays, the file's Since and History stay
  * (lines the migration adds that the file lacks are added); a state that changed gets Since now and a History line.
  */
-function carried(item, before, now) {
+export function carried(item, before, now) {
   if (before === null) return item
   const old = parseItem(before)
   // Only ever within one step: a file that holds another step (or another line, for a step without an id) is not
@@ -408,10 +413,10 @@ function carried(item, before, now) {
   const oldState = valueOf(old, 'State')
   const state = valueOf(item, 'State')
   const history = [...(old.sections.get('History') ?? [])]
-  for (const line of item.sections.get('History') ?? []) if (!MIGRATED.test(line) && !history.includes(line)) history.push(line)
+  for (const line of item.sections.get('History') ?? []) if (!isMigratedLine(line) && !history.includes(line)) history.push(line)
   if (oldState === state && old.head.has('Since')) head.set('Since', old.head.get('Since'))
   else if (oldState !== null) history.push(`- ${valueOf(item, 'Since') ?? stamp(now)} server: ${oldState} → ${state} (the backlog says so)`)
-  if (!history.some(line => MIGRATED.test(line))) history.unshift(...(item.sections.get('History') ?? []).filter(line => MIGRATED.test(line)))
+  if (!history.some(isMigratedLine)) history.unshift(...(item.sections.get('History') ?? []).filter(isMigratedLine))
   const sections = new Map(item.sections)
   sections.set('History', history)
   return { ...item, head, sections }

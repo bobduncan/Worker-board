@@ -41,7 +41,7 @@ import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followN
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
+import { CLAIM_WORDS, doneMoveAt, isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, ownWordsOf, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -52,7 +52,7 @@ import { KEPT_WORDS, MOVED_WORDS, NON_BLOCKING_WORDS, REOPENED_WORDS, SHOWN_MS, 
 import { checkWords, isLate, obsoletePointsOf, openItemsOf } from './obsolete.mjs'
 import { NOTE_LINE, PARTNER_ANSWER_MS, isDecidedForYou, isRoutedToPartner, routesToPartner, takenBackWords } from './partnerAnswers.mjs'
 import { noteCameDownWords, stillTrueLeaves, stillTrueStep } from './stillTrueRules.mjs'
-import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
+import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isSentBackLine, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
 import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, stampSecond } from './pause.mjs'
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
@@ -708,7 +708,7 @@ async function take(body, w) {
   if (!(state === 'in progress' && owner === null) && minutes === null) return refuse(400, `${id}: say how long it takes: "minutes" is the time left for the whole step (1 to 1440), e.g. work take ${id} minutes 45.`)
   if (state === 'in progress' && owner === null) {
     // Signals change 7 (B914): a claim that names its minutes keeps them as the take's fixed record too.
-    const claimed = ordered(said(put(put(copy(item), 'Owner', w.who), 'Taken for', minutes === null ? null : takenForLine(minutes)), w, 'claimed (in progress)'))
+    const claimed = ordered(said(put(put(copy(item), 'Owner', w.who), 'Taken for', minutes === null ? null : takenForLine(minutes)), w, CLAIM_WORDS))
     const done = await save(claimed, found.text, w)
     return done.ok ? changed(claimed, undefined, { title: valueOf(claimed, 'Title') }) : done
   }
@@ -2494,7 +2494,8 @@ async function refineByAdvice(stepId, asks, w) {
   const found = await load(stepId, w, { kind: ['step'] })
   if (!found.ok || CLOSED_STEP.includes(stateOf(found.item))) return null
   const questions = blockQuestions(found.item)
-  const sentBefore = (found.item.sections.get('History') ?? []).some(one => one.includes(SENT_BACK))
+  // B1715 (entry 24): the board's own line, by its first words (autopilot.mjs `isSentBackLine`), never a quote.
+  const sentBefore = (found.item.sections.get('History') ?? []).some(isSentBackLine)
   const took = []
   let back = false
   for (const ask of asks) {
@@ -3210,8 +3211,14 @@ const LINE_CLOSED = ['done', 'dropped']
 export const lineSwitchOf = (workDir, read = readStore) => async () => lineIsOn(await read(workDir))
 /** chat 1's go as quoted: its words and its time (HH:MM). */
 const GO_TIME = /\b\d{1,2}:\d{2}\b/
-const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
-const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => INTO_LINE_AT.exec(String(one))?.[1]).filter(Boolean).at(-1) ?? '')
+/**
+ * B1715 (entry 17): when the step went into the go-live line, from the line its worker's `line` call writes ("In the go-live line since
+ * <minute> (go: <chat 1's go words>; place <n>)", goliveLine.mjs `inLineWords`), read from the start of its words to their end
+ * (reportLines.mjs `ownWordsOf`); never the words quoted in a checkpoint, a hold or a why. Failing would look like: a quote gives
+ * another time for how long the step waited in the line; or a real entry's time not seen.
+ */
+const INTO_LINE_AT = new RegExp(`^${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d) \\(go: .*; place \\d+\\)$`)
+export const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => ownWordsOf(one, INTO_LINE_AT)?.[1]).filter(Boolean).at(-1) ?? '')
 
 /**
  * P3: the builder puts its reviewed board branch in the go-live line (`id`, `branch`, `head`, `go`: chat 1's go words and time, and
@@ -6168,11 +6175,15 @@ const sinceOf = value => (typeof value === 'number' ? value : typeof value === '
 /** "HH:MM" of a time on this PC's clock. */
 const clock = ms => stamp(ms).slice(11)
 
-/** When a step was done: its last History move to done, else its Since while it is done; NaN when it is not done. */
-function doneAtOf(step) {
+/**
+ * When a step was done: its last History move to done, else its Since while it is done; NaN when it is not done. B1715 (entry 19): the
+ * move as the line's own words (reportLines.mjs `doneMoveAt`, the one rule), never "→ done" in a checkpoint or a why. Failing would look like: a fixed
+ * incident's "old case still standing" counted from a later quote (a new case read as the old one), or from its Since.
+ */
+export function doneAtOf(step) {
   if (step === undefined || stateOf(step) !== 'done') return Number.NaN
-  const moved = (step.sections?.get('History') ?? []).findLast(entry => /→ done\b/.test(entry))
-  const at = sinceMs(moved?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/)?.[1])
+  const moved = (step.sections?.get('History') ?? []).map(doneMoveAt).findLast(one => one !== null)
+  const at = sinceMs(moved ?? '')
   return Number.isFinite(at) ? at : sinceMs(valueOf(step, 'Since'))
 }
 

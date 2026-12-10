@@ -96,7 +96,7 @@ import { recheckText, roundText, roundsNow } from './src/rounds.mjs'
 import { cpuOff } from './src/testApps.mjs'
 import { editStep, settleByBoard } from './src/tick.mjs'
 import { editThread, fixesToTell, strandedToTell } from './src/brainstorm.mjs'
-import { CLASH, brainstormClickOf, clickIdOf, clickLedger, movedOn, oneClick, retryClick } from './src/clicks.mjs'
+import { CLASH, brainstormClickOf, clickIdOf, clickLedger, hhmm, movedOn, oneClick, retryClick } from './src/clicks.mjs'
 import { addDoneWhenStep, addPartStep, changeGoalsFile, editGoals, keepGoalWords, setBackup, setGoalSteps } from './src/goalsWrite.mjs'
 import { parseGoals } from './src/goals.mjs'
 import { activityFor, askToStep, missingToSteps, stepMadeFrom } from './src/goalSteps.mjs'
@@ -159,7 +159,7 @@ import { stillTruePass } from './src/stillTrue.mjs'
 import { HANDOVER_COMMAND, envelopesOf, onSequence, outcomeOf, stagesOf } from './src/work/handover.mjs'
 import { addStages, closeClearOnly, deliverAndPass, handOut, handOver, handoverPass, inTurn as handoverTurn, settle as settleEnvelope } from './src/work/handoverBoard.mjs'
 import { coalesce } from './src/work/again.mjs'
-import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
+import { REFUSED_MS, SUPERVISOR_RULES, SUPERVISOR_RULE_KEYS, claimFileOf, claimPorts, closeLeaked, closeWordsIn, createSupervisor, incidentCards, loopGate, loopOwner, owedStretch, replacesOnGain, syncPorts, syncRuns, tokensOfTurn, wordJudge } from './src/supervisor/index.mjs'
 import { FILES as WORKTREE_FILES, cleanLeftover, stepLeftovers } from './src/work/worktrees.mjs'
 import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
@@ -169,7 +169,7 @@ import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } f
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
-import { dismissCopied, fileStore, isLate, memoryStore, outboxKnown, outboxNow, tick } from './src/store.mjs'
+import { UNREAD, dismissCopied, fileStore, isLate, memoryStore, outboxKnown, outboxNow, tick, unreadWhy } from './src/store.mjs'
 import { loads, readVersion } from './src/version.mjs'
 import { activePages, blockersOf, reportedNotLogged, selfUpdater } from './src/selfUpdate.mjs'
 import { findGameFile } from './src/gameFile.mjs'
@@ -1087,7 +1087,21 @@ async function main(args) {
   const LOOP_CLAIM = LOOP_LOCK === null ? null : claimFileOf(LOOP_LOCK)
   /** Set below, where the stores and the bridge note are: what this process does when it gains the loops. */
   let gainedLoops = async () => {}
-  const ownsLoops = LOOP_LOCK === null ? async () => true : loopGate({
+  /**
+   * B1721: the files the start could not read and that a write of the board could send something twice or lose something over
+   * (`[{ file, code, since }]`): the store's outbox and history (src/store.mjs `unread`), and the rest of the start's files (`readStartFiles`, `owedFiles`).
+   * Set below, where the store is. While any is owed, the start counts as a failed gain: the loops wait (loopGate `isOwed`) and every
+   * write of the page and the chats gets a 409 with these words (`mayWrite`), until gainedLoops reads them all.
+   */
+  let owedNow = () => []
+  const owedWhy = () => unreadWhy(owedNow())
+  /** B1721: a failed gain because a file is not read yet shows as the loop "start-read" (gainedLoops), not as a fault of the lock. */
+  const lockFailed = error => {
+    if (error?.code !== UNREAD) loops.failed('loop-lock', error)
+  }
+  // B1721: a board without the lock (a copy that only shows, a project of none) runs the loops at once, but also not before its owed read.
+  const ownsLoops = LOOP_LOCK === null ? loopGate({ owner: async () => true, now: clock, isOwed: () => owedNow().length > 0, onGained: gain => gainedLoops(gain), onFailed: lockFailed }) : loopGate({
+    isOwed: () => owedNow().length > 0,
     owner: loopOwner({
       read: () => readFile(LOOP_LOCK, 'utf8'),
       write: async text => {
@@ -1109,8 +1123,9 @@ async function main(args) {
       now: clock,
     }),
     now: clock,
-    onGained: () => gainedLoops(),
-    onFailed: error => loops.failed('loop-lock', error),
+    // B1721 round 3 (chat 1's check): the gate's `{ afterOther }` goes through, so a gain after another's hold reads its files.
+    onGained: gain => gainedLoops(gain),
+    onFailed: lockFailed,
     // 2026-11-13: a good heartbeat ends the failure (a rename refused once at 20:59 showed as failing for over an hour).
     onSucceeded: () => loops.succeeded('loop-lock'),
   })
@@ -1874,7 +1889,7 @@ async function main(args) {
     // The review of 2026-11-02 (3): as the wake pass, never while the board ends, never where another board process of the
     // project runs the loops, and never while the person pauses the chats (the resume wakes them).
     if (isClosing) return { ok: false, status: 503, why: 'The board restarts: try again in a moment.' }
-    if (!(await ownsLoops())) return { ok: false, status: 409, why: 'Another board process of this project wakes the chats: use its page.' }
+    if (!(await ownsLoops())) return { ok: false, status: 409, why: owedWhy() ?? 'Another board process of this project wakes the chats: use its page.' }
     const state = await readState()
     if (isHolding(state.pause) || state.pause?.state === 'resuming') return { ok: false, status: 409, why: 'You paused the chats: Resume all wakes them.' }
     const chat = typeof body?.chat === 'string' ? body.chat : ''
@@ -2214,6 +2229,20 @@ async function main(args) {
   // Reactive board, brief P4a: one click is one server action. The click's record (data/clicks.jsonl) holds its word's id or
   // `not sent: <why>, HH:MM`; its one line in the actions log carries the click id (src/clicks.mjs).
   const clicks = clickLedger({ file: isDemo || isShowOnly || workWriters === null ? null : join(HERE, 'data', 'clicks.jsonl') })
+  /**
+   * B1721 round 2 (chat 1's review, 2): the clicks not sent, for the state. A clicks record that can't be read is owed (the loops and the
+   * writes wait for it) and counts as none here, so the state, and with it "can't read its messages", still shows.
+   */
+  const clicksUnsentNow = async state => {
+    try {
+      // Not while a start file is owed: an outbox not read would say a click's word moved on, and that would be written.
+      if (owedNow().length === 0) await clicks.settle(one => movedOn(one, state, store.outbox()), clock())
+      return await clicks.unsent()
+    } catch (error) {
+      owe(join(HERE, 'data', 'clicks.jsonl'), typeof error?.code === 'string' ? error.code : 'not readable')
+      return []
+    }
+  }
   const logClick = actionsFile === null ? null : entry => keepPersonAction(actionsFile, entry, clock())
   const sayLine = value => String(value ?? '').replace(/\s+/g, ' ').trim()
   /** What input a click id was for: the body without the id (the same id with another input is refused). */
@@ -2386,13 +2415,40 @@ async function main(args) {
    * null when it could not be read or kept aside (`why`).
    */
   const setAside = []
-  /** B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. */
-  const kept = async (file, parse = JSON.parse, report = null) => {
+  /**
+   * B1721: the start's files (`readStartFiles`, DESIGN.md "A start that can't read its messages") other than the store's that the start could not read, by name (`{ code,
+   * since }`), until the owed read (gainedLoops) reads them. A file that is there but can't be read is never taken for an empty one.
+   */
+  const owedFiles = new Map()
+  /** B1721: notes the read of one of the start's files: owed while it fails (`code`, the first failure's time kept), else no longer. */
+  const owe = (file, code) => {
+    const name = basename(file)
+    if (code === null) owedFiles.delete(name)
+    else if (owedFiles.has(name)) owedFiles.get(name).code = code
+    else owedFiles.set(name, { code, since: clock() })
+  }
+  owedNow = () => [...(store?.unread?.() ?? []), ...[...owedFiles].map(([file, one]) => ({ file, ...one }))]
+  /**
+   * B406: a kept data file as the board reads it at its start (src/write.mjs, readKept); what it starts without is noted. B1721: one
+   * of the start's files (`isOwed`) that could not be read is owed instead (the loops wait for it), never noted as started without.
+   */
+  /**
+   * B1721: the rounds and the refine gate, read at the start and at each gain (`readStartFiles`), one read: a file that can't be read
+   * is owed and what was known stays.
+   */
+  const readRoundFiles = async () => {
+    const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
+    const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
+  }
+  const kept = async (file, parse = JSON.parse, report = null, { isOwed = false } = {}) => {
     const read = await readKept(file, clock(), undefined, { parse })
     // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
     report?.({ missing: read.missing === true })
+    if (isOwed) owe(file, typeof read.code === 'string' ? read.code : null)
     if (read.setAside !== null) setAside.push({ file: basename(file), aside: basename(read.setAside), why: null })
-    else if (read.unread !== null) setAside.push({ file: basename(file), aside: null, why: read.unread })
+    else if (read.unread !== null && !(isOwed && typeof read.code === 'string')) setAside.push({ file: basename(file), aside: null, why: read.unread })
     return read.value
   }
   // B185: how long the tasks really took, read from the workers' transcripts and kept in the data folder, with the
@@ -2446,8 +2502,8 @@ async function main(args) {
       if (!isShowOnly) await closeClearOnly(store, clock()).catch(error => loops.failed('clear-only-sweep', error))
       // B406: a file torn by a restart or a power cut is set aside, and the board starts without it (the page says so).
       finishedSeen = await kept(FINISHED_FILE)
-      roundsKept = await kept(ROUNDS_FILE)
-      refineKept = await kept(REFINE_FILE)
+      // B1721: a round that was due, or the refine gate's first step, read as none would lose a round or a step's word: owed instead.
+      await readRoundFiles()
       taskTimes = await kept(TASK_TIMES_FILE) ?? taskTimes
     } else {
       // The history of the board that is running; this one records nothing and keeps what is sent in memory.
@@ -2542,9 +2598,13 @@ async function main(args) {
   const OUTCOMES_FILE = join(HERE, 'data', 'wake-outcomes.jsonl')
   const savedWakes = bridgeKey === null || isShowOnly ? null : await readWakes(WAKES_FILE, clock())
   if (savedWakes?.setAside != null) setAside.push({ file: basename(WAKES_FILE), aside: basename(savedWakes.setAside), why: null })
+  // B1721: one that could not be read is owed (a chat could be woken twice on an empty record, and its next change would replace it).
+  else if (typeof savedWakes?.code === 'string') owe(WAKES_FILE, savedWakes.code)
   else if (savedWakes?.unread != null) setAside.push({ file: basename(WAKES_FILE), aside: null, why: savedWakes.unread })
   const wakes = savedWakes?.record ?? emptyWakes()
-  const wakesSave = savedWakes === null ? null : wakesSaver({ file: WAKES_FILE, record: wakes, onError: error => loops.failed('wakes-file', error), onSaved: () => loops.succeeded('wakes-file') })
+  // B1721: never written while it is owed: the record meanwhile stands on none of the file's spells; the owed read puts the file's in.
+  const wakesWrite = (file, text) => (owedFiles.has(basename(WAKES_FILE)) ? Promise.reject(new Error(`not written: ${basename(WAKES_FILE)} is not read yet`)) : writeUnflushed(file, text))
+  const wakesSave = savedWakes === null ? null : wakesSaver({ file: WAKES_FILE, record: wakes, write: wakesWrite, onError: error => loops.failed('wakes-file', error), onSaved: () => loops.succeeded('wakes-file') })
   // B767: what each chat's mod said its code may do at its last claim of the hands (`{ can, at, mod, since }` by name; T14:
   // with its mod's version, null for none said; change 4: `since`, when its claims began, for decision 8's "new sender").
   const codeClaims = new Map()
@@ -2687,10 +2747,12 @@ async function main(args) {
   const settings = parseDesignSettings(kindsFile === null ? '' : await readFile(kindsFile, 'utf8').catch(absentAs('')).catch(error => { loops.failed('design-kinds', error); return '' }))
   assetSecondsNow = () => settings.seconds
   // B198: new ideas go into the project's picture folder.
+  const IDEAS_FILE = join(HERE, 'data', 'ideas.json')
   const ideas = isDemo ? ideasOver((await import('./fixtures/demo.mjs')).demoIdeas(clock()), undefined, { pictures: config.pictureRoots[0] })
     // B406: a torn ideas file is set aside like the other data files, never written over with no ideas in it; a board
     // showing another's history reads its own as it is.
-    : await ideasFile(join(HERE, 'data', 'ideas.json'), { pictures: config.pictureRoots[0], ...(historyFrom === undefined ? { kept: await kept(join(HERE, 'data', 'ideas.json')) } : {}) })
+    // B1721: one that can't be read is owed: the ideas are none meanwhile and nothing is written over the file until it is read.
+    : await ideasFile(IDEAS_FILE, { pictures: config.pictureRoots[0], ...(historyFrom === undefined ? { kept: await kept(IDEAS_FILE, undefined, null, { isOwed: true }), unread: owedFiles.get('ideas.json')?.code ?? null } : {}) })
   const codex = isDemo ? null : await findCodex({ given: settings.codex })
   // T9.3 part 1 (spec 2026-10-25): whether the provider of each kind of asset can work now (src/providers), checked at
   // the start and every 10 minutes, not at every refresh; the state carries the last answer. The demo has none.
@@ -2989,7 +3051,7 @@ async function main(args) {
     const cause = tracer === null ? null : slowCause(tracer.lines(), { from: clock() - 10 * 60_000, pc: pcBusy.latest(), stalls: stalls.recent() })
     const whole = { ...state, slowCause: cause === null ? null : { ...cause, build: builder.lastWay() ?? 'thread' }, spending: { periods: { ...Object.fromEntries([1, 7, 30, null].map(days => [days ?? 'all', spending.summary(days)])), today: spending.summary((Date.now() - new Date().setHours(0, 0, 0, 0)) / 86400000) } }, isDemo, project, rounds, name: config.name, hasGame: isDemo || hasGame, appMoved: isDemo ? null : config.appMoved ?? null, setAside: shownAside,
       // T5.2 A7: the project keys config.json still holds while the project's settings file is in use (ignored: the amber line).
-      settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: (await clicks.settle(one => movedOn(one, state, store.outbox()), clock()), await clicks.unsent()) }
+      settingsIgnored: isDemo || typeof config.settingsFile !== 'string' ? null : { file: basename(config.settingsFile), keys: config.settingsIgnored ?? [] }, check: checker?.view() ?? null, clicksUnsent: await clicksUnsentNow(state) }
     mark.busy('after', performance.eventLoopUtilization(afterFrom).active)
     return whole
   }
@@ -3362,6 +3424,8 @@ async function main(args) {
   const saveLog = async (body, checked, state) => {
     if (chatLogs === null) return { ok: false, status: 503, why: 'This board keeps no chat logs.' }
     // B529: the journal is written by the board process that runs the loops only
+    // B1721: the real reason while the start's read is owed.
+    if (owedNow().length > 0) return { ok: false, status: 503, why: `${owedWhy()}: try again in a moment.` }
     if (LOOP_LOCK !== null && !(await ownsLoops())) return { ok: false, status: 503, why: `Another board process of this project keeps the chat logs${await loopHolderPort().then(port => (port === null ? '' : ` (port ${port})`))}: try again in a moment.` }
     lastLogAt = clock()
     loggedAt.set(String(checked.chat), lastLogAt)
@@ -4094,7 +4158,7 @@ async function main(args) {
       // Light state (2026-10-31): the finished steps go light to the page (src/state.mjs lightState); `step` gives one whole.
       return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { commit: running, since: startedAt, ...(await versionNow()), canRestart, selfUpdate: updateShown },
         // Signals change 1: the board's own clock, its work loop's last run, a restart on its way, and why it was off.
-        board: boardView({ now: clock(), startedAt, aliveAt: store.aliveAt?.() ?? null, leaving, waiting: updateShown?.state === 'waiting' ? updateShown : null, lastStop: lastStopOf(store.startedGap ?? null, startedAt) }), mod: await modNow(),
+        board: { ...boardView({ now: clock(), startedAt, aliveAt: store.aliveAt?.() ?? null, leaving, waiting: updateShown?.state === 'waiting' ? updateShown : null, lastStop: lastStopOf(store.startedGap ?? null, startedAt) }), unread: owedNow() }, mod: await modNow(),
         // Shut down: the shutdown on its way (`{ at, until, isNow }`), and whether this board can be shut down from the page.
         shutdown: shutdownView(shutdown), canShutdown: !isDemo && !isShowOnly,
         // B320: where the New project button suggests a new project's folder, and whether this board makes one.
@@ -4143,6 +4207,8 @@ async function main(args) {
     // B529: a board process that does not run the loops takes no write of its page: its words would wait in an outbox
     // no chat takes from. It names the page of the one that runs them.
     mayWrite: async () => {
+      // B1721: a board that could not read its start's files takes no write: the real reason, not another board's.
+      if (owedNow().length > 0) return `${owedWhy()}: try again in a moment.`
       if (LOOP_LOCK === null || await ownsLoops()) return null
       const port = await loopHolderPort()
       return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${HOST}:${port}/`}.`
@@ -5325,22 +5391,138 @@ async function main(args) {
   // outbox and the notes of what was sent and seen), so it sends nothing twice and writes no old state over a new
   // one, and the mod finds it at once.
   // B529: and the journal of the chat logs, whose open logs it finishes (a holder that died left them).
-  gainedLoops = async () => {
-    await store.reload?.()
+  // B1721: and every file of the start (`readStartFiles`, the one list): the start's read that failed is owed, and is this read.
+  const REQUESTS_FILE = join(HERE, 'data', 'work-requests.json')
+  const CLICKS_FILE = join(HERE, 'data', 'clicks.jsonl')
+  const CHAT_LOGS_FILE = join(HERE, 'data', 'chat-logs.json')
+  /** B1721: a read of one of the start's files through its keeper's own load (`load()` throws when it can't be read): owed while it fails. */
+  const loadOwed = async (file, load) => {
+    try {
+      await load()
+      owe(file, null)
+    } catch (error) {
+      owe(file, typeof error?.code === 'string' ? error.code : 'not readable')
+    }
+  }
+  /**
+   * B1721: the files read only at their first use (the work calls' answers, the clicks, the journal of the chat logs), read at the
+   * start, so one that can't be read is owed before anything uses it.
+   */
+  const readLazyFiles = async () => {
+    if (isDemo || historyFrom !== undefined) return
+    await loadOwed(REQUESTS_FILE, () => requests.reload())
+    if (!isShowOnly && workWriters !== null) await loadOwed(CLICKS_FILE, () => clicks.load())
+    if (chatLogs !== null) await loadOwed(CHAT_LOGS_FILE, async () => {
+      await chatLogs.reload()
+      await chatLogs.load()
+    })
+  }
+  /**
+   * B1721: reads every file of the start but the store's into the memory again: at each gain (the board that ran the loops wrote
+   * them last, so what this one read at its start is old) and as the start's owed read. A file that can't be read changes nothing
+   * of what is known, and is owed: the gain fails, so nothing writes over it, and the next check reads it again.
+   */
+  const readStartFiles = async ({ afterOther = false } = {}) => {
+    if (isDemo || historyFrom !== undefined) return
+    await readRoundFiles()
+    // Round 2 (chat 1's review, 1): the ideas and the wake record are read again only when owed, or after another process's hold
+    // (src/supervisor/loop.mjs `replacesOnGain`); a gain of its own (one failed lock check) keeps what this process holds. Round 3:
+    // the ideas merge (src/ideas.mjs `reread`: one being made or not on file stays); the wake record: the file first, and it wins.
+    if (typeof ideas.reread === 'function' && replacesOnGain({ isOwed: owedFiles.has(basename(IDEAS_FILE)), afterOther })) {
+      const value = await kept(IDEAS_FILE, undefined, null, { isOwed: true })
+      if (!owedFiles.has(basename(IDEAS_FILE))) ideas.reread(value)
+    }
+    const readsWakes = wakesSave !== null && replacesOnGain({ isOwed: owedFiles.has(basename(WAKES_FILE)), afterOther })
+    // A gain of its own: a change not saved yet (the saver waits a moment, or its save failed) is saved; the file is not read.
+    if (wakesSave !== null && !readsWakes) await wakesSave.flush()
+    if (readsWakes) {
+      // Round 3 (chat 1's check, 2): the file first, never this process's record written over the other's before it is read.
+      const read = await readWakes(WAKES_FILE, clock())
+      if (typeof read.code === 'string') owe(WAKES_FILE, read.code)
+      else {
+        owe(WAKES_FILE, null)
+        if (read.setAside !== null) setAside.push({ file: basename(WAKES_FILE), aside: basename(read.setAside), why: null })
+        // A change of its own not saved yet: the file wins (no merge of spells is simple), and one line names what goes.
+        if (!wakesSave.isSaved()) console.error(`Wake record: the change this board had not saved yet is dropped, the other board's file wins (${wakesDiff(wakes, read.record)}).`)
+        // In place: the wake pass and the state hold this object.
+        for (const key of Object.keys(wakes)) delete wakes[key]
+        Object.assign(wakes, read.record)
+        wakesSave.forget()
+        if (Number.isFinite(wakes.courierAt) && !(lastCourierAt > wakes.courierAt)) lastCourierAt = wakes.courierAt
+      }
+    }
+    await readLazyFiles()
+  }
+  /** B1721 round 3: what a wake record has that another has not, in a few words: the chats whose spells differ, and the facts. */
+  const wakesDiff = (mine, theirs) => {
+    const chats = [...new Set([...mine.wakes.keys(), ...theirs.wakes.keys()])].filter(chat => JSON.stringify(mine.wakes.get(chat) ?? null) !== JSON.stringify(theirs.wakes.get(chat) ?? null))
+    const facts = Object.keys(mine).filter(key => key !== 'wakes' && JSON.stringify(mine[key] ?? null) !== JSON.stringify(theirs[key] ?? null))
+    return [chats.length === 0 ? null : `chats ${chats.join(', ')}`, facts.length === 0 ? null : facts.join(', ')].filter(Boolean).join('; ') || 'nothing that differs'
+  }
+  /** B1721: the start's read was owed and works now: Main gets one line (`since` the first failure, `owed` what failed). */
+  const tellMainRead = async (owed, since) => {
+    const now = clock()
+    // Round 2 (chat 1's review, 4): a state that can't be read now is no "no main chat": the gain fails and the line is tried again.
+    const main = await readState().then(state => state?.restart?.main ?? null, error => {
+      loops.failed('start-read-line', error)
+      throw Object.assign(new Error(`Main's line waits: the state could not be read (${error?.message ?? error})`), { code: UNREAD })
+    })
+    const text = `Note from the worker board: it could not read its messages (${owed.map(one => `${one.file}, ${one.code}`).join('; ')}) from ${hhmm(since)} to ${hhmm(now)} (${Math.max(1, Math.round((now - since) / 60_000))} min). It sent and wrote nothing meanwhile, and goes on now. Please tell chat 1.`
+    console.error(text)
+    if (main === null) return
+    loops.succeeded('start-read-line')
+    await store.sayKept([{ id: randomBytes(8).toString('hex'), at: now, to: main, text, state: 'waiting' }])
+  }
+  /** B1721: whether the start-up check ran; one whose start's read was owed runs it once the read works. */
+  let startChecked = false
+  /**
+   * B1721: the stretch in which a file was owed, for Main's one line once every file is read: since its first failure, with every file
+   * that failed in it (by name, its last code). A file may come free and be held again meanwhile (a virus scanner after the holder):
+   * the stretch ends only once all are read.
+   */
+  const owedSpan = owedStretch()
+  const noteOwed = () => owedSpan.note(owedNow())
+  gainedLoops = async ({ afterOther = false } = {}) => {
+    // Chat 1's last check: before the first await of a gain after another's hold, no wake save of this process's older record may
+    // still start or run: it would land over the other's file before readStartFiles reads it.
+    if (afterOther) await wakesSave?.pause()
+    noteOwed()
+    let failure = null
+    try {
+      await store.reload?.()
+    } catch (error) {
+      failure = error
+    }
+    await readStartFiles({ afterOther })
+    noteOwed()
+    if (owedNow().length > 0) {
+      const error = Object.assign(new Error(`${owedWhy()} (since ${hhmm(owedSpan.since())})`), { code: UNREAD })
+      loops.failed('start-read', error)
+      throw error
+    }
+    if (failure !== null) throw failure
+    const wasOwed = owedSpan.open()
+    if (wasOwed) loops.succeeded('start-read')
+    // Round 2 (chat 1's review, 4): the stretch ends only once its line is said; a line that could not be made keeps it for the next gain.
+    if (await owedSpan.end(({ since, files }) => tellMainRead(files, since))) {
+      // The lone-clear sweep the start could not run on an outbox it had not read.
+      if (!isShowOnly) await closeClearOnly(store, clock()).catch(error => loops.failed('clear-only-sweep', error))
+    }
     finishedSeen = await kept(FINISHED_FILE)
-    roundsKept = await kept(ROUNDS_FILE)
-    refineKept = await kept(REFINE_FILE)
     taskTimes = await kept(TASK_TIMES_FILE) ?? taskTimes
     await spending.load()
     readState.reset()
-    if (chatLogs !== null) {
-      await chatLogs.reload()
-      void chatLogs.resume().catch(error => loops.failed('chat-logs', error))
-    }
+    if (chatLogs !== null) void chatLogs.resume().catch(error => loops.failed('chat-logs', error))
     // 2026-11-13 (chat 1): the FIRST try alone is waited for (the note is there for the chats before the loops run, as before); the
     // tries after a refusal run on their own, so a lasting refusal holds the loops' gain no more than one write.
     await claimBridge()
+    if (wasOwed && !startChecked && checker !== null) {
+      startChecked = true
+      void readState().then(() => checker.start('start')).catch(error => console.error(`Check: ${error.message}`))
+    }
   }
+  // B1721: read before the server answers, so a file that can't be read is owed before any call uses it.
+  await readLazyFiles()
   // Signals change 5: the port was held since the start (`holdPort`); from here the board's own server answers, and the
   // keeper hears that this board is up: only a board that was up is started again after a crash.
   held.serve(server)
@@ -5356,10 +5538,15 @@ async function main(args) {
       // The first try alone (chat 1): the note is written before the start goes on (the tests read it right after the start), and a
       // lasting refusal holds the start no more than one write; the tries after it run on their own.
       if (owns) await claimBridge()
+      // B1721: a start whose read is owed says so, never that another board runs the loops.
+      else if (owedNow().length > 0) console.error(`The worker board: ${owedWhy()}. It shows the page, and sends and writes nothing until it has read them.`)
       else console.error('Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.')
     }
     // The start-up check (2026-11-05): once, when the first state can be read; it does not wait for the board's other looks.
-    if (owns && checker !== null) void readState().then(() => checker.start('start')).catch(error => console.error(`Check: ${error.message}`))
+    if (owns && checker !== null) {
+      startChecked = true
+      void readState().then(() => checker.start('start')).catch(error => console.error(`Check: ${error.message}`))
+    }
     // B319: listening, it keeps its port and games' range for its project in the PC's list of boards.
     if (isHome && historyFrom === undefined) await register().catch(error => console.error(`The list of boards could not be written: ${error.message}`))
     console.log(`Worker board: http://${HOST}:${config.port}/${isDemo ? '  (demo data)' : historyFrom === undefined ? '' : '  (shows another board\'s history, records none)'}`)
@@ -5417,6 +5604,8 @@ async function main(args) {
     const look = () => isClosing ? Promise.resolve() : loops.single('look', () => ownsLoops().then(async owns => {
       // B488: a board process that does not run the loops reads what the one that does has written, and shows it.
       if (!owns) {
+        // B1721 round 2 (chat 1's review, 5): an owed read this reload pays is noted first, so the gain later still says it to Main.
+        noteOwed()
         // B1717: a file that could not be read keeps what was known and shows in this loop; what was read is shown all the same.
         try {
           await store.reload?.()
