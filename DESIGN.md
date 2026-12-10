@@ -2144,7 +2144,8 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   B580: a branch named at the take that no repository has or ever had (every repository answered, none has a trace)
   counts as no branch of its own, so such a step is checked by its files too; a git that does not answer never does. The
   review of B363: work merged on a repository's base branch itself passes without "branch gone" ("worked on main
-  itself"). Worktree clean-up (2026-10-24): the check also confirms that no worktree of the step is left: none of
+  itself"). B1833: a step with no branch of its own (Branch none, None, `-` or empty: src/work/noBranch.mjs) whose merged
+  commit a repository holds passes with "worked with no branch of its own", never "branch gone". Worktree clean-up (2026-10-24): the check also confirms that no worktree of the step is left: none of
   that repository on the step's branch, none of a repository the board knows named for the step (its id as a whole in
   the folder's name, `game-b12`), and no folder of one in the project folder (empty, or holding a `.git` file, or named
   `<repository's folder>-...`); a result check's own `check-b<id>` folders are left to `checked`. Each leftover is one
@@ -7114,7 +7115,7 @@ makes the outcome: each fact is `pass`, `warn`, `back` or `fail` (`ACTIONS`), an
 
 | Kind | Told by | Evidence that proves it finished | What the report names | Short evidence: the board's action |
 |---|---|---|---|---|
-| `merged` | a `merged` commit a repository the board knows holds (several commits: each in its repository) | in every repository of the commits: its base equals its remote, the step's branch is gone (local and remote), no worktree of the step left; a result | the commit(s) in `merged` (one per repository, space between), what the person gets | base differs from its remote: **fail** (the repair `base-equal` checks again by itself once equal); branch or worktree left, a named commit no repository holds: **back**; git silent: **fail** |
+| `merged` | a `merged` commit a repository the board knows holds (several commits: each in its repository) | in every repository of the commits: its base equals its remote, the step's branch is gone (local and remote; a step with none: "worked with no branch of its own", B1833), no worktree of the step left; a result | the commit(s) in `merged` (one per repository, space between), what the person gets | base differs from its remote: **fail** (the repair `base-equal` checks again by itself once equal); branch or worktree left, a named commit no repository holds: **back**; git silent: **fail** |
 | `branch` | no commit named; the step's branch is, or was (reflog, remote), in one repository, and merged | as `merged`, in that repository | what the person gets (the commit is better) | as `merged` |
 | `unmerged` | the step's own branch, or a branch whose commits name the step, or one that adds the files the report names, is not merged into its base | none: it is not finished | - | **back**: "not merged: Your work for B<id> is on branch <name> (<n> commits) but not on <base>: merge it into <base>, then report again." (the repair `merged-now` checks again by itself once the branch is merged or gone) |
 | `outside` | no branch of its own (none, the base, or one no repository ever had: B580), no commit a repository holds, and a file it names is there outside every repository | a file the result or Touches names is there, outside every repository | `merged` none; the files by their paths in the project | none there, a file in a repository, no file named: **back**; a Touches path or a path in the prose not there beside one that is: **warn** |

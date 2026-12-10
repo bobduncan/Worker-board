@@ -10,6 +10,10 @@ import { compactingAt, latestTurnStart } from '../chatReport.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { keptRecapWaitOf, waitsOnOf } from './waitsOn.mjs'
 import { assetWaitOf } from './assetWait.mjs'
+import { isNoBranch } from './noBranch.mjs'
+
+/** B1833: a held step's own branch for the resume and the mod, or null when it names none (`None`, `-` too: noBranch.mjs). */
+const ownBranchName = branch => (isNoBranch(branch) ? null : String(branch).trim())
 
 export const PAUSE_FILE = 'pause.json'
 export const PAUSE_STATES = ['pausing', 'resuming', 'running']
@@ -144,7 +148,7 @@ export function holdersOf(items, prefix = '') {
   const byId = (a, b) => a.localeCompare(b, 'en', { numeric: true })
   return [...(items?.values?.() ?? [])]
     .filter(item => valueOf(item, 'Kind') === 'step' && HELD.includes(valueOf(item, 'State')) && (valueOf(item, 'Owner') ?? '') !== '')
-    .map(item => ({ id: valueOf(item, 'Id'), owner: valueOf(item, 'Owner'), state: valueOf(item, 'State'), checkpoint: checkpointOf(item), branch: valueOf(item, 'Branch') ?? null, history: historyOf(item) }))
+    .map(item => ({ id: valueOf(item, 'Id'), owner: valueOf(item, 'Owner'), state: valueOf(item, 'State'), checkpoint: checkpointOf(item), branch: ownBranchName(valueOf(item, 'Branch')), history: historyOf(item) }))
     .sort((a, b) => byId(a.id, b.id))
     .map(({ id, owner, ...rest }) => {
       const name = String(owner).trim()
