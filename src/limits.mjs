@@ -324,6 +324,12 @@ const stopLevel = (kind, { weekStopAt, fiveHourStopAt }) => {
  * whose reading it is (the app writes a switch to its file some seconds late, B1273).
  */
 export const SETTLE_MS = MIN
+/**
+ * B1869 (F158): the app writes a usage sample a moment after a window's reset still with the old window's figure (0.4 s after the 13:20
+ * reset of 2026-12-10, at 100%). A figure that names no reset of its own, taken less than this long after a reset named for the same
+ * account, belongs to the window that ended there (`limitOf`'s endOf). Not SETTLE_MS: that is the account's settle, one minute.
+ */
+export const RESET_SETTLE_MS = 5_000
 /** B1725 point 1: how long a window lasts at most: a figure whose reset nobody read counts this long after it was read, no longer. */
 export const WINDOW_MS = Object.freeze({ fiveHour: FIVE_HOURS, week: WEEK })
 /** B1725 point 6: a kept reading older than this goes. */
@@ -415,7 +421,12 @@ function limitOf(kind, { readings, stops, seen, now, warnAt, stopAt, minutes }) 
   /** When a figure's window ends, and whether that time was read (`known`) or is a window's length after it. */
   const endOf = one => {
     if (inWindow(one.resetsAt, one.at)) return { at: one.resetsAt, known: true }
-    const named = figures.filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, one.at)).map(other => other.resetsAt)
+    // B1869 (F158): a figure with no reset of its own, taken within RESET_SETTLE_MS after a reset the same account named, is the old window's.
+    const ended = one.resetsAt !== null ? [] : figures
+      .filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, other.at) && other.resetsAt <= one.at && one.at - other.resetsAt < RESET_SETTLE_MS)
+      .map(other => other.resetsAt)
+    if (ended.length > 0) return { at: Math.max(...ended), known: true }
+    const named =figures.filter(other => isSame(other.account, one.account) && inWindow(other.resetsAt, one.at)).map(other => other.resetsAt)
     return named.length > 0 ? { at: Math.max(...named), known: true } : { at: one.at + span, known: false }
   }
   const isLow = one => (one.isNone === true ? kind === 'fiveHour' : one.isAppStop !== true && one.used < stopAt)
