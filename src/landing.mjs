@@ -373,16 +373,33 @@ export function takeLock(file, { by, branch, pid, now = Date.now(), staleMs = ST
 /**
  * The lock's heartbeat: gives the lock a new time (`at`) at each phase of a landing, so a live landing never looks stale. Only the
  * holder refreshes: `{ ok: true, token }` with the new token, or `{ ok: false, why }` when the lock is gone or another landing took it.
+ * F156 (a): the new time goes in by a rename over the lock, which Windows refuses (EPERM, EACCES, EBUSY) while another process holds
+ * the lock open for a read (the board's watcher, a test polling the phase): it tries again, as releaseLock does, and a temp file
+ * left by the last try is removed. `rename` is the tests' seam.
  */
-export function refreshLock(file, token, now = Date.now(), phase = null) {
+export function refreshLock(file, token, now = Date.now(), phase = null, { rename = renameSync } = {}) {
   const holder = lockHolder(file, now)
   if (holder === null) return { ok: false, why: 'the landing lock is gone' }
   if (holder.pid !== token.pid || holder.at !== token.at) return { ok: false, why: `the landing lock was taken over by ${holder.by} (${holder.branch}, since ${hhmm(holder.at)})` }
   const next = { by: holder.by, branch: holder.branch, at: new Date(now).toISOString(), since: holder.since, phase: phase === 'land' || phase === 'gate' ? phase : holder.phase, pid: token.pid }
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   writeFileSync(temp, JSON.stringify(next))
-  renameSync(temp, file)
-  return { ok: true, token: { pid: token.pid, at: next.at } }
+  for (let tries = 0; ; tries += 1) {
+    try {
+      rename(temp, file)
+      return { ok: true, token: { pid: token.pid, at: next.at } }
+    } catch (error) {
+      if (!LOCKED_NOW.includes(error?.code) || tries === 5) {
+        try {
+          unlinkSync(temp)
+        } catch {
+          // Gone already.
+        }
+        throw error
+      }
+      nap(25 * (tries + 1))
+    }
+  }
 }
 
 /** Gives the lock back, only when it is still the one `token` (`{ pid, at }`) took; true when it was removed. */

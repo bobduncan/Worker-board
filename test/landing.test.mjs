@@ -3,7 +3,7 @@
 // The script itself runs in test/landScript.test.mjs and test/landScriptFull.test.mjs (B1595), with temporary repositories and fake boards only.
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test, { after } from 'node:test'
@@ -372,6 +372,30 @@ test('a gate verdict names the failing files and nothing more when it passed', (
   assert.deepEqual([failed.ok, failed.files], [false, ['test/a.test.mjs']])
   assert.deepEqual(gateVerdict(BOARD_PASS, 'board', 0), { ok: true, why: null })
   assert.deepEqual(Object.keys(gateVerdict('no summary at all', 'board', 0)), ['ok', 'why', 'cause'], 'no files to name without a failing list')
+})
+
+test('F156 (a): a heartbeat whose rename Windows refuses while a reader holds the lock open tries again and goes through; a lasting refusal throws and leaves no temp file', () => {
+  const file = lockFile()
+  const took = takeLock(file, { by: 'chat 4', branch: 'f156', pid: 7, now: NOW - MIN })
+  const busy = code => Object.assign(new Error(`${code}: operation not permitted, rename`), { code })
+  let calls = 0
+  // The watcher's read holds the lock for the first two tries (EPERM, then EBUSY); the third goes through.
+  const beat = refreshLock(file, took.token, NOW, 'land', { rename: (from, to) => { calls += 1; if (calls <= 2) throw busy(calls === 1 ? 'EPERM' : 'EBUSY'); renameSync(from, to) } })
+  assert.deepEqual([beat.ok, calls], [true, 3])
+  assert.deepEqual([JSON.parse(readFileSync(file, 'utf8')).phase, JSON.parse(readFileSync(file, 'utf8')).at], ['land', new Date(NOW).toISOString()])
+  const temps = () => readdirSync(dirname(file)).filter(name => name.endsWith('.tmp'))
+  assert.deepEqual(temps(), [])
+  // A refusal that lasts: six tries, then the error, the lock as it was, no temp file left.
+  calls = 0
+  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { rename: () => { calls += 1; throw busy('EACCES') } }), /EACCES/)
+  assert.equal(calls, 6)
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).at, new Date(NOW).toISOString())
+  assert.deepEqual(temps(), [])
+  // Another error is no wait: it throws at once.
+  calls = 0
+  assert.throws(() => refreshLock(file, beat.token, NOW + MIN, null, { rename: () => { calls += 1; throw busy('ENOSPC') } }), /ENOSPC/)
+  assert.equal(calls, 1)
+  assert.deepEqual(temps(), [])
 })
 
 test('the lock\'s heartbeat: a refresh gives the lock a new time, so a live landing never looks stale; only its holder may refresh', () => {
