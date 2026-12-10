@@ -330,6 +330,8 @@ test('one rule for a take from the queue and for a move to done: queuedTakeOf an
 test('the readers of a take from the queue and of a move to done: the holder timers, the finished steps and an incident\'s fix', () => {
   const taken = step('B1', 'in progress', { Owner: 'Digger' }, [line(60, 'Digger', 'queued → taken')])
   assert.equal(lastTakenAt(taken), ago(60))
+  // The old copy (TAKE_LINE) read the take's words from their start but took any words after the new state.
+  assert.equal(lastTakenAt(step('B1', 'in progress', { Owner: 'Digger' }, [line(60, 'Digger', 'queued → taken'), line(30, 'Digger', 'queued → taken, then a plan')])), ago(60))
   every(freeLines(['queued → taken'], 30, 'Digger'), (free, why) => assert.equal(lastTakenAt(step('B1', 'in progress', { Owner: 'Digger' }, [line(60, 'Digger', 'queued → taken'), free])), ago(60), why))
   const done = (...more) => step('B1', 'done', { Owner: 'Digger' }, [line(60, 'Lead', 'in progress → done'), ...more])
   assert.deepEqual(doneSteps([done()]).map(one => one.at), [ago(60)])
