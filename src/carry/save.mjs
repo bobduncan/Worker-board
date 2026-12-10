@@ -15,6 +15,7 @@ import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
 import { readRecord, writeRecord } from './record.mjs'
+import { isNoBranch } from '../work/noBranch.mjs'
 
 export const DATA_BRANCH = 'workerboard-data'
 export const PRACTICE_BRANCH = 'workerboard-practice'
@@ -109,7 +110,8 @@ export async function save(roots, options = {}, deps) {
   const branchesGone = []
   const noWorktree = []
   for (const step of held) {
-    if (step.branch === null || step.branch === 'none') continue
+    // B1833: the one no-branch rule ('None' and '-' too).
+    if (isNoBranch(step.branch)) continue
     const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch, fs)
     if (worktree === null) { noWorktree.push({ id: step.id, chat: step.chat, branch: step.branch }); warnings.push(`${step.id}: its branch ${step.branch} is checked out in no worktree here: uncommitted work there cannot be checked`); continue }
     // F156 (chat 1's review): a failed status stops the save (trackedChanges throws); it is never read as "nothing changed".
@@ -318,7 +320,7 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
   for (const item of items.values()) {
     if (valueOf(item, 'Kind') !== 'step' || !open(item)) continue
     const branch = valueOf(item, 'Branch')
-    if (branch === null || branch === 'none' || !boardBranches.includes(branch)) continue
+    if (isNoBranch(branch) || !boardBranches.includes(branch)) continue
     if (!boardOrigin) { warnings.push(`${valueOf(item, 'Id')}: its branch ${branch} is the board repository's, which has no origin here; not pushed`); continue }
     const local = (await localBranches(git, roots.boardDir)).find(one => one.branch === branch)
     if (local === undefined) continue

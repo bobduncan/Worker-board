@@ -29,6 +29,7 @@ import { folderHolders, holderWords } from './holders.mjs'
 import { valueOf } from './item.mjs'
 import { namesStep } from './stepNames.mjs'
 import { givenBackOf } from './holderTimers.mjs'
+import { isNoBranch } from './parked.mjs'
 
 const MIN = 60_000
 /** The states in which a step still holds its worktree. */
@@ -74,9 +75,8 @@ const keyOf = (path, platform) => (platform === 'win32' ? slashed(path).toLowerC
 const nameOf = path => slashed(path).split('/').pop()
 const native = (path, platform) => (platform === 'win32' ? slashed(path).replace(/\//g, '\\') : slashed(path))
 const firstLine = text => String(text ?? '').split('\n').map(one => one.trim()).find(one => one !== '') ?? ''
-const ownBranch = value => {
-  const branch = String(value ?? '').trim()
-  return branch === '' || branch === '-' || branch.toLowerCase() === 'none' ? null : branch
+export const ownBranch = value => {
+  return isNoBranch(value) ? null : String(value).trim()
 }
 
 // B1302: whether a folder's name names a step is stepNames.mjs's (pure), shared with the test-queue reader.

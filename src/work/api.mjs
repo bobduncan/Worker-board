@@ -683,7 +683,7 @@ async function lateBranch(item, text, branch, w) {
   if (!isNoBranch(now)) return refuse(409, `${id} is on ${now}`)
   const recorded = said(put(copy(item), 'Branch', branch), w, `branch ${branch} recorded`)
   const done = await save(ordered(recorded), text, w)
-  const next = ` ${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
+  const next = `${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
   return done.ok ? changed(ordered(recorded), `${recordOf(ordered(recorded))}\n${next}`, { title: valueOf(recorded, 'Title') }) : done
 }
 
@@ -1138,7 +1138,7 @@ async function ask(body, w, { alone = false } = {}) {
   const page = play === '' ? gamePageIn(asked) : null
   if (page !== null) {
     const branch = isAlone ? null : valueOf(of.item, 'Branch')
-    play = `${typeof branch === 'string' && /^[\w][\w./-]{0,120}$/.test(branch) && !branch.includes('..') && branch !== 'none' ? branch : 'main'}&page=${page}`
+    play = `${typeof branch === 'string' && /^[\w][\w./-]{0,120}$/.test(branch) && !branch.includes('..') && !isNoBranch(branch) ? branch : 'main'}&page=${page}`
   }
   // An address the board cannot turn into a link, with no play and no picture: said to the worker, nothing refused.
   const unlinked = ['do', 'look'].includes(kind) && play === '' && pictures.length === 0 ? localAddressIn(asked) : null
@@ -3239,7 +3239,7 @@ async function lineUp(body, w) {
   if (!pre.ok) return pre
   const { id } = pre
   const branch = line(body.branch, 120) || (valueOf(found.item, 'Branch') ?? '')
-  if (branch === '' || branch.toLowerCase() === 'none') return refuse(400, `Name ${id}'s board branch in "branch".`)
+  if (isNoBranch(branch)) return refuse(400, `Name ${id}'s board branch in "branch".`)
   if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return refuse(400, `"${branch}" is no branch name the line can land.`)
   const head = line(body.head ?? body.commit, 60).toLowerCase()
   if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
