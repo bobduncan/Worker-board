@@ -14,6 +14,7 @@ import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:
 
 import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
 import { startEnv } from '../src/keeper.mjs'
+import { sharedPs } from './psHost.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'start-board.mjs')
 /** F134: who asks for the demos here: this file's own process, so none stays up when this run is ended before its clean-up (src/testOwner.mjs). */
@@ -72,7 +73,8 @@ const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 // B1577 (chat 1's review): the cleanups and the parent's name through spawnAsync, so one case's PowerShell never holds the others'
 // waits (a 1.5 s probe whose answer had come was read as a timeout after a 2.5 s spawnSync, measured).
-const psRun = command => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 30_000 }).then(said => said.stdout.trim())
+// F147 part 1 (P2): through this file's PowerShell pool (test/psHost.mjs), where a look that runs beside another takes a host of its own.
+const psRun = command => sharedPs().run(command)
 const parentNameOf = pid => psRun(`$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId)).Name`)
 /** Ends every keeper and board of the demo on `port` (the keeper's line is "server.mjs" --log --demo --port N), until none is left. */
 async function sweep(port) {
@@ -138,21 +140,21 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   await fakeBoard(t, port, 12_000)
   const mask = ((1n << BigInt(Math.min(64, cpus().length))) - 1n) ^ ((1n << BigInt(Math.min(64, cpus().length) - 2)) - 1n)
   const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: startEnv(process.env) })
-  const ps = command => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+  const ps = psRun
   // The script (by its command line too), then any demo keeper it may start once the fake board is gone, swept until none is left:
   // nothing of this test lingers (re-check (d): a demo board left running from the gate).
   let script = null
   t.after(async () => {
     shell.kill()
     if (script !== null) spawnSync('taskkill', ['/PID', String(script), '/T', '/F'], { windowsHide: true })
-    ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+    await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
     const until = Date.now() + 15_000
     let left = '1'
     while (Date.now() < until && left !== '0') {
       // The keeper's line is "server.mjs" --log --demo --port N: the wildcard between takes keeper and board alike.
-      ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+      await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
       await new Promise(done => setTimeout(done, 500))
-      left = ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' }).Count`)
+      left = await ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' }).Count`)
     }
     assert.equal(left, '0', 'nothing of the test is left running')
   })
@@ -161,7 +163,7 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   let state = ''
   const seen = []
   while (Date.now() < until && !/^Normal/.test(state)) {
-    state = ps(`$p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs" --demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs --demo --port ${port}*' } | Select-Object -First 1; if ($p) { $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($g) { "$($g.PriorityClass) $($g.ProcessorAffinity) $($p.ProcessId)" } }`)
+    state = await ps(`$p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs" --demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs --demo --port ${port}*' } | Select-Object -First 1; if ($p) { $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($g) { "$($g.PriorityClass) $($g.ProcessorAffinity) $($p.ProcessId)" } }`)
     if (state !== '' && seen.at(-1) !== state.split(' ').slice(0, 2).join(' ')) seen.push(state.split(' ').slice(0, 2).join(' '))
     if (/^(Normal|Idle)/.test(state)) script = Number(state.split(' ')[2])
     if (!/^Normal/.test(state)) await new Promise(done => setTimeout(done, 300))
@@ -178,7 +180,7 @@ test('F24, re-check (c): importing start-board.mjs raises nothing (only the scri
   let out = ''
   const pid = await new Promise(done => shell.stdout.on('data', chunk => { out += chunk; const found = Number(out.trim().split(/\s+/)[0]); if (found) done(found) }))
   t.after(() => { spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); shell.kill() })
-  const state = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$g = Get-Process -Id ${pid}; "$($g.PriorityClass) $($g.ProcessorAffinity)"`], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+  const state = await psRun(`$g = Get-Process -Id ${pid}; "$($g.PriorityClass) $($g.ProcessorAffinity)"`)
   assert.equal(state, `Idle ${mask.toString()}`, 'the importing process keeps its Idle: the raise is the running script\'s alone')
 })
 
@@ -401,7 +403,7 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
   const said = spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port, '--owner', OWNER], { env: { ...startEnv(process.env), WORKER_BOARD_SKIP_CHECK: '1' } })
   let ended = false
   said.then(() => { ended = true })
-  const keepers = () => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--log --demo --port ${port} --owner *' }).Count`], { timeout: 30_000 }).then(one => one.stdout.trim())
+  const keepers = () => psRun(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--log --demo --port ${port} --owner *' }).Count`)
   let lost = false
   while (!ended && !lost) {
     await new Promise(done => setTimeout(done, 200))

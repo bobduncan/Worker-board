@@ -97,8 +97,17 @@ function put(folder, name, text) {
 }
 /** The slot held by this process, until the file is removed. */
 const holdSlot = lock => writeFileSync(lock, JSON.stringify({ pid: process.pid, label: 'holder', cwd: 'C:/x', startedAt: new Date().toISOString(), beat: new Date().toISOString() }))
-/** A process id that has ended. */
-const endedPid = () => Number(spawnSync(process.execPath, ['-e', 'console.log(process.pid)'], { encoding: 'utf8' }).stdout)
+/**
+ * A process id no process holds, for the tests that need an ended run's ticket. B1640 (remark 6): it was the id of a process that had
+ * just ended, but Windows may give that id to a new process before the queue looks, and the ticket then reads as a live run's (a
+ * test that fails now and then). This id is above every id Linux hands out (its most is 4,194,304) and far above those Windows reuses,
+ * a multiple of 4 as Windows' ids are, and 8 digits as a ticket's name needs (one-at-a-time.mjs `pidOfTicket`). Checked not running.
+ */
+const NO_PID = 99_999_996
+const endedPid = () => {
+  assert.equal(tool.pidRuns(NO_PID), false, `no process may hold ${NO_PID}`)
+  return NO_PID
+}
 
 /**
  * A process that runs this copy and stands still (its event loop too, as a process on a loaded PC does) at each of `stops` in turn:

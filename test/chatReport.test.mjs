@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { REPORT_MOD, REPORT_STATES, laneFromReport, modReports, parseReport } from '../src/chatReport.mjs'
+import { reportsOfFile, textOfReports } from '../src/reportsKept.mjs'
 
 const NOW = 1_000_000
 const facts = (more = {}) => ({ now: NOW, unknownAfterMs: 30_000, holdsTask: false, hasBlockingAsk: false, appRuns: null, ...more })
@@ -92,6 +93,35 @@ test('review 3: a session that ended is off at once; a report silent past offAft
   assert.equal(laneFromReport(fresh('busy', { at: NOW - 5 * 60_000 - 1 }), full({ holdsTask: true })).state, 'interrupted')
   assert.deepEqual(laneFromReport(fresh('asking', { at: NOW - 5 * 60_000 - 1 }), full()), { state: 'off', isRunning: false, why: 'silent' })
 })
+
+// B1640 (remark 2): an app stop while the mod was unsure what ran. The report as the mod sends it, as the board keeps it (parseReport and
+// bridge.mjs's entry), then, for "a board restart in between", written to reports.json and read back (reportsKept.mjs), then the lane once
+// the chat is silent past offAfterMs (its process ended).
+const sent = more => ({ state: 'idle', since: NOW - 60_000, run: 7, seq: 3, background: true, ...more })
+const keptEntry = (report, restart) => {
+  const entry = { ...parseReport(report, NOW - 6 * 60_000), at: NOW - 6 * 60_000, session: 's1', mod: '0.47.0', busyAt: null }
+  return restart ? reportsOfFile(JSON.parse(textOfReports(new Map([['Digger', entry]]))), NOW).get('Digger') : entry
+}
+for (const restart of [false, true]) {
+  test(`B1640 (remark 2): after an app stop, background the mod only guessed is no work${restart ? ', also after a board restart' : ''}; known work still is`, () => {
+    const lane = (report, more = {}) => laneFromReport(keptEntry(report, restart), full({ offAfterMs: 5 * 60_000, ...more }))
+    const asleep = { isRunning: false, asleep: true, asleepSince: NOW - 6 * 60_000 }
+    // Unsure: a finished idle chat is free (no "go on" word); one holding a step is interrupted for its step, as without background.
+    assert.equal(keptEntry(sent({ unsure: true }), restart).unsure, true)
+    assert.deepEqual(lane(sent({ unsure: true })), { state: 'free', ...asleep })
+    assert.deepEqual(lane(sent({ unsure: true, agents: false })), { state: 'free', ...asleep })
+    assert.deepEqual(lane(sent({ unsure: true }), { holdsTask: true }), { state: 'interrupted', ...asleep })
+    // Known work, and a report without the field (an older mod): interrupted, as before.
+    assert.equal(keptEntry(sent({}), restart).unsure, undefined)
+    assert.deepEqual(lane(sent({})), { state: 'interrupted', ...asleep })
+    assert.deepEqual(lane(sent({ agents: true })), { state: 'interrupted', ...asleep })
+    assert.deepEqual(lane(sent({ unsure: false })), { state: 'interrupted', ...asleep })
+    // Without background the field means nothing and is not kept.
+    assert.equal(keptEntry(sent({ background: false, unsure: true }), restart).unsure, undefined)
+    // While the chat still runs (a fresh report) it works, unsure or not: only the ended process changes it.
+    assert.deepEqual(laneFromReport({ ...keptEntry(sent({ unsure: true }), restart), at: NOW - 5_000 }, full()), { state: 'working', isRunning: true, why: 'background' })
+  })
+}
 
 test('review 5b: background work does not hold a chat whose task is reported (B148)', () => {
   assert.deepEqual(laneFromReport(later('idle', { background: true }), full({ isTaskReported: true })), { state: 'free', isRunning: true })
