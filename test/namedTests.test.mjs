@@ -79,6 +79,7 @@ test('a test names a changed file by its file name, at a word start; a changed t
   assert.deepEqual(namedTests({ changed: ['src/watch.mjs'], tests }).files, ['test/a.test.mjs'])
   assert.deepEqual(namedTests({ changed: ['roles/worker.md'], tests }).files, ['test/c.test.mjs'])
   assert.deepEqual(namedTests({ changed: ['test/d.test.mjs'], tests }).files, ['test/d.test.mjs'])
+  assert.deepEqual(namedTests({ changed: ['test/gone.test.mjs'], tests }).files, [], 'a deleted test file is not run')
   assert.deepEqual(namedTests({ changed: ['src/other.mjs'], tests }).files, [])
 })
 
