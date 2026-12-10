@@ -318,7 +318,7 @@ test('the line\'s leftover check: a move out of the line after the newest move i
 
 test('one rule for a take from the queue and for a move to done: queuedTakeOf and doneMoveAt, also from states of several words', () => {
   assert.deepEqual(queuedTakeOf(line(30, 'Digger', 'queued → taken')), { at: line(30, 'x', 'y').slice(2, 18), who: 'Digger' })
-  assert.deepEqual(queuedTakeOf(line(30, 'server', 'queued → taken (for Digger)'))?.who, 'server')
+  assert.deepEqual(queuedTakeOf(line(30, 'server', 'queued → taken (for Digger)'))?.who, 'Digger')
   assert.equal(queuedTakeOf(line(30, 'Digger', 'queued → taken, then more')), null)
   assert.equal(queuedTakeOf(line(30, 'Digger', 'refined → taken')), null)
   every(freeLines(['queued → taken', ': queued → in progress'], 30, 'Digger'), (free, why) => assert.equal(queuedTakeOf(free), null, why))

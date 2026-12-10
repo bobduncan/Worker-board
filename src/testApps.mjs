@@ -14,7 +14,7 @@
 // - src/config.mjs searches with appEnv(env) and refuses a folder found outside Temp under test (outsideWords): the guard.
 // - B1811: the same swap gives CLAUDE_CONFIG_DIR <that folder>/claude and CODEX_HOME <that folder>/codex, so a test board never reads the
 //   person's ~/.claude (allow rules, stored routines, the plugin lists, a project's chat transcripts: src/projectPaths.mjs claudeHomeOf is the one
-//   rule) or ~/.codex (a picture job's login copy), and findCodex (src/codex.mjs) takes no Codex, from the settings or the PATH, outside
+//   rule; transcriptsOf looks in the `transcripts` setting first, then CLAUDE_CONFIG_DIR/projects, then ~/.claude/projects) or ~/.codex (a picture job's login copy), and findCodex (src/codex.mjs) takes no Codex, from the settings or the PATH, outside
 //   Temp. A real board (no marker) is unchanged: it reads CLAUDE_CONFIG_DIR and CODEX_HOME only where the person set them.
 // What it cannot see: a test that starts a board with an environment of its own without these variables (test/testApps.test.mjs
 // looks at every start of a board in test/), and HOME on a Mac or Linux, which it leaves alone: there the guard fails such a board.
