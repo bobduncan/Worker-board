@@ -185,7 +185,7 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.match(ordered.text, slowdown)
     const list = join(root, 'test', 'sleep-bound.json')
     const hash = createHash('sha256').update(readFileSync(join(root, 'test', 'first.test.mjs'))).digest('hex')
-    writeFileSync(list, `${JSON.stringify({ entries: [{ file: 'test/first.test.mjs', hash, wallS: 20, cpuS: 1, threads: 0.05, measured: '2026-12-07', band: [0.05, 0.5] }] })}\n`)
+    writeFileSync(list, `${JSON.stringify({ entries: [{ file: 'test/first.test.mjs', hash, wallS: 20, cpuS: 1, threads: 0.05, measured: '2026-12-07', measuredAt: '2026-12-07T08:00:00.000Z', band: [0.05, 0.5] }] })}\n`)
     const pooled = gate({ HEAVY_RUN_CORES: '4', HEAVY_RUN_AT_ONCE: '1' })
     assert.match(pooled.text, /^sleep pool: 1 at once, 1 file \(list of 2026-12-07\)$/m)
     assert.match(pooled.text, /^ℹ sleep pool ended at \d+ s, CPU pool at \d+ s$/m)
