@@ -5,7 +5,7 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
-import { checkingStepsOf, endedByOf, handedBackOf } from '../clearOwed.mjs'
+import { checkingStepsOf, endedByAll, endedOfChat, handedBackOf } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
 import { openBlockersOf, sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
@@ -111,6 +111,8 @@ function chatLines(view, now) {
     ...(view.helper === null ? [] : [{ lane: view.helper, role: "partner's helper" }]),
   ]
   const steps = stepsOf(view)
+  // B1640 (remark 5): when each chat's steps ended for it, read once for all chats (clearOwed.mjs endedByAll), not once per chat.
+  const endedBy = endedByAll(steps, view.prefix)
   return chats.map(({ lane, role }) => {
     const mine = steps.filter(item => plain(valueOf(item, 'Owner'), view.prefix) === plain(lane.name, view.prefix))
     const since = view.since.get(lane.name)
@@ -141,7 +143,7 @@ function chatLines(view, now) {
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
     // Chat 1's re-check of the combo: when this worker's steps ended for it, over every step, by the one rule (clearOwed.mjs endedByOf:
     // its own reports, the put-downs that name it; never an earlier holder's).
-    const reports = endedByOf(steps, lane.name, view.prefix)
+    const reports = endedOfChat(endedBy, lane.name, view.prefix)
     const report = reports.length === 0 ? '; no report known' : `; last report ${reports[0].id} at ${dayClockOf(reports[0].at, now)}`
     // X51 to X53: a worker stopped on purpose says so (and is no odd one); one parked for other steps is no limit stop.
     const purpose = onPurposeOf(lane, on, view)

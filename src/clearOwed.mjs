@@ -29,18 +29,35 @@ export const CLEAR_MOD = '0.17.0'
  * ended its step here, and the summary named that minute as its last report.
  */
 export function endedByOf(items, chat, prefix = '') {
-  const who = plain(chat, prefix)
-  const found = []
+  return endedOfChat(endedByAll(items, prefix), chat, prefix)
+}
+/** B1640: one chat's list from `endedByAll`'s Map. */
+export const endedOfChat = (byChat, chat, prefix = '') => byChat.get(plain(chat, prefix)) ?? []
+
+/**
+ * B1640 (remark 5): `endedByOf` for every chat at once, in one pass over the steps: a Map from the chat's plain name (no prefix, small
+ * letters) to its `[{ id, at }]`, newest first. The health summary reads it once for all chats; before, each chat read every step anew.
+ * The one rule stays here: `endedByOf` is this Map's entry. What failing would look like: a worker's "last report" in the health
+ * summary that names another holder's report or put-down of the same step.
+ */
+export function endedByAll(items, prefix = '') {
+  const byChat = new Map()
+  const add = (chat, one) => {
+    if (!Number.isFinite(one.at)) return
+    const who = plain(chat, prefix)
+    if (!byChat.has(who)) byChat.set(who, [])
+    byChat.get(who).push(one)
+  }
   for (const item of items?.values?.() ?? []) {
     const id = valueOf(item, 'Id')
     for (const line of item.sections?.get('History') ?? []) {
       const hit = LINE.exec(String(line))
-      if (hit === null || !isHandedIn(line) || plain(hit[2], prefix) !== who) continue
-      found.push({ id, at: sinceMs(hit[1]) })
+      if (hit !== null && isHandedIn(line)) add(hit[2], { id, at: sinceMs(hit[1]) })
     }
-    for (const back of givenBackOf(item)) if (back.putDown && plain(back.chat, prefix) === who) found.push({ id, at: back.at })
+    for (const back of givenBackOf(item)) if (back.putDown) add(back.chat, { id, at: back.at })
   }
-  return found.filter(one => Number.isFinite(one.at)).sort((a, b) => b.at - a.at)
+  for (const list of byChat.values()) list.sort((a, b) => b.at - a.at)
+  return byChat
 }
 /** "- 2026-10-24 18:21 Worker 4: in progress → review": when, and who wrote it. */
 const LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d) ([^:]{1,80}):/

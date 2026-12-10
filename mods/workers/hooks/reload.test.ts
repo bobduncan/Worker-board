@@ -478,7 +478,18 @@ function copies(name: string, first: Play, then: Play, o: { between?: (from: Lef
 }
 /** The record as it stands. */
 const recordOf = (w: World): Record<string, unknown> => (w.host.kept?.value ?? {}) as Record<string, unknown>
-const later = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
+/**
+ * The copy before ran on for that long (B1640: its pings kept its record's time fresh, kept.ts `KeptCopy.at`). A copy that keeps no
+ * record ran meanwhile (a rollback, or the PC slept): `stale`.
+ */
+const later = (ms: number) => (from: Left): Left => {
+  const cell = from.host.kept
+  const value = cell?.value as Record<string, unknown> | undefined
+  const fresh = value !== undefined && typeof value.at === 'number' ? { kept: { ...(cell as Cell), value: { ...value, at: value.at + ms } } } : {}
+  return { ...from, host: { ...from.host, ...fresh }, now: from.now + ms }
+}
+/** B1640: that long passes and no copy writes the record (an older copy that keeps none runs, or nothing does). */
+const stale = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
 /** The record as the host would give it back, changed by a test. */
 const damaged = (change: (record: Record<string, unknown>) => unknown) => (from: Left): Left => {
   const cell = from.host.kept as Cell
@@ -2398,7 +2409,8 @@ describe('B1648: the report says whether a helper runs', () => {
   type Part = Record<string, unknown>
   /** A report as it went out, without its numbers and its word. */
   const bodyOf = (report: unknown): unknown => {
-    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, ...body } = report as Part
+    // B1640: whether the background is only a load's guess (`unsure`) is the next describe's; these say what of it is a helper.
+    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, unsure: _unsure, ...body } = report as Part
     return body
   }
   const body = (w: World): unknown => bodyOf(w.reports.at(-1))
@@ -3682,7 +3694,7 @@ describe('B1648: the report says whether a helper runs', () => {
 
 describe('0.38.1: the record and the conversation\'s rows, read by themselves', () => {
   const RECORD = {
-    copy: 2, born: 4, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
+    copy: 2, born: 4, at: 50, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
     background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }, { id: 'wflow1', ends: 98, isLimit: true, isHelper: true }], dropped: ['wflow2'], runs: [{ task: 'wflow2', run: { id: 'wf_78bf54e0-669', project: 'D:\\p', session: 'units' } }], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
     forms: 1, asks: [{ id: 'Q7', text: 'Which port?' }], popups: ['Q9'], last: { answer: 'a', asked: false, ended: null, step: null },
     start: ['s'], blockAsks: ['Q1'], blockLeft: [], typed: ['w1'], held: null, waiting: null,
@@ -3726,7 +3738,7 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
   })
 
   test('how a copy begins: both the host and the process must say the same', () => {
-    const at = (raw: unknown, mark: string | null, isWritten = true): unknown => beginOf({ raw, isWritten, mark })
+    const at = (raw: unknown, mark: string | null, isWritten = true): unknown => beginOf({ raw, isWritten, mark }, 60)
     expect(at(RECORD, 'r')).toEqual({ how: 'goOn', kept: RECORD })
     expect(at(RECORD, null)).toEqual({ how: 'unsure', isHere: false })
     expect(at(RECORD, 'other')).toEqual({ how: 'unsure', isHere: false })
@@ -3735,8 +3747,17 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(at(undefined, null)).toEqual({ how: 'unsure', isHere: true })
     expect(at({ ...RECORD, background: 7 }, 'r')).toEqual({ how: 'unsure', isHere: true })
     // B1645 (fix 4): what was written may be this copy's own panes alone: no earlier copy here. A damaged record is an earlier one's.
-    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: true })).toEqual({ how: 'unsure', isHere: false })
-    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: false })).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: true }, 60)).toEqual({ how: 'unsure', isHere: false })
+    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: false }, 60)).toEqual({ how: 'unsure', isHere: true })
+    // B1640 (remark 1): a record of this process that no copy kept fresh is not sure (an earlier copy here): written over 3 minutes
+    // ago, or after now. Up to 3 minutes it goes on; one without its time (a copy before 0.47.0) goes on as before (chat 1's review);
+    // another process's stays as it was.
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 50 + 3 * MIN)).toEqual({ how: 'goOn', kept: RECORD })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 49)).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: { ...RECORD, at: undefined }, isWritten: true, mark: 'r' }, 60 + 60 * MIN)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
+    expect(beginOf({ raw: { ...RECORD, at: 'soon' }, isWritten: true, mark: 'r' }, 60)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'other' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: false })
   })
 
   test('a damaged part that says nothing of that falls back alone', () => {
@@ -4517,4 +4538,103 @@ describe('B1645: small remarks about a load of the mod', () => {
     expect(w.wrote.length).toBe(wrote)
     expect(recordOf(w)).toEqual(above)
   }, { between: later(MIN) })
+})
+
+describe('B1640 (remark 1): a record no copy kept fresh is not sure (0.38.1, a rollback to 0.38.0, then a newer copy, in one process)', () => {
+  const ENVELOPE = { id: 'a1b2c3d4', kind: 'task', step: 'B13', clear: { step: 'B12', reportedAt: 1 }, restart: false, set: null, line: 'work: B13 is yours; run work next' }
+  const SAVED = { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } }
+  const unsureOf = (w: World): unknown => (w.reports.at(-1) as { unsure?: unknown } | undefined)?.unsure
+  const kept = (w: World): string[] => (recordOf(w).background as { id: string }[]).map(one => one.id)
+  /** A turn that holds a line for its end, and the background command of an earlier turn. */
+  const holds: Play = async ($, { w, clock }) => {
+    await waits($, { w, clock })
+    await $.turn.start({ text: 'go on', turnId: 't2' })
+    w.handover = ENVELOPE
+    await pass(clock, 5_000)
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+  }
+
+  // The older copy keeps no record: 4 minutes of it leave the newer one's record as it was, its time 4 minutes back.
+  copies('newer, older, newer: the last copy takes nothing over, says that background may run, and types no held line', holds, async ($, { w, clock }) => {
+    await started($)
+    expect(last(w)).toBe('idle+background')
+    expect(unsureOf(w)).toBe(true)
+    expect(kept(w)).toEqual([])
+    expect(recordOf(w).held).toBe(null)
+    expect(recordOf(w).turn).toBe(null)
+    await pass(clock, 10_000)
+    expect(w.typed).toEqual([])
+    expect(w.order.filter(one => one === '/clear' || one === 'prompt')).toEqual([])
+  }, { between: stale(4 * MIN), after: { answers: SAVED } })
+
+  copies('within 3 minutes the record goes on: its background, its held line, no guess', holds, async ($, { w }) => {
+    await started($)
+    expect(kept(w)).toEqual(['bgate1'])
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+  }, { between: stale(2 * MIN), after: { answers: SAVED } })
+
+  copies('a record that says it was written after now is not sure either', waits, async ($, { w }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([[], true])
+  }, { between: damaged(record => ({ ...record, at: Number(record.at) + MIN })) })
+
+  // Chat 1's review (BIG): at the update to 0.47.0 every chat's record is a 0.46.0 one, with no time: it goes on as before, its background
+  // command, its held line and its turn, however long ago it was written. Sent to a new start, a worker on a long run would read Stopped.
+  copies('the update from 0.46.0: a record with no time goes on unchanged: its background command, its held line, its turn', holds, async ($, { w, clock }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([['bgate1'], undefined])
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+    expect((recordOf(w).turn as { since?: unknown } | null)).not.toBe(null)
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(w.order.filter(one => one === 'save-log' || one === '/clear')).toEqual(['save-log', '/clear'])
+    expect(recordOf(w).held).toBe(null)
+    await pass(clock, 5_000)
+    expect(typeof recordOf(w).at).toBe('number')
+  }, { between: (from: Left) => damaged(({ at: _at, ...record }) => record)(stale(30 * MIN)(from)), after: { answers: SAVED } })
+
+  // The ping keeps it fresh: a copy that ran on for 10 minutes leaves a record the next one goes on from.
+  copies('a copy that runs on keeps its record fresh, written again at most once a minute with nothing else changed', async ($, at) => {
+    await waits($, at)
+    const { w, clock } = at
+    await clock.run(10 * MIN)
+    expect(clock.now() - Number(recordOf(w).at)).toBeLessThanOrEqual(MIN + 5_000)
+    const wrote = w.wrote.length
+    await pass(clock, 30_000)
+    expect(w.wrote.length).toBeLessThanOrEqual(wrote + 1)
+    const now = w.wrote.length
+    await pass(clock, 20_000)
+    await pass(clock, 20_000)
+    expect(w.wrote.length - now).toBeLessThanOrEqual(1)
+  }, async ($, { w }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([['bgate1'], undefined])
+  })
+})
+
+describe('B1640 (remark 2): the report says when its background is only the guess of a load', () => {
+  const unsureOf = (w: World): unknown => (w.reports.at(-1) as { unsure?: unknown } | undefined)?.unsure
+  copies('after an unsure start: background with unsure; a command of its own: known work, no unsure; once that ends: nothing', async () => {}, async ($, { w, clock }) => {
+    await started($)
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', true])
+    // A command of this copy's own while the guess still stands: known work.
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', undefined])
+    await $.prompt.submit(NOTE('bgate1') as never)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    // The guess goes on alone until its 10 minutes are over.
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', true])
+    await clock.run(11 * MIN)
+    expect([last(w), unsureOf(w)]).toEqual(['idle', undefined])
+  }, { between: older })
+
+  copies('a record taken over: its background is known work, never unsure', waits, async ($, { w }) => {
+    await started($)
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', undefined])
+  })
 })
