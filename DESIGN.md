@@ -10695,7 +10695,10 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
   the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
   code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
-  is "not set"; `@{u}` code 128 is "no upstream"). The anonymous-read check fails closed: code 0 public, 128 private, anything else
+  is "not set"; `@{u}` code 128 is "no upstream"; `symbolic-ref -q HEAD` code 1 is "on no branch"; `remote get-url` code 2 "No such
+  remote" is "no origin"; a `rev-list --count` counts 0 only when its base is not there). The worktree listing skips a prunable or
+  deleted worktree (the step is "in no worktree here"). Load reads the carried config before any write, and a failed identity look
+  after a finished load is a warning. The anonymous-read check fails closed: code 0 public, 128 private, anything else
   stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
