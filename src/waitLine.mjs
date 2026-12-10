@@ -813,7 +813,8 @@ export function workerDone(word, lane) {
 function judgmentOf(state, fix) {
   const named = typeof fix === 'string' && /^B\d+$/.test(fix) ? { step: fix, text: `See ${fix} →` } : null
   switch (state) {
-    case 'closed': return { words: 'false alarm: no fault left', link: null }
+    // B1728: a closed incident is not always a false alarm ("No fault left: ..." was a real one, stability.mjs): the plain words.
+    case 'closed': return { words: 'closed: no fix needed', link: null }
     case 'gone': return { words: 'went by itself', link: null }
     case 'fixed': return { words: named === null ? 'fixed' : `fixed by ${fix}`, link: named }
     case 'fix': return { words: named === null ? 'given a fix step' : `fix step ${fix}`, link: named }
