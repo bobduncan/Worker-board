@@ -11,7 +11,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
 import { maySend, startTaskIds, workerTaskIds } from './hands.mjs'
-import { scheduledTaskOf } from './projectPaths.mjs'
+import { claudeHomeOf, scheduledTaskOf } from './projectPaths.mjs'
 import { OWNER_LABEL, ownerTaskIds } from './talkPartner.mjs'
 import { again, writeAtomic } from './write.mjs'
 
@@ -199,14 +199,15 @@ const FILES = { readFile, writeFile, mkdir, stat, open, rename, rm }
  * the shared task's and each worker's own routine, one per slot up to `maxWorkers`, or `upTo` when higher) and their files'
  * times. The folder holds every login's tasks (start-worker-task.md): a task here may be missing on this login.
  */
-export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home = homedir(), fs = FILES }) {
+export async function readCodeJobs({ project, folder, maxWorkers, upTo = 0, home, claude = claudeHomeOf(home === undefined ? process.env : {}, home ?? homedir()), fs = FILES }) {
   const read = path => fs.readFile(path, 'utf8').catch(() => '')
-  const texts = await Promise.all([join(home, '.claude', 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')].map(read))
+  // B1811: `claude` is the Claude folder by projectPaths.mjs claudeHomeOf (a test board's lies in its test folder), or `home`'s .claude.
+  const texts = await Promise.all([join(claude, 'settings.json'), join(project, '.claude', 'settings.json'), join(project, '.claude', 'settings.local.json')].map(read))
   // The Product owner's own routine too (2026-10-31): the view counts it only while the list names an owner.
   // B1586 (chat 1's review 3): up to `upTo` too, the next new worker's number when it is above maxWorkers.
   const slots = slotsOf(Math.max(Number.isInteger(upTo) ? upTo : 0, slotsOf(maxWorkers).length))
   const ids = [...startTaskIds(folder), ...slots.flatMap(n => workerTaskIds(folder, n)), ...ownerTaskIds(folder)]
-  const there = await Promise.all(ids.map(id => fs.stat(scheduledTaskOf(home, id)).then(found => (found.isFile() ? (Number.isFinite(found.mtimeMs) ? found.mtimeMs : 0) : null), () => null)))
+  const there = await Promise.all(ids.map(id => fs.stat(scheduledTaskOf(claude, id)).then(found => (found.isFile() ? (Number.isFinite(found.mtimeMs) ? found.mtimeMs : 0) : null), () => null)))
   // B1586: each stored task's file time (`times`), so a task a hand found missing is tried again once its file changes.
   const tasks = ids.filter((id, at) => there[at] !== null)
   return { allowed: allowedIn(texts), tasks, times: Object.fromEntries(tasks.map(id => [id, there[ids.indexOf(id)]])) }

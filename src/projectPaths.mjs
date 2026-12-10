@@ -83,12 +83,26 @@ export const backlogViewOf = config => projectFile(config, 'backlog')
 /** The folder of the chats' cards (`<chat home>/.claude/chats`), or '' without a home. */
 export const chatsFolderOf = config => chatFile(config, 'chats')
 
+/**
+ * B1811: the ONE rule for the person's Claude folder, which every reader of ~/.claude goes through (the setup check's allow rules and
+ * stored routines, the plugin lists, a project's transcripts): CLAUDE_CONFIG_DIR of `env` when set (as the app itself does), else
+ * `<home>/.claude`, the home being `home` when given, else the env's USERPROFILE or HOME. '' when none is known. A test board's
+ * CLAUDE_CONFIG_DIR lies in its own test folder (src/testApps.mjs), so it never reads the person's. PURE.
+ */
+export function claudeHomeOf(env = process.env, home) {
+  const byUpper = new Map(Object.entries(env ?? {}).map(([name, value]) => [name.toUpperCase(), value]))
+  const set = byUpper.get('CLAUDE_CONFIG_DIR')
+  if (typeof set === 'string' && set !== '') return set
+  const base = home ?? byUpper.get('USERPROFILE') ?? byUpper.get('HOME') ?? ''
+  return base === '' ? '' : join(base, '.claude')
+}
+
 /** The weekly retrospective's prompt (the app's scheduled task, 2026-11-27): the Retrospective tab's button hands its path to the main chat. */
 /** The weekly retrospective's pages (`YYYY-MM-DD.md`, written by its scheduled task): with the project's other plans. */
 export const retroFolderOf = config => resolveStored(config, '.claude/plans/retro')
-export const retroSkillOf = (home = homedir()) => join(home, '.claude', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
-/** A stored routine's prompt (the app's scheduled task `id`; both logins' routines share the folder, B1586). */
-export const scheduledTaskOf = (home, id) => join(home, '.claude', 'scheduled-tasks', id, 'SKILL.md')
+export const retroSkillOf = (claude = claudeHomeOf(process.env, homedir())) => join(claude, 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
+/** A stored routine's prompt (the app's scheduled task `id`; both logins' routines share the folder, B1586). `claude` is the Claude folder (B1811: claudeHomeOf, above). */
+export const scheduledTaskOf = (claude, id) => join(claude, 'scheduled-tasks', id, 'SKILL.md')
 
 /** The folder name the chats' routines are named after (the chat home's), or ''. */
 export const routineFolderOf = config => (chatHomeOf(config) === '' ? '' : basename(resolve(chatHomeOf(config))))

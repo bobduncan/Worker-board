@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { boardCheckOf, cameBackAt, doneMoveAt, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
+import { boardCheckOf, cameBackAt, doneMoveAt, givenToOf, moveOf, queuedTakeOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -1388,11 +1388,10 @@ function staleCheckpoint(view) {
 
 // Redesign Part 2: `familyOf` lives in effort.mjs (the hand-out reads it too); kept here for those who import it from here.
 export { familyOf }
-/** A step's take: its newest History line that took it ("queued → taken", or straight to in progress). */
-const TAKE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: \S+ → taken\b|^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: queued → in progress\b/
+/** A step's take: its newest History line that took it from the queue (reportLines.mjs `queuedTakeOf`, B1854: the one rule, no pattern of its own). */
 function takenAtOf(item) {
-  const found = (item.sections?.get('History') ?? []).map(line => TAKE_LINE.exec(line)).filter(Boolean).at(-1)
-  const at = found === undefined ? Number.NaN : sinceMs(found[1] ?? found[2])
+  const found = (item.sections?.get('History') ?? []).map(queuedTakeOf).filter(Boolean).at(-1)
+  const at = found === undefined ? Number.NaN : sinceMs(found.at)
   return Number.isFinite(at) ? at : sinceMs(valueOf(item, 'Since'))
 }
 

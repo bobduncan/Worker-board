@@ -14,6 +14,8 @@ import { fileURLToPath } from 'node:url'
 import { FORCE_PUSH_DENY } from '../src/codeJobs.mjs'
 import { addAutoMode, autoModeLines, describeSetup, landAllowRules, setupLanding, withAutoMode } from '../src/landingSetup.mjs'
 
+// B1811: the setup follows CLAUDE_CONFIG_DIR (src/projectPaths.mjs claudeHomeOf); these tests use a made-up home, so none is set here.
+delete process.env.CLAUDE_CONFIG_DIR
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const scratch = mkdtempSync(join(tmpdir(), 'landing-setup-test-'))
 // What a test writes carries this name; the guard at the end looks for it in the real files.
@@ -214,4 +216,17 @@ test('npm run new asks the landing question of its own, takes --allow-landing an
   assert.equal((flowText.match(/setupLanding\(/g) ?? []).length, 1)
   assert.match(flowText, /home: homedir\(\)/)
   assert.ok(!/addAutoMode|writeFile|settings\.json/.test(flowText), 'the flow writes nothing itself: src/landingSetup.mjs does, and takes its home as given')
+})
+
+test('B1811: the Claude settings the setup writes and describes are where CLAUDE_CONFIG_DIR says, else the home .claude folder', async () => {
+  const world = made()
+  const elsewhere = join(world.home, 'elsewhere')
+  const env = { CLAUDE_CONFIG_DIR: elsewhere }
+  const lines = autoModeLines({ project: world.project, board: world.board })
+  const done = await addAutoMode({ home: world.home, lines, env })
+  assert.equal(done.file, join(elsewhere, 'settings.json'))
+  assert.equal(existsSync(join(world.home, '.claude', 'settings.json')), false)
+  const text = (await describeSetup({ project: world.project, board: world.board, home: world.home, env })).join(' ')
+  assert.ok(text.includes(join(elsewhere, 'settings.json')), text)
+  assert.equal((await addAutoMode({ home: world.home, lines, env: {} })).file, join(world.home, '.claude', 'settings.json'), 'unset: as before')
 })

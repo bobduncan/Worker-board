@@ -371,35 +371,71 @@ export function takeLock(file, { by, branch, pid, now = Date.now(), staleMs = ST
 }
 
 /**
+ * F156 (a), chat 1's review of 2026-12-10: the one retry of a change to the lock file that Windows refuses (EPERM, EACCES, EBUSY) while
+ * another process holds the lock open for a read (the board's watcher, a test polling the phase). `act()` runs up to six times with
+ * `wait(25 * n)` ms between; before each try after the first, `stillOurs()` must hold, else the answer is `lost()`: a landing that broke
+ * the lock during the wait keeps it, never overwritten or removed by an old holder's retry. Another error, or the sixth refusal, throws.
+ */
+function whileHeld(act, { stillOurs, lost, wait = nap }) {
+  for (let tries = 0; ; tries += 1) {
+    if (tries > 0 && !stillOurs()) return lost()
+    try {
+      return act()
+    } catch (error) {
+      if (!LOCKED_NOW.includes(error?.code) || tries === 5) throw error
+      wait(25 * (tries + 1))
+    }
+  }
+}
+
+/** True when `holder` (lockHolder's) is the lock `token` (`{ pid, at }`) names. */
+const holds = (holder, token) => holder !== null && holder.pid === token.pid && holder.at === token.at
+
+/** Why the lock is no longer the holder's of `token`, from what the lock file says now. */
+const lostWhy = holder => (holder === null ? 'the landing lock is gone' : `the landing lock was taken over by ${holder.by} (${holder.branch}, since ${hhmm(holder.at)})`)
+
+/**
  * The lock's heartbeat: gives the lock a new time (`at`) at each phase of a landing, so a live landing never looks stale. Only the
  * holder refreshes: `{ ok: true, token }` with the new token, or `{ ok: false, why }` when the lock is gone or another landing took it.
+ * F156 (a): the new time goes in by a rename over the lock, tried again while a reader holds it open (whileHeld), and a temp file the
+ * rename did not take is removed. `rename` and `wait` are the tests' seams.
  */
-export function refreshLock(file, token, now = Date.now(), phase = null) {
+export function refreshLock(file, token, now = Date.now(), phase = null, { rename = renameSync, wait = nap } = {}) {
   const holder = lockHolder(file, now)
-  if (holder === null) return { ok: false, why: 'the landing lock is gone' }
-  if (holder.pid !== token.pid || holder.at !== token.at) return { ok: false, why: `the landing lock was taken over by ${holder.by} (${holder.branch}, since ${hhmm(holder.at)})` }
+  if (!holds(holder, token)) return { ok: false, why: lostWhy(holder) }
   const next = { by: holder.by, branch: holder.branch, at: new Date(now).toISOString(), since: holder.since, phase: phase === 'land' || phase === 'gate' ? phase : holder.phase, pid: token.pid }
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   writeFileSync(temp, JSON.stringify(next))
-  renameSync(temp, file)
-  return { ok: true, token: { pid: token.pid, at: next.at } }
+  let moved = false
+  try {
+    return whileHeld(() => {
+      rename(temp, file)
+      moved = true
+      return { ok: true, token: { pid: token.pid, at: next.at } }
+    }, { stillOurs: () => holds(lockHolder(file, now), token), lost: () => ({ ok: false, why: lostWhy(lockHolder(file, now)) }), wait })
+  } finally {
+    if (!moved) {
+      try {
+        unlinkSync(temp)
+      } catch {
+        // Gone already.
+      }
+    }
+  }
 }
 
-/** Gives the lock back, only when it is still the one `token` (`{ pid, at }`) took; true when it was removed. */
-export function releaseLock(file, token) {
-  const holder = lockHolder(file)
-  if (holder === null || holder.pid !== token.pid || holder.at !== token.at) return false
-  for (let tries = 0; tries < 6; tries += 1) {
+/** Gives the lock back, only when it is still the one `token` (`{ pid, at }`) took; true when it was removed. `unlink` and `wait` are the tests' seams. */
+export function releaseLock(file, token, { unlink = unlinkSync, wait = nap } = {}) {
+  if (!holds(lockHolder(file), token)) return false
+  return whileHeld(() => {
     try {
-      unlinkSync(file)
+      unlink(file)
       return true
     } catch (error) {
       if (error?.code === 'ENOENT') return false
-      if (!LOCKED_NOW.includes(error?.code) || tries === 5) throw error
-      nap(25 * (tries + 1))
+      throw error
     }
-  }
-  return false
+  }, { stillOurs: () => holds(lockHolder(file), token), lost: () => false, wait })
 }
 
 // The debugger check.

@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { step, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { browserFolder } from '../tools/evidence.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -135,9 +136,10 @@ test('a step taken 45 hours ago, worked 30 minutes and resumed after the board w
 /** The page as a picture: headless Edge over its debugging port, the tour closed and the Details view up; closed again at the end. */
 async function shoot(base, file) {
   const edge = [process.env['ProgramFiles(x86)'], process.env.ProgramFiles].map(root => root && join(root, 'Microsoft', 'Edge', 'Application', 'msedge.exe')).find(path => path && existsSync(path))
-  const profile = await mkdtemp(join(tmpdir(), 'edge-b793-'))
+  // F149b: the one browser folder rule (tools/evidence.mjs browserFolder): its profile and its TEMP in one folder, removed after.
+  const { work, profile, env } = await browserFolder('edge-b793-')
   const port = await freePort()
-  const child = spawn(edge, ['--headless=new', '--disable-gpu', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, '--window-size=1400,900', 'about:blank'], { windowsHide: true, stdio: 'ignore' })
+  const child = spawn(edge, ['--headless=new', '--disable-gpu', `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, '--window-size=1400,900', 'about:blank'], { windowsHide: true, stdio: 'ignore', env })
   try {
     let target = null
     await until(async () => {
@@ -169,6 +171,6 @@ async function shoot(base, file) {
   } finally {
     child.kill()
     await pause(500)
-    await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+    await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   }
 }

@@ -28,7 +28,20 @@ const MIN = 60_000
 /** Every whole read of the copy takes this long; what must not wait for one answers well within it. */
 const READ_MS = 5_000
 const QUICK_MS = 2_000
+/** F156 (c): a call the board answered in time but whose reply never reached the test in this long is a hang, whatever the load. */
+const HANG_MS = 15_000
 const pause = ms => new Promise(done => setTimeout(done, ms))
+
+/** F156 (c): the copy's trace line of the work call `request` (data/call-trace.jsonl), waited for up to 5 s; its text, or why there is none. */
+async function traceOf(board, request) {
+  for (const end = Date.now() + 5_000; ;) {
+    const text = await readTextForWait(join(board, 'data', 'call-trace.jsonl')).catch(error => `(no trace file: ${error.message})`)
+    const line = text.split('\n').find(one => one.includes(`"request":"${request}"`))
+    if (line) return line
+    if (Date.now() >= end) return `(no trace line for ${request})`
+    await pause(200)
+  }
+}
 
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -140,9 +153,20 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // (busy, then idle: the idle after a busy resets the state and starts a whole read of 5 s; the note comes while it runs.)
   assert.equal((await report('Lead', 'busy')).status, 200)
   assert.equal((await report('Lead', 'idle')).status, 200)
-  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }))
+  const noteId = `digger-id-${Date.now()}-9`
+  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }, noteId))
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
-  assert.ok(noted.ms < QUICK_MS, `a work note waited ${noted.ms} ms for a whole read`)
+  // F156 (c): the 2 s rule (B760, B1030) is the board's own: the note's trace from its send to its answer, stamped when the reply is
+  // written and closed (callTrace's end, at the response's close, server.mjs), and it answers from the kept state. Measured at the test
+  // process it also counted the PC's load after the answer: a gate run read 3029 ms for a board answer of 377 ms (trace: kept, cpuMax 93).
+  // A real hang still fails on the wall clock at 15 s. The wall time and the trace line are in every message.
+  const noteLine = await traceOf(board, noteId)
+  const note = (() => { try { return JSON.parse(noteLine) } catch { return null } })()
+  const say = `wall time ${noted.ms} ms; its trace: ${noteLine}`
+  assert.ok(noted.ms < HANG_MS, `a work note hung: ${say}`)
+  assert.ok(note !== null, `no trace line of the note: ${say}`)
+  assert.equal(note.stateWhy, 'kept', `the note did not answer from the kept state: ${say}`)
+  assert.ok(Number.isFinite(note.total) && note.total < QUICK_MS, `a work note waited ${note.total} ms on the board for a whole read: ${say}`)
 
   // Two work calls answered after their mods gave up (sent 15 s and 20 s before): the board counts both, and board-slow
   // finds them as one.

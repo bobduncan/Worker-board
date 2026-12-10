@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 import { writeAtomic } from './write.mjs'
 import { inUtf8, withoutMark } from './psText.mjs'
-import { isTestRun } from './testApps.mjs'
+import { isInside, isTestRun, tempOf } from './testApps.mjs'
 
 /** The name Codex is asked to save its picture under, in its own folder. */
 const PICTURE = 'picture.png'
@@ -73,7 +73,10 @@ export async function findStoreCodex({ execFile = execFileNode, platform = proce
  * the PATH, then, on Windows, the Microsoft Store package. Null when there is none. It never writes the settings.
  */
 export async function findCodex({ given = '', env = process.env, platform = process.platform, execFile = execFileNode } = {}) {
-  const isFile = async path => (await stat(path).then(found => found.isFile(), () => false))
+  // B1811: a test board (src/testApps.mjs isTestRun) takes no Codex outside its Temp: the person's, from the settings' path or the PATH.
+  // A test's own stand-in in Temp works as before; a real board is unchanged.
+  const mine = path => !isTestRun(env) || isInside(path, tempOf(env), platform)
+  const isFile = async path => mine(path) && (await stat(path).then(found => found.isFile(), () => false))
   if (given !== '' && (await isFile(given))) return given
   // B214: Codex as a program on the PATH, as it is installed on a Mac or Linux (and may be on Windows).
   const onPath = async () => {
@@ -97,7 +100,7 @@ export async function findCodex({ given = '', env = process.env, platform = proc
   const found = []
   for (const folder of folders) {
     const path = join(bin, folder, 'codex.exe')
-    const info = await stat(path).catch(() => null)
+    const info = mine(path) ? await stat(path).catch(() => null) : null
     if (info !== null && info.isFile()) found.push({ path, at: info.mtimeMs })
   }
   return found.sort((a, b) => b.at - a.at)[0]?.path ?? onPath()
