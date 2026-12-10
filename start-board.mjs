@@ -247,6 +247,8 @@ async function main(args) {
   const made = await startKeeper({ dir: HERE, args: passed })
   let ended = null
   let raceLost = false
+  // F157: 'exit' is right here: this watches the keeper's end, not its output (nothing of it is read); every program whose output
+  // is read is read to its end (keeperStart's readToEnd).
   made.child?.on('exit', code => { ended = code ?? 1 })
   const until = Date.now() + WAIT_MS
   while (Date.now() < until) {
