@@ -488,14 +488,17 @@ function Wait-BoardCommit($Board, [string]$Want) {
         $oldSaid = $true
         Say "note: the board on $($Board.port) has no light version read (an older board): its commit is read from /api/state as before"
       }
-      # Each poll that reads the commit sets its own reason: a later clean read clears an earlier one.
-      $script:unreadWhy = $null
-      $script:stateWhy = $false
+      # Each poll that reads the commit sets its own reason: a later clean read clears an earlier one (a poll past the deadline keeps the last).
       if ($null -ne $version.unread -and $version.unread.Count -gt 0) {
+        $script:stateWhy = $false
         $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
       } elseif ($version.via -ne 'version') {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
         return $version
-      } else {
+      } elseif (($deadline - (Get-Date)).TotalSeconds -ge 1) {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
         # The commit is proven by the light read; one full state read proves the board works (B1771), and its own `board.unread` counts too.
         $state = Read-BoardState $Board.port $version.token $deadline
         if ($null -eq $state -or -not (Test-Commit ([string]$state.version.commit) $Want)) {
