@@ -2608,7 +2608,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // B1160 round 3, item 5: the refusal and its next check from the whole outbox (`stepWords`), before the lanes' own decisions, so a free
   // worker's words say when the board checks again (effort.mjs `probeOf`; its `dueAt` needs no lanes).
   const setsRefusedEarly = setsRefusedOf(stepWords, now) ? { nextCheckAt: probeOf({ sent: stepWords, lanes: [], now, main: null }).dueAt } : null
-  const handoverOf = lane => (lane.onSequence !== true || !workOk ? null : (({ state, why, step, asked, kind }) => ({ state, why, step, asked, ...(typeof kind === 'string' ? { kind } : {}) }))(decide({
+  const handoverOf = lane => (lane.onSequence !== true || !workOk ? null : (({ state, why, step, asked, kind, lateAt }) => ({ state, why, step, asked, ...(typeof kind === 'string' ? { kind } : {}), ...(Number.isFinite(lateAt) ? { lateAt } : {}) }))(decide({
     ...factsOf({ lane, state: { chatPrefix: prefix, readyList: null, limits, gaps, assets: assetRecords, setsRefused: setsRefusedEarly }, items: raw.work.items, pause: pauseRecord, sent, config, installed: modsLately?.installed ?? null, now, event: { kind: 'pass' }, wakes }),
     ready: [], owed: null,
   })))

@@ -448,7 +448,7 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  * 4. its newest report's check is pending: CHECKING;
  * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once; past RESTART_NET_MS still RESTARTING, why
  *    RESTART_LATE_WHY (B1720: the worker still reports, so it is no UNKNOWN: its restart did not happen, and only the person's
- *    restart of the chat ends it, so the pill asks for a look, chatStatus.mjs rule 8);
+ *    restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after `lateAt`, chatStatus.mjs rule 8);
  *    HELD (a failed envelope not yet released by a turn end or its report) and UNKNOWN (after the net) come here;
  * 6. otherwise the clear when one is owed, and the ready list's first task this worker may take with its `set` and `line`:
  *    HANDING; none: FREE, nothing sent (the lazy clear: the clear stays owed for the next task's envelope).
@@ -673,7 +673,7 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // 5. An older mod than the installed one: one restart, which stands in for the clear; its line follows on the new mod (M).
   if (typeof installed === 'string' && typeof worker.mod === 'string' && !modAtLeast(worker.mod, installed)) {
     const asked = envelopes.findLast(one => one.restart === true && one.version === installed)
-    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.RESTARTING, RESTART_LATE_WHY, { takeBack: takenBack }) : result(STATES.RESTARTING, null, { takeBack: takenBack })
+    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.RESTARTING, RESTART_LATE_WHY, { takeBack: takenBack, lateAt: asked.at + RESTART_NET_MS }) : result(STATES.RESTARTING, null, { takeBack: takenBack })
     if (!mayHand) return { ...wait(), takeBack: takenBack }
     return result(STATES.RESTARTING, null, { takeBack: takenBack, envelope: { kind: 'restart', step: null, clear: null, restart: true, set: null, line: null, back: null, version: installed } })
   }

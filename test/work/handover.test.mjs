@@ -318,7 +318,7 @@ test('an older mod than the installed one: one restart envelope, restarting, and
   const early = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS - 1 })
   assert.deepEqual([early.state, early.why, laneWords(early)], [STATES.RESTARTING, null, 'restarting for the new Workers mod'])
   const late = decide({ worker: lane, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 1) + RESTART_NET_MS })
-  assert.deepEqual([late.state, late.why, late.give, late.envelope, laneWords(late)], [STATES.RESTARTING, RESTART_LATE_WHY, null, null, RESTART_LATE_WHY])
+  assert.deepEqual([late.state, late.why, late.give, late.envelope, laneWords(late), late.lateAt], [STATES.RESTARTING, RESTART_LATE_WHY, null, null, RESTART_LATE_WHY, at(29, 9, 1) + RESTART_NET_MS])
   // M: its first call on the new mod.
   assert.equal(decide({ worker: { ...lane, mod: '0.27.1' }, items, ready: ready('B40'), installed: '0.27.1', envelopes: [envelope], now: at(29, 9, 6) }).give, 'B40')
 })
