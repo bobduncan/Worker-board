@@ -1222,6 +1222,13 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
     else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
     the work by it. A reset older than a figure says nothing of it.
+  - *A sample just after a reset (B1869, F158: the app wrote its old 100% 0.4 s after the 14:20 reset of 2026-12-10, and the stop
+    word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
+    the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
+    has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gap (chat 1's delta check, finding 2): a
+    switch to account B within those 5 s after A's reset, before the board's account read sees it, tags B's sample as A's (the old
+    window) until B's next figure. A sample with no account and none seen (a gap) stays outside the rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some

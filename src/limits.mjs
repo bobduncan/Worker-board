@@ -355,13 +355,15 @@ export function readingAccount(at, account, seen, gotAt = at) {
 const isSeenAs = key => typeof key === 'string' && /^[0-9a-f]{6,16}$/.test(key)
 
 /**
- * B1869 (chat 1's review, finding 1): the account the board saw the app on at `at` (`seen` covers it), before readingAccount's minute of
- * settle confirms it, or null. Used only to place a figure with no reset of its own in the window that just ended (`limitOf`'s endOf):
- * it never makes a reading the account's for anything else, and never ends or starts a stop by itself.
+ * B1869 (chat 1's review, finding 1): the account the board sees the app on (the newest `seen`) when it has seen it there without a gap
+ * since `at` or before (`seen.from <= at`), before readingAccount's minute of settle confirms it; else null. Its last read may be
+ * older than `at` (delta check, finding 1: the account read is cached a few seconds and taken before the usage file): no other account
+ * was seen after `at`, or `from` would be later. Used only to place a figure with no reset of its own in the window that just ended
+ * (`limitOf`'s endOf): it never makes a reading the account's for anything else, and never ends or starts a stop by itself.
  */
 const seenAsOf = (at, seen) => {
   const app = seen?.app
-  return typeof app === 'string' && app !== '' && Number.isFinite(seen.from) && Number.isFinite(seen.at) && seen.from <= at && at <= seen.at ? app : null
+  return typeof app === 'string' && app !== '' && Number.isFinite(seen.from) && seen.from <= at ? app : null
 }
 
 /** The app's samples (`usageSamples`' form, figures as numbers) as readings (`readingOfAnswer`'s form): a sample names no reset. */

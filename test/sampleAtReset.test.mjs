@@ -160,3 +160,39 @@ test('chat 1\'s review, finding 3: the settle window\'s lower edge', () => {
   assert.equal(limits.fiveHour.level, 'warn')
   assert.equal(limits.fiveHour.used, 96)
 })
+
+test('chat 1\'s delta check, finding 1: the account read may be a few seconds older than the sample (seen.at = R-1 s at R+2 s)', () => {
+  const now = R + 2 * SEC
+  const seen = { app: A, from: R - 3 * HOUR, at: R - SEC }
+  const limits = limitsOf({ samples: [stale], readings: [named], stops: [], seen, now })
+  assert.equal(limits.fiveHour.level, 'ok')
+  assert.deepEqual(fiveHourStopDue(boardAt(limits, now), []), [])
+  const ninetySeven = limitsOf({ samples: [{ ...stale, fiveHour: 97 }], readings: [{ ...named, fiveHour: { used: 90, resetsAt: R } }], stops: [], seen, now })
+  assert.notEqual(ninetySeven.fiveHour.level, 'full')
+  const weekSeen = { app: A, from: WEEK_R - DAY, at: WEEK_R - SEC }
+  const week = limitsOf({ samples: [{ at: WEEK_R + 434, fiveHour: null, week: 99 }], readings: [{ at: WEEK_R - HOUR, fiveHour: null, week: { used: 99, resetsAt: WEEK_R }, account: A }], stops: [], seen: weekSeen, now: WEEK_R + 2 * SEC })
+  assert.equal(week.week.level, 'ok')
+  assert.deepEqual(weekStopDue(boardAt(week, WEEK_R + 2 * SEC), []), [])
+  // A restart after such a first build's kept write: the kept file carries the account the board saw.
+  const kept = keptReadingsOf(JSON.parse(JSON.stringify(keptReadings({ readings: [named], samples: [stale], stops: [], seen, now }))))
+  assert.ok(kept.some(one => one.bySample === true && one.seenAs === A))
+  const later = R + 2 * HOUR
+  const after = limitsOf({ samples: [stale], readings: kept, stops: [], seen: { app: A, from: later - 30 * SEC, at: later }, now: later })
+  assert.equal(after.fiveHour.level, 'ok')
+})
+
+test('chat 1\'s delta check, finding 3: the app seen on the account only after the sample is no stand-in (nothing kept, a gap before)', () => {
+  // No kept account for the sample, and the board saw the app on A only from after it: whose it is is unknown, so the stop stays.
+  const now = R + 10 * MIN
+  const limits = limitsOf({ samples: [stale], readings: [named], stops: [], seen: { app: A, from: R + MIN, at: now }, now })
+  assert.equal(limits.fiveHour.level, 'full')
+  // Seen on A from exactly the sample's time: the stand-in holds.
+  assert.equal(limitsOf({ samples: [stale], readings: [named], stops: [], seen: { app: A, from: R + 434, at: R + 434 }, now }).fiveHour.level, 'ok')
+})
+
+test('chat 1\'s delta check, finding 2 (accepted, pinned): a switch to B within 5 s after A\'s reset, before the board reads it, tags B\'s sample as A\'s', () => {
+  // The board last read A at R+1 s; the app is on B from R+2 s and writes B's 100% at R+3 s. Until B's next figure it counts as A's old window.
+  const now = R + 4 * SEC
+  const limits = limitsOf({ samples: [{ at: R + 3 * SEC, fiveHour: 100, week: 10 }], readings: [named], stops: [], seen: { app: A, from: R - 3 * HOUR, at: R + SEC }, now })
+  assert.equal(limits.fiveHour.level, 'ok')
+})
