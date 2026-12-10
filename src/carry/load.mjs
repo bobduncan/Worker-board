@@ -121,6 +121,18 @@ export async function load(roots, options = {}, deps) {
     const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^\uFEFF/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
     nextConfig = set.settingsFromCarry(JSON.parse(carriedText), { project: roots.project, boardDir: roots.boardDir, current: currentRaw })
   }
+  // ---- the user settings, read and merged before any write too. F156 clean-up (C7): a held, BOM or broken settings.json stops the
+  // load here, with nothing replaced (it was read after every write: a half-done load with no record).
+  let userMerge = null
+  if (options.userSettings) {
+    const carriedUser = await fs.readFile(join(roots.dataDir, 'settings', 'user.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
+    if (carriedUser !== null) {
+      // B1707 (chat 1's review): written back below, so only a file that is not there is '{}'; any other error stops the load.
+      const theirsText = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs('{}'))
+      const merged = set.mergeUserSettings(JSON.parse(theirsText.replace(/^﻿/, '')), carriedUser)
+      userMerge = { theirsText, merged, added: merged.added ?? [] }
+    }
+  }
 
   // ---- backup, outside the game repo
   const stamp = stampOf(now)
@@ -128,19 +140,27 @@ export async function load(roots, options = {}, deps) {
   const replaced = plan.filter(one => !one.same && one.here !== null)
   // Review c: a settings file this load CREATES is in the manifest too, so --undo removes it (the board would run on the other PC's otherwise).
   const createdSettings = plan.find(one => one.to === settingsTo && one.here === null) ?? null
-  const backedUp = replaced.length > 0 || createdSettings !== null
+  // F156 clean-up (C8): every read the backup needs happens before its folder is made, so a held file stops the load with no
+  // carry-backup/<stamp>/ left without its backup.json.
+  const configHere = roots.config === null ? null : await readIfThere(fs, join(roots.boardDir, 'config.json'), 'utf8')
+  // F156 clean-up (C9): config.json is backed up whenever this load writes it (a reload of the same save wrote it with no backup).
+  const configWritten = nextConfig !== null && configHere !== null
+  const userWritten = userMerge !== null && userMerge.added.length > 0
+  const backedUp = replaced.length > 0 || createdSettings !== null || configWritten || userWritten
+  const keptBytes = []
+  if (!dryRun && backedUp) for (const one of replaced) keptBytes.push(await fs.readFile(one.target))
   const manifest = []
   if (!dryRun && backedUp) {
     await fs.mkdir(backupDir, { recursive: true })
-    for (const one of replaced) {
+    for (const [n, one] of replaced.entries()) {
       const kept = join(backupDir, ...one.to.split('/'))
       await fs.mkdir(dirname(kept), { recursive: true })
-      await fs.writeFile(kept, await fs.readFile(one.target))
+      await fs.writeFile(kept, keptBytes[n])
       manifest.push({ to: one.to, target: one.target })
     }
     if (createdSettings !== null) manifest.push({ to: createdSettings.to, target: createdSettings.target, created: true })
-    const config = roots.config === null ? null : await readIfThere(fs, join(roots.boardDir, 'config.json'), 'utf8')
-    if (config !== null) { await fs.writeFile(join(backupDir, 'config.json'), config); manifest.push({ to: 'config.json', target: join(roots.boardDir, 'config.json') }) }
+    if (configHere !== null) { await fs.writeFile(join(backupDir, 'config.json'), configHere); manifest.push({ to: 'config.json', target: join(roots.boardDir, 'config.json') }) }
+    if (userWritten) await fs.writeFile(join(backupDir, 'user-settings.json'), userMerge.theirsText)
     await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
     journal(backupDir)
   }
@@ -178,22 +198,11 @@ export async function load(roots, options = {}, deps) {
   // ---- pictures
   const got = await fromDrive({ roots, pictures, fs, dryRun, log, journal })
   // ---- the user settings
-  let added = []
-  if (options.userSettings) {
-    const carriedUser = await fs.readFile(join(roots.dataDir, 'settings', 'user.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
-    if (carriedUser !== null) {
-      // B1707 (chat 1's review): written back below, so only a file that is not there is '{}'; any other error stops the load.
-      const theirsText = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs('{}'))
-      const theirs = JSON.parse(theirsText)
-      const merged = set.mergeUserSettings(theirs, carriedUser)
-      added = merged.added ?? []
-      if (!dryRun && added.length > 0) {
-        await fs.mkdir(backupDir, { recursive: true })
-        await fs.writeFile(join(backupDir, 'user-settings.json'), theirsText)
-        await writeAtomic(roots.userSettingsFile, `${JSON.stringify(merged.merged, null, 2)}\n`)
-        journal(roots.userSettingsFile)
-      }
-    }
+  // (read, merged and backed up above, before any write: C7)
+  const added = userMerge?.added ?? []
+  if (!dryRun && added.length > 0) {
+    await writeAtomic(roots.userSettingsFile, `${JSON.stringify(userMerge.merged.merged, null, 2)}\n`)
+    journal(roots.userSettingsFile)
   }
   // ---- the record
   if (!dryRun) {

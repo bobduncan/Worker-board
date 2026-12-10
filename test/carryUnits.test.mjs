@@ -380,6 +380,8 @@ async function carryWorld({ answers = {}, answer = () => undefined, heldFile = n
     if (verb === 'branch') return { code: 0, out: `${branch}\n`, err: '', args }
     if (verb === 'upstream') return { code: 128, out: '', err: 'fatal: no upstream configured', args }
     if (verb === 'rev-parse') return { code: 0, out: `${SHA}\n`, err: '', args }
+    // `config --get <key>`: not set (code 1) unless the case says so (the board's origin, an upstream).
+    if (verb === 'config' && args[1] === '--get') return { code: 1, out: '', err: '', args }
     if (verb === 'config') return { code: 0, out: args.length === 2 ? 'Tester\n' : '', err: '', args }
     return { code: 0, out: '', err: '', args }
   }
@@ -453,11 +455,13 @@ test('F156: the anonymous-read check fails closed: code 0 is public, git\'s refu
   const { isAnonymouslyReadable } = await import('../src/carry/git.mjs')
   const answering = answer => async () => answer
   const url = 'https://example.test/data.git'
-  assert.equal(await isAnonymouslyReadable(answering({ code: 0, out: '', err: '' }), 'C:/b', url), true)
-  assert.equal(await isAnonymouslyReadable(answering({ code: 128, out: '', err: 'fatal: could not read Username' }), 'C:/b', url), false)
+  assert.equal(await isAnonymouslyReadable(answering({ code: 0, out: '', err: '' }), 'C:/b', url), 'public')
+  // F156 clean-up (C1, chat 1): 128 is "private, or not reachable from here": a login asked for and a network failure give the same code.
+  assert.equal(await isAnonymouslyReadable(answering({ code: 128, out: '', err: 'fatal: could not read Username' }), 'C:/b', url), 'private, or not reachable from here')
+  assert.equal(await isAnonymouslyReadable(answering({ code: 128, out: '', err: 'fatal: unable to access: Could not resolve host' }), 'C:/b', url), 'private, or not reachable from here')
   await assert.rejects(isAnonymouslyReadable(answering({ code: null, out: '', err: 'git ls-remote took longer than 60 s' }), 'C:/b', url), /could not tell whether .* took longer than 60 s/)
   await assert.rejects(isAnonymouslyReadable(answering({ code: 127, out: '', err: 'spawn git ENOENT' }), 'C:/b', url), /could not tell whether/)
-  assert.equal(await isAnonymouslyReadable(answering({ code: null, out: '', err: '' }), 'C:/b', 'C:/local/remote.git'), false, 'a local path is never asked')
+  assert.equal(await isAnonymouslyReadable(answering({ code: null, out: '', err: '' }), 'C:/b', 'C:/local/remote.git'), 'a local path (taken as private)', 'a local path is never asked')
 })
 
 test('F156: a held saved.json, carried config or undo backup stops the load (EBUSY through the fs seam), never "no save" or "no backup"', async () => {
@@ -493,22 +497,28 @@ const stepFile = (world, id, branch) => writeFileSync(join(world.roots.workDir, 
 const CUT = verb => ({ code: null, out: '', err: `git ${verb} took longer than 20 s` })
 const isVerify = (args, ref) => args[0] === 'rev-parse' && args.includes('--verify') && args.at(-1) === ref
 
-test('F156 delta: a cut count of a step branch stops the save (never "nothing to push"); only a base that is not there counts 0', async () => {
+test('F156 delta: a cut count of a step branch stops the save (never "nothing to push"); with no origin/main it counts the commits on no remote and pushes them', async () => {
   const branches = { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, 'rev-list': CUT('rev-list') }
   const world = await finalSaveWorld({ answers: branches })
   try {
     await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed: git rev-list took longer than 20 s/)
     assert.equal(existsSync(world.recordFile), false)
   } finally { world.done() }
-  const noBase = await finalSaveWorld({ answers: branches, answer: (cwd, args) => (isVerify(args, 'origin/main') ? { code: 1, out: '' } : undefined) })
+  // F156 clean-up (C6, chat 1): no origin/main (default branch master, no origin, a pruned ref): `rev-list --count b1 --not --remotes`.
+  const noRemoteYet = (cwd, args) => (isVerify(args, 'origin/main') || isVerify(args, 'refs/remotes/origin/b1') ? { code: 1, out: '' }
+    : args[0] === 'rev-list' && args.includes('--not') ? { code: 0, out: args[2] === 'b1' ? '2\n' : '0\n' } : undefined)
+  const noBase = await finalSaveWorld({ answers: branches, answer: noRemoteYet })
   try {
     const done = await save(noBase.roots, noBase.options, noBase.deps)
     assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.deepEqual(done.branchesPushed.map(one => [one.branch, one.rule]), [['b1', '2 commit(s) not on origin/main, not on origin']], 'the branch with unpushed commits is pushed, not skipped')
+    assert.ok(noBase.calls.some(args => args[0] === 'push' && args.includes('b1:b1')))
   } finally { noBase.done() }
 })
 
 test('F156 delta: a cut count of commits not on origin stops the save (never no main-ahead refusal)', async () => {
-  const world = await finalSaveWorld({ answers: { upstream: { code: 0, out: 'origin/main\n' }, 'rev-list': CUT('rev-list') } })
+  const upstreamSet = (cwd, args) => (args[0] === 'config' && args[2] === 'branch.workerboard-data.merge' ? { code: 0, out: 'refs/heads/main\n' } : undefined)
+  const world = await finalSaveWorld({ answers: { upstream: { code: 0, out: 'origin/main\n' }, 'rev-list': CUT('rev-list') }, answer: upstreamSet })
   try {
     await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed/)
   } finally { world.done() }
@@ -611,7 +621,9 @@ test('F156 delta: the readers and the "absent" answers: line()/lines() throw for
   }
   assert.equal(await commitOf(answering({ code: 1, out: '', err: '' }), 'C:/d', 'HEAD'), null)
   assert.equal(await hasIdentity(answering({ code: 1, out: '', err: '' }), 'C:/d'), false)
-  assert.deepEqual(await commitsNotOnOrigin(answering({ code: 128, out: '', err: 'fatal: no upstream configured' }), 'C:/d'), { upstream: null, count: 0 })
+  // F156 clean-up (C2): no upstream set (config --get code 1) counts HEAD against origin/main.
+  const noUpstream = async (cwd, args) => (args[0] === 'symbolic-ref' ? { code: 0, out: 'main\n', err: '' } : args[0] === 'config' ? { code: 1, out: '', err: '' } : args[0] === 'rev-list' ? { code: 0, out: '3\n', err: '' } : { code: 0, out: `${SHA}\n`, err: '' })
+  assert.deepEqual(await commitsNotOnOrigin(noUpstream, 'C:/d'), { upstream: null, count: 3 })
   assert.deepEqual(await peekDataClone({ git: answering({ code: 1, out: '', err: '' }), dir: 'C:/d', branch: 'workerboard-data', fs: { access: async () => {} } }), { made: 'peeked', exists: true, onBranch: false, head: null })
 })
 
@@ -678,4 +690,113 @@ test('F156 round 3: a rev-list that git itself refuses (code 128) while origin/m
     await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed: fatal: bad revision/)
     assert.equal(existsSync(world.recordFile), false)
   } finally { world.done() }
+})
+
+// F156 clean-up (the review's smalls, chat 4's plan C1-C11).
+test('F156 clean-up C2: an upstream that is set must answer (a broken tracking ref throws); none set, or a detached HEAD, counts against origin/main', async () => {
+  const { commitsNotOnOrigin } = await import('../src/carry/git.mjs')
+  const gitOf = ({ branch = { code: 0, out: 'main\n' }, merge = { code: 0, out: 'refs/heads/main\n' }, upstream = { code: 0, out: 'origin/main\n' }, originMain = { code: 0, out: `${SHA}\n` } }) => async (cwd, args) => {
+    const answer = isVerify(args, 'origin/main') ? originMain : args[0] === 'symbolic-ref' ? branch : args[0] === 'config' ? merge : args.includes('@{u}') ? upstream : args[0] === 'rev-list' ? { code: 0, out: `${args.at(-1).startsWith('origin/main') ? 4 : 5}\n` } : { code: 0, out: `${SHA}\n` }
+    return { err: '', ...answer, args }
+  }
+  await assert.rejects(commitsNotOnOrigin(gitOf({ upstream: { code: 128, out: '', err: 'fatal: upstream branch refs/heads/main not stored as a remote-tracking branch' } }), 'C:/r'), /git rev-parse failed: fatal: upstream/)
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({}), 'C:/r'), { upstream: 'origin/main', count: 4 })
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 4 })
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({ branch: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 4 }, 'a detached HEAD: against origin/main')
+  assert.deepEqual(await commitsNotOnOrigin(gitOf({ merge: { code: 1, out: '' }, originMain: { code: 1, out: '' } }), 'C:/r'), { upstream: null, count: 0 }, 'no origin at all: nothing to push main to')
+  await assert.rejects(commitsNotOnOrigin(gitOf({ merge: CUT('config') }), 'C:/r'), /git config failed/)
+})
+
+test('F156 clean-up C3: the record is written as soon as the data push is confirmed; a later step branch push that fails leaves it, and the next save goes on', async () => {
+  let failPush = true
+  const answer = (cwd, args) => {
+    if (isVerify(args, 'refs/remotes/origin/b1')) return { code: 1, out: '' }
+    if (args[0] === 'rev-list') return { code: 0, out: args.at(-1) === 'origin/main..b1' ? '2\n' : '0\n' }
+    if (args[0] === 'push' && args.includes('b1:b1')) return failPush ? { code: 1, out: '', err: 'rejected: the remote hung up' } : { code: 0, out: '' }
+    return undefined
+  }
+  const world = await finalSaveWorld({ answers: { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, diff: { code: 0, out: 'saved.json\n' } }, answer })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /push of b1 failed: rejected/)
+    assert.equal(JSON.parse(readFileSync(world.recordFile, 'utf8')).synced['workerboard-data'], SHA, 'the data push is recorded')
+    failPush = false
+    // Origin now holds the pushed data commit: this PC's record names it, so no "load first".
+    const again = await (async () => { world.deps.git = ((git) => async (cwd, args, o) => (args[0] === 'ls-remote' ? { code: 0, out: `${SHA}\trefs/heads/workerboard-data\n`, err: '', args } : git(cwd, args, o)))(world.deps.git); return save(world.roots, world.options, world.deps) })()
+    assert.equal(again.ok, true, JSON.stringify(again.refusals))
+  } finally { world.done() }
+})
+
+test('F156 clean-up C4: a cut call is named by its git subcommand, past the -c pairs', async () => {
+  const { gitRunner, subcommandOf, line } = await import('../src/carry/git.mjs')
+  const timedOut = gitRunner({ env: {}, run: async () => ({ code: 0, stdout: '', stderr: '', error: 'timeout' }) })
+  const done = await timedOut('C:/r', ['-c', 'credential.helper=', 'ls-remote', '--heads', 'origin'], { timeoutMs: 60_000 })
+  assert.equal(done.err, 'git ls-remote took longer than 60 s')
+  assert.throws(() => line(done), /^Error: git ls-remote failed: git ls-remote took longer than 60 s$/)
+  assert.equal(subcommandOf(['-c', 'a=1', '-c', 'b=2', 'status']), 'status')
+})
+
+test('F156 clean-up C7: a held settings.json (--user-settings) stops the load before anything is replaced', async () => {
+  const world = await carryWorld({ heldFile: '/settings.json', answers: { 'ls-files': { code: 0, out: 'home/a.md\n' } }, targetOf: to => (to === 'home/a.md' ? join(world.roots.project, 'a.md') : null) })
+  world.deps.set.mergeUserSettings = (theirs, carried) => ({ merged: { ...theirs, ...carried }, added: ['x'] })
+  try {
+    mkdirSync(join(world.dataDir, 'home'))
+    writeFileSync(join(world.dataDir, 'home', 'a.md'), 'from the other PC\n')
+    writeFileSync(join(world.roots.project, 'a.md'), 'this PC\n')
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'user.json'), '{"allow":["x"]}')
+    writeFileSync(world.roots.userSettingsFile, '{}')
+    await assert.rejects(load(world.roots, { ...world.options, userSettings: true }, world.deps), /EBUSY/)
+    assert.equal(readFileSync(join(world.roots.project, 'a.md'), 'utf8'), 'this PC\n', 'nothing replaced')
+    assert.equal(existsSync(world.recordFile), false)
+  } finally { world.done() }
+})
+
+test('F156 clean-up C8: a held config.json stops the load before the backup folder is made (no orphan carry-backup/<stamp>/)', async () => {
+  const world = await carryWorld({ heldFile: 'board/config.json', answers: { 'ls-files': { code: 0, out: 'home/a.md\n' } }, targetOf: to => (to === 'home/a.md' ? join(world.roots.project, 'a.md') : null) })
+  try {
+    mkdirSync(join(world.dataDir, 'home'))
+    writeFileSync(join(world.dataDir, 'home', 'a.md'), 'from the other PC\n')
+    writeFileSync(join(world.roots.project, 'a.md'), 'this PC\n')
+    writeFileSync(join(world.boardDir, 'config.json'), '{"label":"this PC"}')
+    await assert.rejects(load(world.roots, world.options, world.deps), /EBUSY/)
+    assert.equal(existsSync(join(world.boardDir, 'data', 'carry-backup')), false, 'no backup folder begun')
+    assert.equal(readFileSync(join(world.roots.project, 'a.md'), 'utf8'), 'this PC\n')
+  } finally { world.done() }
+})
+
+test('F156 clean-up C9: config.json is backed up whenever the load writes it, also when nothing of the set is replaced', async () => {
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  try {
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    writeFileSync(join(world.boardDir, 'config.json'), '{"label":"edited here"}')
+    const done = await load(world.roots, world.options, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(typeof done.stamp, 'string', 'a stamp for --undo')
+    assert.equal(readFileSync(join(world.boardDir, 'data', 'carry-backup', done.stamp, 'config.json'), 'utf8'), '{"label":"edited here"}')
+    const undone = await load(world.roots, { ...world.options, undo: done.stamp }, world.deps)
+    assert.equal(undone.ok, true)
+    assert.equal(readFileSync(join(world.boardDir, 'config.json'), 'utf8'), '{"label":"edited here"}', '--undo puts this PC\'s edit back')
+  } finally { world.done() }
+})
+
+test('F156 clean-up C10: a fast-forward check answers yes (0) or no (1); a cut, unstarted or failed call throws', async () => {
+  const { pushIsFastForward } = await import('../src/carry/git.mjs')
+  const answering = answer => async (cwd, args) => ({ err: '', out: '', ...answer, args })
+  assert.equal(await pushIsFastForward(answering({ code: 0 }), 'C:/r', 'b1', SHA), true)
+  assert.equal(await pushIsFastForward(answering({ code: 1 }), 'C:/r', 'b1', SHA), false)
+  assert.equal(await pushIsFastForward(answering({ code: null }), 'C:/r', 'b1', null), true, 'no copy on origin: nothing to ask')
+  for (const answer of [{ code: null, err: 'git merge-base took longer than 20 s' }, { code: 127, err: 'spawn git ENOENT' }, { code: 128, err: 'fatal: Not a valid commit name' }]) {
+    await assert.rejects(pushIsFastForward(answering(answer), 'C:/r', 'b1', SHA), /git merge-base failed/)
+  }
+})
+
+test('F156 clean-up C11: the data clone\'s own excludes are checked: a cut `config core.excludesFile` stops the load', async () => {
+  for (const key of ['core.excludesFile', 'core.autocrlf']) {
+    const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } }, answer: (cwd, args) => (args[0] === 'config' && args[1] === key ? CUT('config') : undefined) })
+    try {
+      await assert.rejects(load(world.roots, world.options, world.deps), /git config failed: git config took longer than 20 s/, key)
+      assert.equal(existsSync(world.recordFile), false)
+    } finally { world.done() }
+  }
 })

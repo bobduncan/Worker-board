@@ -10708,12 +10708,19 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
   the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
   code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
-  is "not set"; `@{u}` code 128 is "no upstream"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's
-  `config --get remote.origin.url` code 1 is "no origin", in any language; a `rev-list --count` counts 0 only when its base is not
-  there). The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here"); "deleted" is readIfThere's one
-  rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load reads the carried config before any write, and a failed identity look
-  after a finished load is a warning. The anonymous-read check fails closed: code 0 public, 128 private, anything else
-  stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
+  is "not set"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's `config --get remote.origin.url` code 1 is "no origin",
+  in any language; `merge-base --is-ancestor` code 1 is "not a fast-forward"). Commits not on origin: whether an upstream is set is
+  asked first (`config --get branch.<b>.merge`); with one, `@{u}` must answer (a broken tracking ref stops the save); with none, or on a
+  detached HEAD, HEAD counts against origin/main (with no origin/main, nothing counts: no origin to push main to). A count (`rev-list --count base..branch`) whose base is not there (no origin/main)
+  counts the branch's commits on no remote (`--not --remotes`), so a step branch with unpushed commits is pushed, never skipped as
+  "nothing to push". A cut call is named by its subcommand, past the `-c` pairs. The data clone's own `core.autocrlf` and
+  `core.excludesFile` are checked. The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here");
+  "deleted" is readIfThere's one rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load does
+  every read (the carried config, this PC's config.json, the user settings, the files it backs up) before the backup folder is made or
+  anything is written; config.json is backed up whenever it is written; a failed identity look after a finished load is a warning.
+  Save writes its record as soon as the data push is confirmed, before the step branches' pushes. The anonymous-read check fails
+  closed: code 0 public, 128 "private, or not reachable from here" (git gives the same code for a login asked and for no network, in the
+  PC's language: a remote this PC cannot reach takes no push either), anything else stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
   kind, else a fresh orphan: the plan's order, a final dry run, a practice save, then the final save, never makes a branch twice). A

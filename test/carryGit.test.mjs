@@ -135,5 +135,26 @@ test('F156: gitRunner\'s default runner keeps output that a real child\'s pipe d
     const done = await gitRunner()(root, ['-c', `alias.late=!"${slash(process.execPath)}" "${slash(script)}"`, 'late'], { timeoutMs: LOCAL_MS * LOAD })
     assert.equal(done.code, 0, done.err)
     assert.deepEqual(lines(done), ['early line', 'late line'], 'the line after the exit is in the answer')
-  } finally { await rm(root, { recursive: true, force: true }) }
+  } finally { await removeQuietly(root) }
+})
+
+/**
+ * F156 clean-up (C5): a temp folder removed with retries (the late grandchild may still hold it for a moment on Windows); a clean-up
+ * that still fails is said on stderr and never thrown, so it can never replace the test's own error.
+ */
+async function removeQuietly(folder, remove = rm, say = text => process.stderr.write(`${text}\n`)) {
+  try {
+    await remove(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  } catch (error) {
+    say(`could not remove ${folder}: ${error.message}`)
+  }
+}
+
+test('F156 clean-up C5: the late-line test\'s clean-up retries and never throws over the test\'s own error', async () => {
+  const asked = []
+  await removeQuietly('C:/x', async (folder, options) => { asked.push(options) })
+  assert.deepEqual([asked[0].maxRetries > 0, asked[0].retryDelay > 0], [true, true], 'it retries')
+  const said = []
+  await removeQuietly('C:/x', async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }, text => said.push(text))
+  assert.match(said.join('\n'), /could not remove C:\/x: EBUSY/)
 })
