@@ -459,9 +459,22 @@ const NUMBERS = ['port', 'refreshSeconds', 'quietMinutes', 'estimateOldMinutes',
  * `C--Work-my-project`, `/Users/sam/game` is `-Users-sam-game`). '' when the user's home is not known.
  */
 export function transcriptsOf(project, env) {
-  const byUpper = new Map(Object.entries(env).map(([name, value]) => [name.toUpperCase(), value]))
-  const home = byUpper.get('USERPROFILE') ?? byUpper.get('HOME') ?? ''
-  return home === '' ? '' : join(home, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
+  const claude = claudeHomeOf(env)
+  return claude === '' ? '' : join(claude, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'))
+}
+
+/**
+ * B1811: the ONE rule for the person's Claude folder, which every reader of ~/.claude goes through (the setup check's allow rules and
+ * stored routines, the plugin lists, a project's transcripts): CLAUDE_CONFIG_DIR of `env` when set (as the app itself does), else
+ * `<home>/.claude`, the home being `home` when given, else the env's USERPROFILE or HOME. '' when none is known. A test board's
+ * CLAUDE_CONFIG_DIR lies in its own test folder (src/testApps.mjs), so it never reads the person's. PURE.
+ */
+export function claudeHomeOf(env = process.env, home) {
+  const byUpper = new Map(Object.entries(env ?? {}).map(([name, value]) => [name.toUpperCase(), value]))
+  const set = byUpper.get('CLAUDE_CONFIG_DIR')
+  if (typeof set === 'string' && set !== '') return set
+  const base = home ?? byUpper.get('USERPROFILE') ?? byUpper.get('HOME') ?? ''
+  return base === '' ? '' : join(base, '.claude')
 }
 
 /**

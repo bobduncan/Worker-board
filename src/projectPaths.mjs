@@ -9,7 +9,7 @@
 import { homedir } from 'node:os'
 import { basename, isAbsolute, join, relative, resolve } from 'node:path'
 
-import { projectFile, workFolder } from './config.mjs'
+import { claudeHomeOf, projectFile, workFolder } from './config.mjs'
 
 const parts = path => String(path).split('/').filter(part => part !== '')
 /** Whether `path` is `prefix` itself or lies under it (a folder named alone counts: the picture readers list a root). */
@@ -86,9 +86,9 @@ export const chatsFolderOf = config => chatFile(config, 'chats')
 /** The weekly retrospective's prompt (the app's scheduled task, 2026-11-27): the Retrospective tab's button hands its path to the main chat. */
 /** The weekly retrospective's pages (`YYYY-MM-DD.md`, written by its scheduled task): with the project's other plans. */
 export const retroFolderOf = config => resolveStored(config, '.claude/plans/retro')
-export const retroSkillOf = (home = homedir()) => join(home, '.claude', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
-/** A stored routine's prompt (the app's scheduled task `id`; both logins' routines share the folder, B1586). */
-export const scheduledTaskOf = (home, id) => join(home, '.claude', 'scheduled-tasks', id, 'SKILL.md')
+export const retroSkillOf = (claude = claudeHomeOf(process.env, homedir())) => join(claude, 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md')
+/** A stored routine's prompt (the app's scheduled task `id`; both logins' routines share the folder, B1586). `claude` is the Claude folder (B1811: config.mjs claudeHomeOf). */
+export const scheduledTaskOf = (claude, id) => join(claude, 'scheduled-tasks', id, 'SKILL.md')
 
 /** The folder name the chats' routines are named after (the chat home's), or ''. */
 export const routineFolderOf = config => (chatHomeOf(config) === '' ? '' : basename(resolve(chatHomeOf(config))))

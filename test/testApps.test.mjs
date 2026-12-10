@@ -12,7 +12,11 @@ import { Writable } from 'node:stream'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { BrokenConfig, appFolder, followApp, loadConfig } from '../src/config.mjs'
+import { BrokenConfig, appFolder, claudeHomeOf, followApp, loadConfig, transcriptsOf } from '../src/config.mjs'
+import { readCodeJobs } from '../src/codeJobs.mjs'
+import { startTaskIds } from '../src/hands.mjs'
+import { retroSkillOf, scheduledTaskOf } from '../src/projectPaths.mjs'
+import { marketsFile, pluginsFile } from '../src/setup.mjs'
 import { keeperCommandLine, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
 import { CPU_OFF_ARG, CPU_SWITCH, FALLBACK, TEST_APPS, TEST_APPS_ARG, appEnv, cpuOff, homeOf, isInside, isTestRun, keeperTestArgs, outsideWords, takeCpuArg, takeTestArg } from '../src/testApps.mjs'
 import { findCodex } from '../src/codex.mjs'
@@ -45,7 +49,7 @@ test('a test is the runner\'s marker or node --test\'s own variable; its board\'
   const person = { APPDATA: 'C:\\Users\\p\\AppData\\Roaming', LOCALAPPDATA: 'C:\\Users\\p\\AppData\\Local', TEMP: 'C:\\Users\\p\\AppData\\Local\\Temp', PATH: 'C:\\bin' }
   assert.equal(appEnv(person, { pid: 7, platform: 'win32' }), person, 'no test: the same, untouched')
   const run = { ...person, [TEST_APPS]: 'C:\\Users\\p\\AppData\\Local\\Temp\\test-apps-x' }
-  assert.deepEqual(appEnv(run, { pid: 7, platform: 'win32' }), { ...run, APPDATA: join(run[TEST_APPS], '7', 'Roaming'), LOCALAPPDATA: join(run[TEST_APPS], '7', 'Local') })
+  assert.deepEqual(appEnv(run, { pid: 7, platform: 'win32' }), { ...run, APPDATA: join(run[TEST_APPS], '7', 'Roaming'), LOCALAPPDATA: join(run[TEST_APPS], '7', 'Local'), CLAUDE_CONFIG_DIR: join(run[TEST_APPS], '7', 'claude'), CODEX_HOME: join(run[TEST_APPS], '7', 'codex') })
   // A direct node --test run: the fallback folder in Temp.
   const direct = { ...person, NODE_TEST_CONTEXT: 'child-v8' }
   assert.equal(homeOf(direct, 9), join(person.TEMP, FALLBACK, '9'))
@@ -53,7 +57,7 @@ test('a test is the runner\'s marker or node --test\'s own variable; its board\'
   // A test's own app folder in Temp stays; one that is missing is given; another letter case is replaced, not doubled.
   const own = { ...run, APPDATA: join(person.TEMP, 'mine', 'roaming') }
   delete own.LOCALAPPDATA
-  assert.deepEqual(appEnv(own, { pid: 7, platform: 'win32' }), { ...own, LOCALAPPDATA: join(run[TEST_APPS], '7', 'Local') })
+  assert.deepEqual(appEnv(own, { pid: 7, platform: 'win32' }), { ...own, LOCALAPPDATA: join(run[TEST_APPS], '7', 'Local'), CLAUDE_CONFIG_DIR: join(run[TEST_APPS], '7', 'claude'), CODEX_HOME: join(run[TEST_APPS], '7', 'codex') })
   const lower = { [TEST_APPS]: run[TEST_APPS], TEMP: person.TEMP, LocalAppData: person.LOCALAPPDATA, APPDATA: person.APPDATA }
   const swapped = appEnv(lower, { pid: 7, platform: 'win32' })
   assert.deepEqual(Object.keys(swapped).filter(name => name.toUpperCase() === 'LOCALAPPDATA'), ['LOCALAPPDATA'])
@@ -66,7 +70,7 @@ test('one owner per folder: a value in another process\'s folder of the same hom
   const temp = 'C:\\Users\\p\\AppData\\Local\\Temp'
   const base = join(temp, 'test-apps-x')
   const env = { [TEST_APPS]: base, TEMP: temp, APPDATA: join(base, '5', 'Roaming'), LOCALAPPDATA: join(base, '5', 'Local') }
-  assert.deepEqual(appEnv(env, { pid: 7, platform: 'win32' }), { ...env, APPDATA: join(base, '7', 'Roaming'), LOCALAPPDATA: join(base, '7', 'Local') })
+  assert.deepEqual(appEnv(env, { pid: 7, platform: 'win32' }), { ...env, APPDATA: join(base, '7', 'Roaming'), LOCALAPPDATA: join(base, '7', 'Local'), CLAUDE_CONFIG_DIR: join(base, '7', 'claude'), CODEX_HOME: join(base, '7', 'codex') })
   const mine = { ...env, APPDATA: join(base, '7', 'Roaming'), LOCALAPPDATA: join(base, '7', 'Local') }
   assert.equal(appEnv(mine, { pid: 7, platform: 'win32' }).APPDATA, mine.APPDATA, 'its own stays')
   assert.equal(appEnv({ ...env, APPDATA: join(temp, 'mine') }, { pid: 7, platform: 'win32' }).APPDATA, join(temp, 'mine'), 'a test\'s own folder in Temp stays')
@@ -482,4 +486,108 @@ test('clean-up 3 (the B1789 review\'s K): a KEEPS line covers exactly the lost s
   assert.deepEqual(lostOf([one('spawnSync(a, 1)'), one('spawnSync(a, 2)')], [{ ...keeps[0], count: 2 }]).over, [])
   assert.deepEqual(lostOf([one('spawnSync(a, 1)')], [{ ...keeps[0], count: 2 }]).over, ['test/x.test.mjs: spawnSync(a covers 1 lost starts, not 2'], 'a count is exact')
   assert.deepEqual(lostOf([one('spawnSync(a, 1)', true)], keeps).unused.length, 1)
+})
+
+// B1811: a test board never reads the person's ~/.claude or ~/.codex either. src/testApps.mjs gives it CLAUDE_CONFIG_DIR and CODEX_HOME in
+// its test folder; config.mjs claudeHomeOf is the one rule that every reader of ~/.claude follows; findCodex takes no Codex outside Temp.
+test('B1811: a test board gets CLAUDE_CONFIG_DIR and CODEX_HOME in its own folder, each only where it pointed outside Temp; a real board gets none', () => {
+  const temp = 'C:\\Users\\p\\AppData\\Local\\Temp'
+  const person = { TEMP: temp, CLAUDE_CONFIG_DIR: 'C:\\Users\\p\\.claude-other', CODEX_HOME: 'D:\\codex' }
+  const run = { ...person, [TEST_APPS]: join(temp, 'apps') }
+  const swapped = appEnv(run, { pid: 7, platform: 'win32' })
+  assert.equal(swapped.CLAUDE_CONFIG_DIR, join(temp, 'apps', '7', 'claude'))
+  assert.equal(swapped.CODEX_HOME, join(temp, 'apps', '7', 'codex'))
+  assert.equal(appEnv({ TEMP: temp, [TEST_APPS]: join(temp, 'apps') }, { pid: 7, platform: 'win32' }).CODEX_HOME, join(temp, 'apps', '7', 'codex'), 'not set: given')
+  const own = { ...run, CLAUDE_CONFIG_DIR: join(temp, 'mine', 'claude'), CODEX_HOME: join(temp, 'mine', 'codex') }
+  assert.equal(appEnv(own, { pid: 7, platform: 'win32' }).CLAUDE_CONFIG_DIR, own.CLAUDE_CONFIG_DIR, "a test's own folder in Temp stays")
+  assert.equal(appEnv(own, { pid: 7, platform: 'win32' }).CODEX_HOME, own.CODEX_HOME)
+  assert.equal(appEnv(person, { pid: 7, platform: 'win32' }), person, 'a real board: the same object, nothing set')
+  assert.deepEqual(appEnv({ TEMP: temp }, { pid: 7, platform: 'win32' }), { TEMP: temp })
+})
+
+test("B1811: claudeHomeOf is the one rule: CLAUDE_CONFIG_DIR, else the home's .claude; every reader of it follows", async () => {
+  assert.equal(claudeHomeOf({ CLAUDE_CONFIG_DIR: 'E:\\c', USERPROFILE: 'C:\\u' }), 'E:\\c')
+  assert.equal(claudeHomeOf({ claude_config_dir: 'E:\\c' }), 'E:\\c', 'any letter case')
+  assert.equal(claudeHomeOf({ USERPROFILE: 'C:\\u', HOME: '/h' }), join('C:\\u', '.claude'))
+  assert.equal(claudeHomeOf({ HOME: '/h' }), join('/h', '.claude'))
+  assert.equal(claudeHomeOf({ CLAUDE_CONFIG_DIR: '', HOME: '/h' }, '/given'), join('/given', '.claude'), "empty is not set; a given home wins over the env's")
+  assert.equal(claudeHomeOf({}), '')
+  assert.equal(transcriptsOf('C:/x', { CLAUDE_CONFIG_DIR: 'E:\\c', USERPROFILE: 'C:\\u' }), join('E:\\c', 'projects', 'C--x'))
+  assert.equal(transcriptsOf('C:/x', { USERPROFILE: 'C:\\u' }), join('C:\\u', '.claude', 'projects', 'C--x'), 'unset: as before')
+  assert.equal(pluginsFile({ CLAUDE_CONFIG_DIR: 'E:\\c' }), join('E:\\c', 'plugins', 'installed_plugins.json'))
+  assert.equal(marketsFile({ CLAUDE_CONFIG_DIR: 'E:\\c' }), join('E:\\c', 'plugins', 'known_marketplaces.json'))
+  assert.equal(retroSkillOf('E:\\c'), join('E:\\c', 'scheduled-tasks', 'lava-weekly-retrospective', 'SKILL.md'))
+  const files = []
+  const fs = { readFile: async path => (files.push(path), ''), stat: async path => (files.push(path), Promise.reject(new Error('none'))) }
+  await readCodeJobs({ project: 'P', folder: 'f', maxWorkers: 1, claude: 'E:\\c', fs })
+  assert.ok(files.includes(join('E:\\c', 'settings.json')) && files.includes(scheduledTaskOf('E:\\c', startTaskIds('f')[0])), files.join(' | '))
+  files.length = 0
+  await readCodeJobs({ project: 'P', folder: 'f', maxWorkers: 1, home: 'H', fs })
+  assert.ok(files.includes(join('H', '.claude', 'settings.json')) && files.includes(scheduledTaskOf(join('H', '.claude'), startTaskIds('f')[0])), "a given home: its .claude, as before")
+})
+
+test('B1811: findCodex under test takes no Codex outside Temp, from the settings or the PATH; a stand-in in Temp works; a real board is unchanged', async t => {
+  const one = pc(t)
+  const outside = join(one.root, 'person', 'bin')
+  const inside = join(one.temp, 'bin')
+  for (const folder of [outside, inside]) mkdirSync(folder, { recursive: true })
+  const outsideCodex = join(outside, 'codex.exe')
+  const insideCodex = join(inside, 'codex.exe')
+  writeFileSync(outsideCodex, '')
+  writeFileSync(insideCodex, '')
+  const env = { ...one.env, LOCALAPPDATA: join(one.temp, 'apps', '1', 'Local') }
+  const none = () => {}
+  assert.equal(await findCodex({ env: { ...env, PATH: outside }, platform: 'win32', execFile: none }), null, 'the PATH outside Temp')
+  assert.equal(await findCodex({ given: outsideCodex, env: { ...env, PATH: '' }, platform: 'win32', execFile: none }), null, "the settings' path outside Temp")
+  assert.equal(await findCodex({ env: { ...env, PATH: `${outside};${inside}` }, platform: 'win32', execFile: none }), insideCodex, 'one in Temp is found')
+  assert.equal(await findCodex({ given: insideCodex, env: { ...env, PATH: '' }, platform: 'win32', execFile: none }), insideCodex)
+  const { [TEST_APPS]: _marker, ...plain } = env
+  assert.equal(await findCodex({ env: { ...plain, PATH: outside }, platform: 'win32', execFile: none }), outsideCodex, 'a real board: the PATH as before')
+  assert.equal(await findCodex({ given: outsideCodex, env: { ...plain, PATH: '' }, platform: 'win32', execFile: none }), outsideCodex)
+})
+
+test("B1811: the real case: a made-up person's home outside the test's Temp; a test board sees none of it, the same board without the marker sees all", t => {
+  const root = mkdtempSync(join(os.tmpdir(), 'b1811-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const person = join(root, 'person')
+  const temp = join(root, 'temp')
+  const project = join(person, 'proj')
+  const bin = join(person, 'bin')
+  const routine = startTaskIds('my-project')[0]
+  const rule = 'mcp__ccd_session_mgmt__send_message'
+  for (const folder of [temp, bin, project, join(person, '.claude', 'scheduled-tasks', routine), join(person, '.claude', 'projects', 'x'), join(person, '.codex')]) mkdirSync(folder, { recursive: true })
+  writeFileSync(join(person, '.claude', 'settings.json'), JSON.stringify({ permissions: { allow: [rule] } }))
+  writeFileSync(join(person, '.claude', 'scheduled-tasks', routine, 'SKILL.md'), 'x')
+  writeFileSync(join(person, '.codex', 'auth.json'), '{"person":"login"}')
+  for (const name of ['codex.exe', 'codex.cmd', 'codex']) writeFileSync(join(bin, name), '')
+  const url = name => JSON.stringify(pathToFileURL(join(ROOT, 'src', name)).href)
+  const script = `await import(${url('testAppsHome.mjs')})
+    const { readCodeJobs } = await import(${url('codeJobs.mjs')})
+    const { transcriptsOf } = await import(${url('config.mjs')})
+    const { findCodex, prepareCodexHome } = await import(${url('codex.mjs')})
+    const { join } = await import('node:path')
+    const { existsSync } = await import('node:fs')
+    const jobs = await readCodeJobs({ project: ${JSON.stringify(project)}, folder: 'my-project', maxWorkers: 1 })
+    const codexHome = join(process.env.TEMP, 'codex-home-' + process.pid)
+    await prepareCodexHome({ home: codexHome })
+    console.log(JSON.stringify({ allowed: [...jobs.allowed], tasks: jobs.tasks, transcripts: transcriptsOf(${JSON.stringify(project)}, process.env), codex: await findCodex({ env: process.env }), login: existsSync(join(codexHome, 'auth.json')) }))`
+  const start = extra => {
+    const env = { ...process.env, USERPROFILE: person, HOME: person, TEMP: temp, TMP: temp, APPDATA: join(temp, 'Roaming'), LOCALAPPDATA: join(temp, 'Local'), PATH: bin }
+    for (const name of Object.keys(env)) if (['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'NODE_TEST_CONTEXT', TEST_APPS].includes(name.toUpperCase())) delete env[name]
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...env, ...extra }, encoding: 'utf8', windowsHide: true })
+    assert.equal(run.status, 0, run.stderr)
+    return JSON.parse(run.stdout)
+  }
+  const control = start({})
+  assert.deepEqual(control.allowed, [rule], "the control sees the person's allow rule")
+  assert.deepEqual(control.tasks, [routine], 'and the stored routine')
+  assert.equal(control.transcripts, join(person, '.claude', 'projects', project.replace(/[^a-zA-Z0-9]/g, '-')), 'and the transcripts')
+  assert.ok(isInside(control.codex, bin, process.platform), 'and the Codex on the PATH')
+  assert.equal(control.login, true, 'and its login is copied')
+  const seen = start({ [TEST_APPS]: join(temp, 'apps') })
+  assert.deepEqual(seen.allowed, [], 'a test board sees no allow rule')
+  assert.deepEqual(seen.tasks, [], 'no routine')
+  assert.ok(isInside(seen.transcripts, temp, process.platform), `no transcripts of the person's: ${seen.transcripts}`)
+  assert.equal(seen.codex, null, 'no Codex')
+  assert.equal(seen.login, false, 'no copy of the login')
 })
