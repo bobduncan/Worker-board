@@ -33,7 +33,7 @@ export { incidentCards }
  * B482, B488: the project's one lock for the board's loops (loop.mjs). The server builds its gate from these and gives it
  * to the supervisor as `owns`, so the list runs only where every other loop of the board runs.
  */
-export { closeWordsIn, loopGate, loopOwner } from './loop.mjs'
+export { closeWordsIn, loopGate, loopOwner, owedStretch, replacesOnGain } from './loop.mjs'
 export { claimFileOf, claimPorts } from './claimFile.mjs'
 // Leaked headless browsers (2026-11-13): the server's port that closes one (the boundary: server.mjs imports the supervisor here alone).
 export { closeLeaked } from './browsers.mjs'
