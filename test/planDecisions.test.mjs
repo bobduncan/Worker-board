@@ -603,6 +603,8 @@ for (const [hasPartner, words] of [[true, 'Your partner\'s chat is not in the ap
       assert.ok(note.includes(`The buttons that ask your partner are off here. ${words}`), note)
     } finally {
       await page.close()
+      // F153: F149's line named its plan folder left behind, one per case.
+      await rm(plan.dir, { recursive: true, force: true })
     }
   })
 }
