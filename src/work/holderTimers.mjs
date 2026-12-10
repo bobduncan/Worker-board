@@ -134,6 +134,7 @@ export function putDownOf(item) {
 }
 // B1715 (chat 1's early core review, 2): a History line that took a step ("queued → taken", "queued → in progress") is reportLines.mjs
 // `queuedTakeOf`, the one rule with handover.mjs `lastTakeAt` (this file kept a copy, TAKE_LINE, that took any words after the new state).
+// B1854: the board's own take for a chat ("server: queued → taken (for X)") is X's take there, so X's "did not resume" ends with it.
 
 /** A step's give-backs, oldest first: `[{ at, chat }]`. */
 export function givenBackOf(item) {
