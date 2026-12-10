@@ -33,6 +33,9 @@
 // landScriptFull.test.mjs when the go-live code did not change (src/goliveFiles.mjs; its daily run goes by itself, after the rest:
 // src/goliveDaily.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
+// B1736: it starts nothing and ends with 2, with a line naming the cause, when its environment can leave tests out: NODE_TEST_CONTEXT is set
+// (node would skip every test file), or NODE_OPTIONS holds an option of node's test runner (--test-name-pattern, --test-shard, ...). Options
+// on its own command line work as before; --stopped only reads and is never refused (leftOutBy).
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -119,6 +122,50 @@ const WATCH_MS = 30 * 1000
 const REPORTER = pathToFileURL(fileURLToPath(new URL('./openFilesReporter.mjs', import.meta.url))).href
 /** F129: the runner that keeps the files in the order given (node --test sorts them), started with the same words (tools/orderedRun.mjs). */
 export const ORDERED_RUN = fileURLToPath(new URL('./orderedRun.mjs', import.meta.url))
+
+/**
+ * B1736: NODE_OPTIONS read as node reads it: words split at spaces, what is in double quotes belongs together (a backslash in quotes keeps
+ * the next character), and the quotes fall away. PURE.
+ */
+export function nodeOptionWords(text) {
+  const words = []
+  let word = ''
+  let inWord = false
+  let quoted = false
+  const chars = [...String(text ?? '')]
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at]
+    if (quoted && char === '\\' && at + 1 < chars.length) {
+      word += chars[++at]
+    } else if (char === '"') {
+      quoted = !quoted
+      inWord = true
+    } else if (char === ' ' && !quoted) {
+      if (inWord) words.push(word)
+      word = ''
+      inWord = false
+    } else {
+      word += char
+      inWord = true
+    }
+  }
+  if (inWord) words.push(word)
+  return words
+}
+
+/**
+ * B1736: why a run with this environment could leave tests out, or null. NODE_TEST_CONTEXT (any letters, also empty): this runs inside a test
+ * file, and node would skip every test file (it also keeps a test that starts this tool again from running away). And any option of node's
+ * test runner in NODE_OPTIONS, known by how it begins (--test- or --experimental-test-, also with no- in front; _ is -), so a newer node's
+ * options count with no list. PURE.
+ */
+export function leftOutBy(env) {
+  const value = (name) => Object.entries(env ?? {}).find(([one]) => one.toUpperCase() === name)?.[1]
+  if (value('NODE_TEST_CONTEXT') !== undefined) return 'NODE_TEST_CONTEXT is set, so this runs inside a test file, and node would skip every test file'
+  const names = nodeOptionWords(value('NODE_OPTIONS')).map((word) => word.split('=')[0].replaceAll('_', '-'))
+  const options = [...new Set(names.filter((name) => /^--(?:no-)?(?:experimental-)?test(?:-|$)/.test(name)))]
+  return options.length === 0 ? null : `NODE_OPTIONS has ${options.join(', ')}, which can leave tests out`
+}
 
 const positive = (value, fallback) => {
   const number = Number(value)
@@ -531,6 +578,12 @@ try {
 if (direct) {
   const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
+  // B1736: before anything starts, but never for --stopped, which only reads (land.ps1 starts it after a stopped run, also inside a test).
+  const leftOut = stopped === null ? leftOutBy(process.env) : null
+  if (leftOut !== null) {
+    process.stderr.write(`tools/test.mjs: ${leftOut}: nothing was started\n`)
+    process.exit(2)
+  }
   const eventsFile = process.env.GOLIVE_EVENTS || null
   delete process.env.GOLIVE_EVENTS
   if (stopped !== null) process.stdout.write(`${JSON.stringify(stoppedRun(stopped))}\n`)
