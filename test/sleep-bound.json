@@ -14,6 +14,19 @@
       ]
     },
     {
+      "file": "test/oldLimitBoard.test.mjs",
+      "hash": "ef36e9fb8dc957cab2c0517ed928b672b84ef18ceffe75023d0879446a60b751",
+      "wallS": 283,
+      "cpuS": 66.1,
+      "threads": 0.234,
+      "measured": "2026-12-10",
+      "measuredAt": "2026-12-10T18:35:51.689Z",
+      "band": [
+        284,
+        301
+      ]
+    },
+    {
       "file": "test/oneLoopProcess.test.mjs",
       "hash": "20af4b8758aed849a7afebb203aa24b569bc114d8732b3895ba7561597c83f48",
       "wallS": 28,
