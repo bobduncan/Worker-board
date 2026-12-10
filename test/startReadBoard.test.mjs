@@ -168,7 +168,9 @@ async function pageOf(port) {
     assert.equal(res.status, 200, `the state answers: ${res.status}`)
     return res.json()
   }
-  return { headers, state }
+  // B1771: the light version read says the same unread files as the state, with no state build.
+  const version = async () => (await fetch(`http://127.0.0.1:${port}/api/version`, { headers })).json()
+  return { headers, state, version }
 }
 
 const WINDOWS_ONLY = { timeout: 300_000, skip: process.platform !== 'win32' && 'holds files the Windows way' }
@@ -177,13 +179,17 @@ test('B1721: a board whose outbox is free but whose other start files are held o
   const one = await makeBoard(t)
   await one.hold([one.ideasFile, one.roundsFile, one.refineFile, one.wakesFile, one.clicksFile])
   await one.start()
-  const { headers, state } = await pageOf(one.port)
+  const { headers, state, version } = await pageOf(one.port)
   // At once, before any gain: each file is owed from the start (a start that read it as none would run its loops on that).
   assert.deepEqual((await state()).board.unread.map(row => `${row.file}, ${row.code}`).sort(), ['clicks.jsonl, EBUSY', 'ideas.json, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY'])
+  const light = await version()
+  assert.deepEqual(light.unread.map(row => `${row.file}, ${row.code}`).sort(), ['clicks.jsonl, EBUSY', 'ideas.json, EBUSY', 'refine-gate.json, EBUSY', 'rounds.json, EBUSY', 'wakes.json, EBUSY'], 'B1771: /api/version names the same unread files')
+  assert.deepEqual(Object.keys(light.version).sort(), ['canRestart', 'commit', 'since'])
   const said = await post(one.port, '/api/say', { to: 'Main', text: 'Hello' }, headers)
   assert.equal(said.status, 409)
   assert.match(said.text, /can't read its messages: .*rounds\.json, EBUSY/)
   await one.free()
+  await until(async () => (await version()).unread.length === 0, 'B1771: /api/version says nothing unread once read', 30_000)
   await until(async () => (await state()).board.unread.length === 0, 'every file read', 30_000)
   assert.equal(JSON.parse(await readFile(one.refineFile, 'utf8')).since, 13, 'the refine gate keeps its first step')
   assert.deepEqual(JSON.parse(await readFile(one.ideasFile, 'utf8')).ideas.map(idea => idea.id), ['i1'])

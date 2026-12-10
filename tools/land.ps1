@@ -406,7 +406,22 @@ function Write-BoardsLine {
 
 # ---- boards -----------------------------------------------------------------------------------------------------------
 # B1771: the files a board could not read at its start, each `{ file, code, since }`, as "file, code" lines ($null when the board does not say).
-function Get-UnreadList($Unread) { return @($Unread | ForEach-Object { "$($_.file), $($_.code)" }) }
+# The comma keeps a list of one file a list: a function's output of one item is unrolled to the item, and `.Count` of a string throws under StrictMode.
+function Get-UnreadList($Unread) {
+  if ($null -eq $Unread) { return , @() }
+  return , @(@($Unread) | ForEach-Object { "$($_.file), $($_.code)" })
+}
+
+# B1771: the one parser of a board's version answer, the light read's and the state's: `$Version` is `{ commit, since, canRestart }`, `$Unread`
+# the files it could not read, `$HasUnread` whether the answer says so ($null `unread` from a board that does not, one before B1721).
+function ConvertTo-BoardVersion([string]$Token, $Version, $Unread, [bool]$HasUnread, [string]$Via) {
+  $canRestart = $null
+  $said = $Version.PSObject.Properties['canRestart']
+  if ($null -ne $said) { $canRestart = $said.Value }
+  $list = $null
+  if ($HasUnread) { $list = Get-UnreadList $Unread }
+  return @{ token = $Token; commit = [string]$Version.commit; since = $Version.since; canRestart = $canRestart; unread = $list; via = $Via }
+}
 
 # B1771: the come-back check read the page and the WHOLE /api/state with 10 s. A fresh main board under load serves calls but can't build
 # its first state that fast, so no poll answered within the come-back time and a board that was fine was rolled back (2026-11-14, 11-20,
@@ -426,35 +441,27 @@ function Get-BoardVersion([int]$Port) {
       if ($null -ne $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
       if ($status -ne 404) { return $null }
     }
-    if ($null -ne $light) {
-      $canRestart = $null
-      $said = $light.version.PSObject.Properties['canRestart']
-      if ($null -ne $said) { $canRestart = $said.Value }
-      $unread = $null
-      if ($null -ne $light.PSObject.Properties['unread']) { $unread = Get-UnreadList $light.unread }
-      return @{ token = $token; commit = [string]$light.version.commit; since = $light.version.since; canRestart = $canRestart; unread = $unread; via = 'version' }
-    }
+    if ($null -ne $light) { return ConvertTo-BoardVersion $token $light.version $light.unread ($null -ne $light.PSObject.Properties['unread']) 'version' }
     $state = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers $headers -TimeoutSec 10
-    $canRestart = $null
-    $said = $state.version.PSObject.Properties['canRestart']
-    if ($null -ne $said) { $canRestart = $said.Value }
     # B1721: the files the board could not read at its start (`board.unread`, each `{ file, code, since }`): a board that can't read its
-    # messages sends and writes nothing, so it is no board that came back. $null from a board that does not say (one before B1721).
+    # messages sends and writes nothing, so it is no board that came back.
+    $hasUnread = ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread'])
     $unread = $null
-    if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $unread = Get-UnreadList $state.board.unread }
-    return @{ token = $token; commit = [string]$state.version.commit; since = $state.version.since; canRestart = $canRestart; unread = $unread; via = 'state' }
+    if ($hasUnread) { $unread = $state.board.unread }
+    return ConvertTo-BoardVersion $token $state.version $unread $hasUnread 'state'
   } catch { return $null }
 }
 
 # B1771: the whole state, once, for a board whose commit the light read proved: a board that answers its version but never builds its state
-# is no board that came back. A per-call limit long enough for a slow first build ($stateReadSeconds), never past the come-back deadline.
+# is no board that came back. A per-call limit long enough for a slow first build ($stateReadSeconds); a read that starts before the come-back
+# deadline runs its own limit, at least 10 s as a poll did before (a read at 88 s ends at 98 s at the latest), and none starts after it.
 # Gives back the state, or $null when it did not answer in time.
 $stateReadSeconds = 60
 function Read-BoardState([int]$Port, [string]$Token, [datetime]$Deadline) {
   $left = [int][math]::Floor(($Deadline - (Get-Date)).TotalSeconds)
   if ($left -lt 1) { return $null }
   try {
-    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, $left))
+    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, [math]::Max(10, $left)))
   } catch { return $null }
 }
 
@@ -481,16 +488,23 @@ function Wait-BoardCommit($Board, [string]$Want) {
         $oldSaid = $true
         Say "note: the board on $($Board.port) has no light version read (an older board): its commit is read from /api/state as before"
       }
+      # Each poll that reads the commit sets its own reason: a later clean read clears an earlier one.
+      $script:unreadWhy = $null
+      $script:stateWhy = $false
       if ($null -ne $version.unread -and $version.unread.Count -gt 0) {
         $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
       } elseif ($version.via -ne 'version') {
-        $script:unreadWhy = $null
         return $version
       } else {
-        # The commit is proven by the light read; one full state read proves the board works (B1771).
+        # The commit is proven by the light read; one full state read proves the board works (B1771), and its own `board.unread` counts too.
         $state = Read-BoardState $Board.port $version.token $deadline
-        if ($null -ne $state -and (Test-Commit ([string]$state.version.commit) $Want)) { $script:unreadWhy = $null; $script:stateWhy = $false; return $version }
-        $script:stateWhy = $true
+        if ($null -eq $state -or -not (Test-Commit ([string]$state.version.commit) $Want)) {
+          $script:stateWhy = $true
+        } else {
+          $said = $null
+          if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $said = Get-UnreadList $state.board.unread }
+          if ($null -ne $said -and $said.Count -gt 0) { $script:unreadWhy = "it can't read its messages ($($said -join '; '))" } else { return $version }
+        }
       }
     }
     if ((Get-Date) -ge $deadline) { return $null }

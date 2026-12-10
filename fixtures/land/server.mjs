@@ -11,7 +11,7 @@
 // B1771: it answers GET /api/version (commit, since, canRestart, unread) as the real board does, with no state build. `--no-version`: an older
 // board, /api/version is a 404. `--slow-state <seconds>`: every /api/state answer takes that long (a fresh board under load that can't build its
 // state in the 10 s a poll waits). `--state-hang-once`: after the first restart /api/state never answers (a board that never builds its state),
-// until the next restart.
+// until the next restart. `--state-unread-once`: after the first restart only /api/state names an unread file.
 //   node server.mjs --port 4500 [--stale-once] [--unread-once] [--unread-now] [--no-version] [--slow-state <s>] [--state-hang-once] [--no-keeper] [--repo <folder>] [--drop-after-move <seconds>]
 //     (without --port: the number in data/port.txt, as start-board.mjs gives it; --no-keeper: a board started without its keeper
 //     says version.canRestart false and refuses /api/restart; --repo: the folder whose commit it reports, this folder's by default)
@@ -38,6 +38,9 @@ const slowAt = process.argv.indexOf('--slow-state')
 const SLOW_MS = slowAt >= 0 ? Number(process.argv[slowAt + 1]) * 1000 : 0
 let hangLeft = process.argv.includes('--state-hang-once') ? 1 : 0
 let hanging = false
+// `--state-unread-once`: after the first restart /api/state names a file it can't read while /api/version says none (the state's own `board.unread`).
+let stateUnreadLeft = process.argv.includes('--state-unread-once') ? 1 : 0
+let stateUnread = false
 let muted = false
 let scriptReads = 0
 /** B1721: the files the board could not read at its start, as the real board says them in /api/state's `board.unread`. */
@@ -52,6 +55,11 @@ let dropped = false
 if (existsSync(join(HERE, 'data', 'owner.json'))) {
   const { watchOwner } = await import('./data/testOwner.mjs')
   watchOwner({ pid: JSON.parse(readFileSync(join(HERE, 'data', 'owner.json'), 'utf8')).pid, gone: () => process.exit(0) })
+}
+
+/** The reads land.ps1 makes of a board that can't read its messages count towards `--mute-after-unread`, whichever of the two routes it reads. */
+const countScriptRead = req => {
+  if (MUTE && unread.length > 0 && /PowerShell/i.test(req.headers['user-agent'] ?? '') && (scriptReads += 1) >= 2) muted = true
 }
 
 const server = createServer((req, res) => {
@@ -84,12 +92,13 @@ const server = createServer((req, res) => {
   if (req.headers['x-board-token'] !== TOKEN) return send(403, 'text/plain', 'token')
   if (req.method === 'GET' && pathname === '/api/version') {
     if (NO_VERSION) return send(404, 'text/plain', 'no')
+    countScriptRead(req)
     return send(200, 'application/json', JSON.stringify({ version: { commit: state.commit, since: state.since, canRestart: !NO_KEEPER }, unread }))
   }
   if (req.method === 'GET' && pathname === '/api/state') {
     if (hanging) return undefined
-    if (MUTE && unread.length > 0 && /PowerShell/i.test(req.headers['user-agent'] ?? '') && (scriptReads += 1) >= 2) muted = true
-    const body = JSON.stringify({ version: { commit: state.commit, since: state.since, canRestart: !NO_KEEPER }, board: { unread } })
+    countScriptRead(req)
+    const body = JSON.stringify({ version: { commit: state.commit, since: state.since, canRestart: !NO_KEEPER }, board: { unread: stateUnread ? [{ file: 'outbox.jsonl', code: 'EBUSY', since: state.since }] : unread } })
     if (SLOW_MS > 0) return void setTimeout(() => send(200, 'application/json', body), SLOW_MS)
     return send(200, 'application/json', body)
   }
@@ -108,6 +117,11 @@ const server = createServer((req, res) => {
       else state.commit = head()
       unread = []
       hanging = false
+      stateUnread = false
+      if (stateUnreadLeft > 0) {
+        stateUnreadLeft -= 1
+        stateUnread = true
+      }
       if (hangLeft > 0) {
         hangLeft -= 1
         hanging = true

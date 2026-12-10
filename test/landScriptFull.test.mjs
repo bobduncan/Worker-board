@@ -1213,6 +1213,28 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  test('B1771: a state read that starts just before the come-back deadline runs its own limit (the old poll\'s 10 s), so a board that builds its state late still stands', LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    await world.boards({}, { args: ['--slow-state', '8'] })
+    world.config({ comeBackSeconds: 5 })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    assertCleanedUp(world)
+  })
+
+  test('B1771: a board whose light read says nothing unread but whose full state names an unread file is no board that came back', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--state-unread-once'] })
+    world.config({ comeBackSeconds: 4 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 4 s`)
+    assertCleanedUp(world)
+  })
+
   test('B1771: an older board without the light read is read from /api/state as before, and the log line says so', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
