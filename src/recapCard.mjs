@@ -114,7 +114,7 @@ const madeAtMs = item => sinceMs((item.sections?.get('History') ?? [])[0]?.match
 const isReopenLine = line => { const move = moveOf(line); return move !== null && FINISHED.includes(move.from) && !FINISHED.includes(move.to) }
 
 /** Whether a step was reopened at or after `at` (ms): a History line of that time that moves it out of a finished state. */
-const isReopenedSince = (item, at) => (item.sections?.get('History') ?? []).some(line => isReopenLine(line) && sinceMs(line.match(STAMP)?.[1]) >= at)
+export const isReopenedSince = (item, at) => (item.sections?.get('History') ?? []).some(line => isReopenLine(line) && sinceMs(line.match(STAMP)?.[1]) >= at)
 
 /**
  * T17.1 (the coordinator's review of 6f197a4): the goal's next tries for a Send at `at` (ms): its steps filed or reopened at or after the

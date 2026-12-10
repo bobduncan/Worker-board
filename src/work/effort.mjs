@@ -273,7 +273,7 @@ export const isMootChanged = word => word?.changed === true && word.state === 'd
 // model or effort starts from a checkpoint's minute (its word goes later than it should); or a real refine not seen (the word goes early).
 const STAMP_PARTS = /^-\s+(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?\s/
 const isRefineLine = line => roundOf(line) !== null || moveOf(line)?.to === 'refined'
-function refinedAtOf(item, after) {
+export function refinedAtOf(item, after) {
   const times = (item?.sections?.get('History') ?? []).filter(isRefineLine).map(line => STAMP_PARTS.exec(line)).filter(Boolean)
     .map(([, y, mo, d, h, mi, s]) => new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s ?? 0)).getTime())
     // A line's whole minute: one in the same minute as `after` is the refine that led to it (B1207 review 1), so only later minutes count.

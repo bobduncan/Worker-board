@@ -3218,7 +3218,7 @@ const GO_TIME = /\b\d{1,2}:\d{2}\b/
  * another time for how long the step waited in the line; or a real entry's time not seen.
  */
 const INTO_LINE_AT = new RegExp(`^${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d) \\(go: .*; place \\d+\\)$`)
-const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => ownWordsOf(one, INTO_LINE_AT)?.[1]).filter(Boolean).at(-1) ?? '')
+export const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => ownWordsOf(one, INTO_LINE_AT)?.[1]).filter(Boolean).at(-1) ?? '')
 
 /**
  * P3: the builder puts its reviewed board branch in the go-live line (`id`, `branch`, `head`, `go`: chat 1's go words and time, and
@@ -6180,7 +6180,7 @@ const clock = ms => stamp(ms).slice(11)
  * move as the line's own words (reportLines.mjs `moveOf`), never "→ done" in a checkpoint or a why. Failing would look like: a fixed
  * incident's "old case still standing" counted from a later quote (a new case read as the old one), or from its Since.
  */
-function doneAtOf(step) {
+export function doneAtOf(step) {
   if (step === undefined || stateOf(step) !== 'done') return Number.NaN
   const moved = (step.sections?.get('History') ?? []).findLast(entry => moveOf(entry)?.to === 'done')
   const at = sinceMs(moved?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/)?.[1])

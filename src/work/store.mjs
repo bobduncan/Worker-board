@@ -403,7 +403,7 @@ export function appendHistory(item, who, what, now) {
  * A freshly migrated item over the file that is there: while its state stays, the file's Since and History stay
  * (lines the migration adds that the file lacks are added); a state that changed gets Since now and a History line.
  */
-function carried(item, before, now) {
+export function carried(item, before, now) {
   if (before === null) return item
   const old = parseItem(before)
   // Only ever within one step: a file that holds another step (or another line, for a step without an id) is not

@@ -1316,7 +1316,7 @@ function aheadOf(lane, now) {
  * as the line's own words (work/reportLines.mjs `moveOf`), never " → done" in a checkpoint or a why. Failing would look like: a step
  * finished later (or earlier) in the list of finished steps than it was.
  */
-function doneTimes(work, prefix) {
+export function doneTimes(work, prefix) {
   const times = new Map()
   for (const item of itemsOf(work)) {
     if (valueOf(item, 'Kind') !== 'step' || valueOf(item, 'State') !== 'done') continue
@@ -1553,7 +1553,7 @@ function madeAtMs(item) {
  * start counted as open at it (a free-words line after its end), or the other way round.
  */
 const FINISHED_MOVES = ['done', 'closed', 'dropped']
-function finishedAtMs(item) {
+export function finishedAtMs(item) {
   return sinceMs((item.sections?.get('History') ?? []).findLast(line => FINISHED_MOVES.includes(moveOf(line)?.to))?.match(STAMP)?.[1] ?? item.head.get('Since'))
 }
 

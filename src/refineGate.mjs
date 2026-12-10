@@ -58,18 +58,20 @@ export const JUST_WRITTEN_MS = 5 * MIN
 const STAMP = /^(\d{4}-\d\d-\d\d \d\d:\d\d)\s+[^:]+:\s+/
 /** B312: a line of a step's History that says the person answered: an ask under it, the refine questions, or accepted. */
 const ANSWERED = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+(?:Q\d+ answered|answered the refine questions|accepted the refine)\b/
+/** B1715: a History line as reportLines.mjs reads it, with its "- " (`historyOf` takes it off; a line given whole keeps one). */
+const full = one => `- ${String(one).replace(/^[-*]\s+/, '')}`
 /**
  * B312: a line of a step's History that says the Advisor wrote its refine block (as work/stepAsks.mjs reads it). B1715 (Worker 3's
  * remark on B1714): the one rule, work/reportLines.mjs `isRoundWritten` (its round words with no why, to the end), no copy of its own.
  * The lines here come without their "- " (`historyOf`), so it gets them back. Failing would look like: a refine word for nothing, or
  * none, as the board misreads when the block was last written.
  */
-const isWritten = one => isRoundWritten(`- ${one}`)
+export const isWritten = one => isRoundWritten(full(one))
 /**
  * B1691: a line of a step's History that says a round was written (`refine`), not that it was made ready (`refined`). B1715: the same
  * rule (`roundOf`), with its round number.
  */
-const isRound = one => { const round = roundOf(`- ${one}`); return round !== null && round.why === null && round.round !== null }
+export const isRound = one => { const round = roundOf(full(one)); return round !== null && round.why === null && round.round !== null }
 const msOf = line => {
   const at = Date.parse((line.match(STAMP)?.[1] ?? '').replace(' ', 'T'))
   return Number.isFinite(at) ? at : null
@@ -81,7 +83,7 @@ const msOf = line => {
 // B1715 (chat 1's line on the patterns called strict: "→ refined" could stand after the board's first words): the move as the line's
 // own words (work/reportLines.mjs `moveOf`), never a why or other words after the new state. Failing would look like: a step's rounds
 // counted from a return that never was (a word goes again too soon), or a real return not seen (no word after it).
-const isReturned = one => { const move = moveOf(`- ${one}`); return move?.to === 'refined' && !['new', 'queued'].includes(move.from) }
+export const isReturned = one => { const move = moveOf(full(one)); return move?.to === 'refined' && !['new', 'queued'].includes(move.from) }
 const endOfMinute = at => (Number.isFinite(at) ? at + MIN - 1 : null)
 const closedTimes = step => (step.refined?.closed ?? []).map(ask => Date.parse(String(ask.since ?? '').replace(' ', 'T')))
 /** B1666: the minutes the open asks under the step stopped holding it (`refined.freed`), as ms; only `countsFrom` reads them. */

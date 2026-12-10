@@ -562,7 +562,7 @@ export const openFixesOf = (id, items) => fixesOf(id, items).filter(isOpenStep).
  * older move when a real one is not seen).
  */
 const isLeftLine = one => { const move = moveOf(one); return move !== null && ['done', 'dropped'].includes(move.to) && move.why === null }
-function leftAtMs(item) {
+export function leftAtMs(item) {
   if (isOpenStep(item)) return Number.NaN
   const line = historyOf(item).filter(isLeftLine).at(-1)
   return sinceMs(line?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})/)?.[1] ?? valueOf(item, 'Since'))
