@@ -9,7 +9,7 @@
 
 import { incidentCards } from './cards.mjs'
 import { HEALTH_OWNERS, healthSummary, oddLines } from './health.mjs'
-import { SYNC_EVERY_MS, lookTestQueue, memoryOf, queueSeenAfter, syncRunner } from './loop.mjs'
+import { SYNC_EVERY_MS, lookTestQueue, loopNoWhy, memoryOf, queueSeenAfter, syncRunner } from './loop.mjs'
 import { buildView } from './view.mjs'
 import { REFUSED_MS, REPAIR_RULES } from './rules/repair.mjs'
 import { WATCH_RULES, isNearStop, isUndelivered, undeliveredJudged, wordMatters, wordWhyClosed } from './rules/watch.mjs'
@@ -33,7 +33,7 @@ export { incidentCards }
  * B482, B488: the project's one lock for the board's loops (loop.mjs). The server builds its gate from these and gives it
  * to the supervisor as `owns`, so the list runs only where every other loop of the board runs.
  */
-export { closeWordsIn, loopGate, loopOwner, owedStretch, replacesOnGain } from './loop.mjs'
+export { closeWordsIn, loopGate, loopNoWhy, loopOwner, owedStretch, replacesOnGain } from './loop.mjs'
 export { claimFileOf, claimPorts } from './claimFile.mjs'
 // Leaked headless browsers (2026-11-13): the server's port that closes one (the boundary: server.mjs imports the supervisor here alone).
 export { closeLeaked } from './browsers.mjs'
@@ -429,7 +429,8 @@ export function createSupervisor(ports) {
      */
     async checkNow({ subject = null } = {}) {
       const mine = await owns().catch(error => { loops.failed('sync', error); return false })
-      if (!mine) return { run: null, sweep: { started: false, why: 'another board process of this project runs its checks: use its page', note: null } }
+      // B1862: another process's words only while it holds the loop (`heldByOther`; without the port, as before), else this board's own.
+      if (!mine) return { run: null, sweep: { started: false, why: loopNoWhy({ heldByOther: heldByOther?.() !== false, site: 'check' }), note: null } }
       const run = await runOnce({ asked: true, subject }, syncFailed)
       if (sweeper === null) return { run, sweep: { started: false, why: 'this board runs no sweeps', note: null } }
       const sweep = await loops.run('sweep', () => sweeper.now({ subject, at: runnerPorts.now() }))

@@ -3116,7 +3116,11 @@ files until it has read them; its start never ends on it (the page would be down
 4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
    the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
    real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
-   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again.
+   Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again. B1862: once read, the
+   gate's no stands up to a second more (its cached answer, or a gain that failed): every no of these three, of the start's console
+   line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
+   its loops yet: try again in a moment." (one rule,
+   src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
