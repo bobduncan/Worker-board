@@ -36,6 +36,12 @@ const exited = child => new Promise(done => {
 /** Ended or not within `ms`: the exit code, or 'running'. */
 const endedWithin = (child, ms) => Promise.race([exited(child), new Promise(done => setTimeout(() => done('running'), ms))])
 
+/** A board whose keeper is gone ends with 0 within GONE_CAP_MS: not an orphan ('running'), and no crash (another code). */
+function endsClean(end, said) {
+  assert.notEqual(end, 'running', `F157: the board still runs ${GONE_CAP_MS / 1000} s after its keeper was gone (an orphan): ${said}`)
+  assert.equal(end, 0, `F157: the board crashed (${end}) once its keeper was gone, instead of ending: ${said}`)
+}
+
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
   const gone = exited(child)
@@ -93,16 +99,14 @@ describe('a board and its keeper', () => {
       child.once('exit', code => fail(new Error(`The board ended (${code}) before its first word: ${said(child)}`)))
     })
     child.disconnect()
-    const end = await endedWithin(child, GONE_CAP_MS)
-    assert.equal(end, 0, `F157: the board still runs ${GONE_CAP_MS / 1000} s after its keeper was gone (an orphan): ${said(child)}`)
+    endsClean(await endedWithin(child, GONE_CAP_MS), said(child))
     assert.doesNotMatch(out.get(child), /Worker board: http/, 'it ended before it listened')
   })
 
   test('a keeper gone at once, while the board still loads: the board ends', { timeout: 120_000 }, async () => {
     const { child } = await start('gone-at-once', { isKept: true })
     child.disconnect()
-    const end = await endedWithin(child, GONE_CAP_MS)
-    assert.equal(end, 0, `F157: the board still runs ${GONE_CAP_MS / 1000} s after its keeper was gone (an orphan): ${said(child)}`)
+    endsClean(await endedWithin(child, GONE_CAP_MS), said(child))
   })
 
   test('a board started without a keeper (no channel) goes on running', { timeout: 120_000 }, async () => {
