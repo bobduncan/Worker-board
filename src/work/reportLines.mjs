@@ -14,6 +14,10 @@
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
 // counts shows as the opposite: no clear owed after a report, a step left out of "Last task", a check never called stuck.
 //
+// B1715's failing would look like: a checkpoint or another free text changes a row's "since", a step's finished time, its order in the
+// list or who may check it; or the opposite, a real take, wait, end or hand-back is no longer seen (DESIGN.md, "Free words in the readers
+// of takes, waits, hand-outs, ends and refines").
+//
 // It imports nothing, so a reader in any folder takes it without a loop. PURE.
 
 const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
