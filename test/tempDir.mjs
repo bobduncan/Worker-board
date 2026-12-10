@@ -4,6 +4,7 @@
 // F142 (2026-12-07): helpers that made a folder per test and never removed it left 74k folders in Temp; testDir() is the one for a
 // helper without the test's `t`, and test/tempLeaks.test.mjs keeps new ones out. KEEP_TEST_TEMP=1 keeps every folder for reading.
 
+import { rmSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -31,6 +32,26 @@ export async function tempDir(t, prefix = 'board-test-') {
  */
 export async function testDir(prefix) {
   const dir = await mkdtemp(join(tmpdir(), prefix))
-  after(() => keepTemp() ? undefined : removeDir(dir).catch(() => {}))
+  made.add(dir)
+  backstop()
+  after(() => keepTemp() ? undefined : removeDir(dir).then(() => { made.delete(dir) }, () => {}))
   return dir
+}
+
+/**
+ * B1833 (F142 review): the folders testDir made that no after() has removed yet. A folder made where no test owns the chain (a helper
+ * run outside a test, a hook that never ran) was never removed and nothing said so: the process's exit removes what is left, unless
+ * KEEP_TEST_TEMP=1. A process-level exit hook, not a top-level after(): actionsTable imports this file inside a test.
+ */
+const made = new Set()
+let hooked = false
+function backstop() {
+  if (hooked) return
+  hooked = true
+  process.once('exit', () => {
+    if (keepTemp()) return
+    for (const dir of made) {
+      try { rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }) } catch { /* held by a scanner: left, as after() leaves it */ }
+    }
+  })
 }

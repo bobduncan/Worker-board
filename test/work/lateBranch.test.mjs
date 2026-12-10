@@ -50,6 +50,8 @@ test('F143: a take of its own step in progress with no branch records the branch
     assert.match(historyOf(after).at(-1), /Worker 5: branch b31-lag-proof recorded$/)
     // The answer says what finishes a put-down: the checkpoint again (the review's item 3).
     assert.match(took.result.text, /B31 is on b31-lag-proof now\. Push it, then write work step B31 commit <hash> next <words> again: a step blocked by another is put down at that checkpoint\.$/)
+    // B1833 remark 1: the last line of the answer starts with the step id, no leading space.
+    assert.match(took.result.text.split('\n').at(-1), /^B31 is on /)
     assert.equal(historyOf(after).length, historyOf(before).length + 1)
     for (const key of ['State', 'Owner', 'Taken for', 'Since', 'Plan']) assert.equal(valueOf(after, key), valueOf(before, key), key)
     // Again, with the same branch: answered as before, nothing written.

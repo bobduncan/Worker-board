@@ -192,7 +192,7 @@ test('the KEEPS list excuses its own files up to their count, and a line whose f
 })
 
 /** Runs one test file in a node --test of its own; TOLD in its lines is a file it may write. Returns { status, told }. */
-function child(lines, env = {}) {
+function child(lines, env = {}, { plain = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'temp-leaks-'))
   try {
     const told = join(root, 'told.txt')
@@ -207,7 +207,7 @@ function child(lines, env = {}) {
       '',
     ].join('\n'))
     // A run of its own: not a child of this run's test runner (NODE_TEST_CONTEXT), and KEEP_TEST_TEMP only when the case sets it.
-    const run = spawnSync(process.execPath, ['--test', file], { encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...process.env, NODE_TEST_CONTEXT: undefined, KEEP_TEST_TEMP: undefined, ...env } })
+    const run = spawnSync(process.execPath, plain ? [file] : ['--test', file], { encoding: 'utf8', windowsHide: true, timeout: 60_000, env: { ...process.env, NODE_TEST_CONTEXT: undefined, KEEP_TEST_TEMP: undefined, ...env } })
     assert.ok(existsSync(told), `the test ran: ${run.stdout}${run.stderr}`.slice(0, 2000))
     return { status: run.status, told: readFileSync(told, 'utf8') }
   } finally {
@@ -261,4 +261,14 @@ test('tempDir(t) removes its folder when the test ends, and keeps it with KEEP_T
   const kept = child(body, { KEEP_TEST_TEMP: '1' })
   assert.equal(kept.status, 0)
   assert.equal(gone(kept.told), false)
+})
+
+test('B1833: a folder testDir made outside any test\'s chain is removed when the process exits, and kept with KEEP_TEST_TEMP=1', () => {
+  const lines = ["const dir = await testDir('temp-leaks-plain-')", "writeFileSync(dir + '/store.md', 'x')", 'writeFileSync(TOLD, dir)']
+  const removed = child(lines, {}, { plain: true })
+  assert.equal(removed.status, 0)
+  assert.equal(gone(removed.told), true, 'the exit backstop removed it')
+  const kept = child(lines, { KEEP_TEST_TEMP: '1' }, { plain: true })
+  assert.equal(kept.status, 0)
+  assert.equal(gone(kept.told), false, 'kept with KEEP_TEST_TEMP=1')
 })

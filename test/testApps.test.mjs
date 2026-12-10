@@ -592,3 +592,20 @@ test("B1811: the real case: a made-up person's home outside the test's Temp; a t
   assert.equal(seen.codex, null, 'no Codex')
   assert.equal(seen.login, false, 'no copy of the login')
 })
+
+test('B1833 remark 5 (chat 1, from chat 3\'s run): a same-file call in a helper counts as a start only when it starts a process; one that starts a board without the marker still reads as not kept', () => {
+  const verdicts = text => startsOf(text).map(one => one.kept)
+  const board = "[join(board, 'server.mjs')]"
+  const kept = 'spawn(process.execPath, words, { env: { ...process.env, DIR: dir } })'
+  // A helper that also calls a plain function of its file (it starts nothing) and starts a board with the test's environment: kept (red before the fix).
+  const plain = 'const childTemp = label => join(tmpdir(), label)\n'
+  const helper = (extra = '') => `function boot(label, words) {\n  const dir = childTemp(label)\n${extra}  return ${kept}\n}\n`
+  assert.deepEqual(verdicts(`${plain}${helper()}boot('a', ${board})`), [true], 'a plain same-file call beside a kept start')
+  // No false green: a same-file call that starts a board without the marker is still a start and still judged.
+  const launch = "const launch = words => spawn(process.execPath, words, { env: { PATH: 'x' } })\n"
+  assert.deepEqual(verdicts(`${plain}${launch}${helper('  launch(words)\n')}boot('a', ${board})`), [false], 'a same-file call that starts without the marker')
+  assert.deepEqual(verdicts(`${launch}function boot(label, words) {\n  return launch(words)\n}\nboot('a', ${board})`), [false], 'the only start is a same-file helper without it')
+  // A start two helpers deep is a start too.
+  const via = 'const via = words => launch(words)\nconst tmp = () => 1\n'
+  assert.deepEqual(verdicts(`${launch}${via}function boot(label, words) {\n  const dir = tmp()\n  return via(words)\n}\nboot('a', ${board})`), [false], 'a start two helpers deep')
+})

@@ -43,6 +43,7 @@ import { readBranches } from '../folders.mjs'
 import { RESULT_CHARS, partsWarnings } from './recapWords.mjs'
 import { BACK, NOT_MERGED } from './resultCheck.mjs'
 import { isHeldLine, stepLeftovers } from './worktrees.mjs'
+import { isNoBranch } from './parked.mjs'
 
 /** A folder's last part, for Windows and other paths alike. */
 const nameOf = dir => String(dir).replace(/[\\/]+$/, '').split(/[\\/]/).pop()
@@ -87,9 +88,10 @@ async function repoHolding(commit, repos, run) {
 }
 
 /** The step's own branch: its Branch, unless it is none ('', '-', none) or a repository's base branch; else null. */
-const ownBranchOf = (branch, repos) => {
-  const own = typeof branch === 'string' ? branch.trim() : ''
-  return own === '' || own === '-' || own.toLowerCase() === 'none' || repos.some(repo => repo.base === own) ? null : own
+export const ownBranchOf = (branch, repos) => {
+  if (isNoBranch(branch)) return null
+  const own = branch.trim()
+  return repos.some(repo => repo.base === own) ? null : own
 }
 
 /**

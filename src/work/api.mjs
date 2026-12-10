@@ -683,7 +683,7 @@ async function lateBranch(item, text, branch, w) {
   if (!isNoBranch(now)) return refuse(409, `${id} is on ${now}`)
   const recorded = said(put(copy(item), 'Branch', branch), w, `branch ${branch} recorded`)
   const done = await save(ordered(recorded), text, w)
-  const next = ` ${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
+  const next = `${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
   return done.ok ? changed(ordered(recorded), `${recordOf(ordered(recorded))}\n${next}`, { title: valueOf(recorded, 'Title') }) : done
 }
 

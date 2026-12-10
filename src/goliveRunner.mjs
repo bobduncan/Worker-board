@@ -21,6 +21,7 @@ import { heavyRoot } from './heavyRoot.mjs'
 import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
+import { isNoBranch } from './work/parked.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGosStrict, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
 import { LINE_FILES, ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, clearsForNewHead, itemFor, landHeadOf, leftLineByHistory, shortWhy, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine as readLineOf, startHold, stoppedWords, updateLine as updateLineOf, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
@@ -95,7 +96,7 @@ export function lineReads({ pauseFile = null, readItem = async () => null, loops
         const file = await again(() => readItem(id)).catch(absentAs(null))
         loops.succeeded('golive-step')
         const branch = file?.item?.head?.get('Branch') ?? null
-        return typeof branch === 'string' && branch.trim() !== '' && branch.trim().toLowerCase() !== 'none' ? branch.trim() : null
+        return isNoBranch(branch) ? null : branch.trim()
       } catch (error) {
         loops.failed('golive-step', error)
         return null
