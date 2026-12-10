@@ -18,7 +18,7 @@ import {
 import type { OpenInstruction, TaskChange } from './chats'
 import { clearRun } from './clearrun'
 import { blockAsksLine, forYouTail, isForYouCut, leftOutLine } from './foryou'
-import { backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
+import { KEPT_FRESH_MS, backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 import type { AtLoad, KeptCopy, KeptLine, OpenTask, SeenRow } from './kept'
 import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
@@ -467,13 +467,17 @@ async function readFolders($: EngineInterface, isAsked: boolean): Promise<Folder
  * but for a folder whose files do not say its branch, when `isAsked` (/git).
  */
 async function load($: EngineInterface, isAsked = false): Promise<FoldersView> {
-  const next = await readFolders($, isAsked)
+  const folders = await readFolders($, isAsked)
+  // B1640 (remark 3): a row's branches git told while the folders were read (a row opened meanwhile, `readBranches`) are newer than
+  // the list this read began with: a folder in git takes the ones read by the time it is written. What failing would look like: an
+  // opened row shows "Reading its branches…" again for up to 30 s after git answered.
+  const withRead = (view: FoldersView): FoldersView => ({ ...view, rows: view.rows.map(row => (row.branch === null ? row : { ...row, branches: branchesRead.get(row.id)?.branches ?? row.branches })) })
   const before = await read($, viewAtom)
-  if (JSON.stringify(before) !== JSON.stringify(next)) {
+  if (JSON.stringify(before) !== JSON.stringify(withRead(folders))) {
     hasOwnPanes = true
-    await update($, viewAtom, () => next)
+    await update($, viewAtom, () => withRead(folders))
   }
-  return next
+  return withRead(folders)
 }
 
 /**
@@ -857,7 +861,8 @@ const SAY_MS = 1500
 async function setReport($: EngineInterface, state: TurnReport['state'], running: Running = { background: false }): Promise<void> {
   const next = reportOf(state, turnReport.since, running)
   const isSame = turnReport.state === next.state && turnReport.background === next.background
-  if (isSame && turnReport.agents === next.agents) return
+  // B1640: a change of `unsure` alone is told too, with the time as it was (the guess ended while a task of its own runs on).
+  if (isSame && turnReport.agents === next.agents && turnReport.unsure === next.unsure) return
   turnReport = isSame ? next : { ...next, since: await $.clock.now() }
   void reportToBoard($)
   void keepCopy($)
@@ -3185,9 +3190,14 @@ async function backgroundNow($: EngineInterface, { isDeciding = false, isPing = 
     isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
   const running = list === null ? null : list.count
-  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || (list === null ? !isPing || turnReport.background : (running ?? 0) > 0)
+  // What may run apart from the load's guess: a task this copy keeps, a subagent the engine lists, or one it may list (no list in time).
+  const known = backgroundIds.size > 0 || (list === null ? !isPing || turnReport.background : (running ?? 0) > 0)
+  const background = known || unsureUntil !== null || isCallUnread
   const isSure = unsureUntil === null && !isTurnDoubted && gapCalls.size === 0 && droppedHelpers.size === 0 && (isDecided || isDeciding)
-  return running === null || !isSure ? { background } : { background, agents: running > 0 || helperIds.size > 0 }
+  // B1640 (remark 2): background that is only the load's guess (`unsureUntil`, a call that ran at the load whose result is not read)
+  // says so (board.ts `Running`). A failed list stays known work: a subagent may run.
+  const guess = background && !known ? { unsure: true as const } : {}
+  return running === null || !isSure ? { background, ...guess } : { background, agents: running > 0 || helperIds.size > 0, ...guess }
 }
 
 /**
@@ -3374,6 +3384,8 @@ async function countCopy($: EngineInterface): Promise<number> {
   }
 }
 let keptText = ''
+/** B1640: the time this copy last wrote into its record (null: none yet). */
+let keptAt: number | null = null
 let seqKept = 0
 /** The writes of the record, one after the other; one is due; the due one looks whether the record is still there. */
 let keeping: Promise<void> = Promise.resolve()
@@ -3381,7 +3393,7 @@ let isKeepDue = false
 let isKeepLook = false
 
 /** What the next copy of the mod in this process needs of this one, as it stands now. */
-function copyNow(): Omit<KeptCopy, 'copy'> {
+function copyNow(): Omit<KeptCopy, 'copy' | 'at'> {
   seqKept = seqAhead(reportSeq, seqKept)
   const line = (one: { envelope: Envelope; outcome: Outcome } | null, more: Partial<KeptLine>): KeptLine | null => (
     one === null ? null : { envelope: one.envelope, outcome: one.outcome, session: null, isPauseSeen: false, isCleared: false, ...more })
@@ -3434,6 +3446,10 @@ async function writeCopy($: EngineInterface): Promise<void> {
   try {
     const record = copyNow()
     const text = JSON.stringify(record)
+    // B1640 (remark 1): the record's time (kept.ts `KeptCopy.at`), the clock as the tick or a hook last read it (no clock op of its own).
+    // Its refresh is no change: at the ping (`isLook`) it is written again only once it is KEPT_FRESH_MS old.
+    const now = clockSeen ?? takenOverAt
+    const isDue = isLook && (keptAt === null || now - keptAt >= KEPT_FRESH_MS || now < keptAt)
     if (text === keptText && !isLook) return
     for (let tries = 0; tries < WRITE_TRIES; tries += 1) {
       const { value: there, version } = await $.state.get(keptRef)
@@ -3448,14 +3464,15 @@ async function writeCopy($: EngineInterface): Promise<void> {
       // rule then stops it. A 0.45.0 copy that could not count writes born 0, never none.
       const isOlderAbove = born > 0 && there !== undefined && there !== null && there.born === undefined && newest > copyNumber
       if (copyNumber > 0 && newest > copyNumber && !isOlderAbove) return
-      if (text === keptText && there !== undefined && newest === copyNumber) return
+      if (text === keptText && there !== undefined && newest === copyNumber && !isDue) return
       // B1645 (fix 3): the number is this copy's once its write went through: after a miss the next try takes one above the newest,
       // never the one another copy wrote meanwhile. What failing would look like: two copies share a number and the older one's late
       // hook writes over the newer one's record (a load then loses the background work, the turn or the question that runs).
       const mine = copyNumber > 0 && !isOlderAbove ? copyNumber : newest + 1
-      if (!(await $.state.set(keptRef, { ...record, copy: mine }, { ifVersion: version })).isSet) continue
+      if (!(await $.state.set(keptRef, { ...record, at: now, copy: mine }, { ifVersion: version })).isSet) continue
       copyNumber = mine
       keptText = text
+      keptAt = now
       return
     }
   } catch {
@@ -3631,7 +3648,9 @@ async function decide($: EngineInterface, at: AtLoad): Promise<void> {
       born = other.born + 1
       void raiseCount($, born)
     }
-    const begin = beginOf(at)
+    // B1640: the record's age is judged as of this copy's load (`takenOverAt`, which a PC's sleep before the answer moved by
+    // `sleptUndecided`): only a copy between its write and this load can have run unseen, and a late host answer adds none.
+    const begin = beginOf(at, takenOverAt - sleptUndecided)
     if (begin.how === 'goOn') await goOnFrom($, begin.kept, now)
     else await beginAnew($, begin.how === 'unsure' && begin.isHere, begin.how === 'unsure', now)
   } finally {

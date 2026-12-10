@@ -18,7 +18,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { startEnv } from '../src/keeper.mjs'
 import { GONE_LOOKS, LOOK_MS, ownerRule, ownerWord, watchOwner } from '../src/testOwner.mjs'
+import { sharedPs } from './psHost.mjs'
 import { removeDir } from './tempDir.mjs'
+
+/** F147 part 1 (P2): a look through this file's one PowerShell (test/psHost.mjs); the handle holder below keeps a PowerShell of its own. */
+const look = command => sharedPs().run(command)
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false, timeout: 240_000 }
@@ -135,7 +139,7 @@ test('signal 0 on this PC: "there" while it runs; "no such process" once it has 
 })
 
 /** The node processes with a file of the folder `dir` on their command line. */
-const runningIn = async dir => JSON.parse(await ps(`ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\').Contains('${join(dir, 'server.mjs').replaceAll("'", "''")}') } | ForEach-Object { [int]$_.ProcessId })`)).flat()
+const runningIn = async dir => JSON.parse(await look(`ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\').Contains('${join(dir, 'server.mjs').replaceAll("'", "''")}') } | ForEach-Object { [int]$_.ProcessId })`)).flat()
 /** Ends what still runs of a made-up board's own temporary folder. */
 const endIn = async dir => { for (const pid of await runningIn(dir)) try { process.kill(pid) } catch {} }
 
@@ -210,7 +214,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     const keeper = Number(/^0 The worker board runs: .*\(process (\d+)/.exec(said)?.[1])
     assert.ok(Number.isInteger(keeper), said)
     assert.doesNotMatch(said, /started as a child, not through WMI/)
-    assert.match(await ps(`(Get-CimInstance Win32_Process -Filter ('ProcessId=' + (Get-CimInstance Win32_Process -Filter 'ProcessId=${keeper}').ParentProcessId)).Name`), /^WmiPrvSE\.exe$/, 'made by WMI: in nobody\'s tree')
+    assert.match(await look(`(Get-CimInstance Win32_Process -Filter ('ProcessId=' + (Get-CimInstance Win32_Process -Filter 'ProcessId=${keeper}').ParentProcessId)).Name`), /^WmiPrvSE\.exe$/, 'made by WMI: in nobody\'s tree')
     const pids = await runningIn(board)
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `the keeper and its board: ${pids}`)
     // The owner lives: the board stays, also past some looks.
@@ -237,7 +241,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.deepEqual([started.status, Number.isInteger(keeper)], [0, true], started.said)
     const pids = await runningIn(board)
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `keeper and board: ${pids}`)
-    const withWord = await ps(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${pid}`).join(' or ')}" | Where-Object { $_.CommandLine -like '*--owner*' } | ForEach-Object { $_.ProcessId }`)
+    const withWord = await look(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${pid}`).join(' or ')}" | Where-Object { $_.CommandLine -like '*--owner*' } | ForEach-Object { $_.ProcessId }`)
     assert.equal(withWord, String(keeper), 'only the keeper has the word, never its board')
     await sleep(4 * LOOK_MS)
     assert.deepEqual([await answers(port), pids.map(isThere)], [true, ['there', 'there']], 'this test lives: it stays up')

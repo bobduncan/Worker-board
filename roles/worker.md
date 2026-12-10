@@ -208,9 +208,9 @@ step therefore says what it touches ("Touches: ...").
   to land, a review), write `work block id=B<n> on="chat 1" why="its go to land"` — never only in a checkpoint. The
   board then shows you as waiting on purpose, sends no "go on" line and gives the step to nobody for 90 minutes of its running
   time (B1657: also on a step the board's check sent back to you); past that the board first asks a side chat ("chat 1" to "chat 4") itself with one word, and the user sees it as late only
-  when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>`, then
+  when that chat has not answered in 30 minutes (B1307); a wait on a board chat is late for the user at once. On a side chat a block with a new `why` is a new wait with a fresh clock. The step still stays yours. Once the answer came: `work unblock B<n>` first, in that same turn (F137: a kept wait makes the board tell chat 1 the person is asked), then
   go on (a checkpoint while the wait stands reminds you; your report, a take and a give-back clear it). `on` is a chat of the
-  board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix is `on=B<n>`. A wait for the landing
+  board or a side chat ("chat 1"); a wait on the user is a blocking ask, a wait on a fix, or for another step's landing, is `on=B<n>` (F74 may then put the step down), never on chat 1: `on="chat 1"` is for its own go to land, a review or an answer. A wait that stands 10+ min makes `work step` ask you to say so (`on="chat 1"`, DESIGN.md, "Waits on", F137) or to unblock. A wait for the landing
   (its words name it: "its go to land", "its landing of <branch>") ends by itself when the step's own branch lands (F33, B1256):
   the board clears it ("landed <hash> by <chat> at HH:MM") and types you once "B<n> landed (<hash>, both boards): report it
   (merged <hash>); ..."; report it then, with that commit. A refused or rolled-back landing ends nothing.
@@ -308,8 +308,9 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   A visible change: shoot what the user sees before your change and after it, `<picture folder>/B<id>/before.png` and
   `after.png`, at the same size and place; the check sets them side by side for the card. The flow
   file says who moves a step and when; the board refuses a move it does not allow and says why.
-- `npm test` (2026-11-11) runs at low priority on half the PC's cores and waits its turn: one heavy run at a time on the
-  PC, across every chat and landing. A "waiting for ..." line is that queue: let it wait, never start a second run.
+- `npm test` (2026-11-11) runs at low priority on half the PC's cores and waits its turn: as many heavy runs at a time on the
+  PC as the board's `testSlots` setting says (1 to 3), across every chat and landing. A "waiting for ..." line is that queue: let
+  it wait, never start a run of your own beside it.
 - Before you report: the self-check (P1, the delivery review's proposal 1, 2026-11-28: a third of the steps failed their first result
   check, mostly near misses; those took seven times as long). On a step with agreed points ("What we build") or a Standard line that is
   not "none", check your own result the way the checker will ("A Quality Assurance task", step 2): look at the result as the user
@@ -331,10 +332,16 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   merges under the target without that answer. At the target it merges.
 - Long background runs of your own (mutant runs, measures) go through the queue with the `yield:` prefix
   (`node tools/one-at-a-time.mjs yield:<name> -- <command>`): such a run is stopped when a go-live needs the slot and starts over
-  later, so its command must be safe to kill and rerun (mutants in a scratch copy, or put back at its start). Never an
-  ordinary label for them: an ordinary run keeps the slot while a go-live waits (P4, 2026-11-27). A run started from the
-  project folder names its step in the label (`yield:b<id>-mutant1`, `check-b<id>`): the stale-checkpoint rule knows your
+  later, so its command must be safe to kill and rerun (mutants in a mutant copy, as the line below says, or put back at its
+  start). Every queued run that is safe to stop and start over has the `yield:` label, also a check's run. Without it, it
+  holds up every go-live (P4, 2026-11-27). A run started from the
+  project folder names its step in the label (`yield:b<id>-mutant1`, `yield:check-b<id>`): the stale-checkpoint rule knows your
   queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
+- Board steps: merge main before your first queue run, and put all tests and mutants of the step in ONE queue run.
+- A mutant copy is a git repository (a detached worktree, or a copy with its own git), and its tests must pass unchanged before the first mutant. Otherwise the run doesn't count, however many mutants look caught.
+- The queue stops a run at 120 minutes: split work of over 100 minutes into more runs.
+- Never set GIT_DIR or another GIT_* variable that names a repository; give each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
+- Never end a process that only a lock file or a pid list names: with two test slots, it can be another chat's run. First read its full command line, folder and start time; end only your own run's tree, and afterwards check that nothing of it is left. If you can't tell whose it is, leave it and ask chat 1.
 - A `yield:` job of over about 5 minutes (many mutants, seeds or measures) keeps its results with `tools/pieces.mjs` (F131; its header shows
   a whole job): after a go-live stopped it, only the pieces without a saved answer run again, if the commit, its scripts, its list of pieces
   and the rule that judges an answer are the same (B1806: only that rule's parts in it and `src/landing.mjs` count, so most go-lives keep the results) and
@@ -347,7 +354,7 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   change of node or the packages: after such an update use a new results folder.
   A piece for a mutant uses `caught(tests())` (also exported; with an async tests(): `caught(await tests())`, a promise is refused), never `ok: !got.ok`: it counts a mutant only when a case failed by an assertion
   (or by its own named limit) and names that case; a typing error or a run in which no case ran is no proof (B1741).
-- Tests bite (B527): when your change touches a test file, make the mutant before you report: in a scratch copy
+- Tests bite (B527): when your change touches a test file, make the mutant before you report: in a mutant copy (a git repository, its tests green first: the queue lines above)
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
   failed>`. Without that line a report of a change with test files still passes, with a warning, and the
@@ -439,8 +446,10 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    is a `fail:` point. The board's own check does not send a report back for its
    wording (2026-10-25, "check the work, not the wording"): what it passed with warnings stands in the task as `Board warnings:`.
    **A change that touches tests with a report that names no mutant** (the task then also carries `Demand:`) is yours to demand:
-   make the mutant yourself, in a scratch copy and never on the branch (undo the fix, run the new tests, see which assertion
-   fails, delete the copy), and keep what you found in the check's evidence. A test that still passes without the fix is a
+   make the mutant yourself, in a mutant copy and never on the branch (undo the fix, run the new tests, see which assertion
+   fails, delete the copy), and keep what you found in the check's evidence. The queue's rules under "Long background runs of
+   your own" hold for it: the mutant copy, the `yield:` label of its run, git without GIT_* variables or `git config`, and ending
+   only your own processes. A test that still passes without the fix is a
    `fail:` point ("tests do not bite: <what was undone>"), which makes the fix step as any failed point. A report that names its
    `Tests bite:` mutant needs no demand: you may repeat it.
 2. Check it yourself (start no helper chat for it; the builder's self-check on the step, `## Self-check`, is no evidence: tick every
@@ -461,7 +470,8 @@ on Opus (the task's Model and Effort lines); it switches your model and effort f
    never what it points to, then removes the worktree without `--force` and the empty folder Windows may leave; never by
    hand). Stop your background commands and monitors that run in it first (B844), and leave the folder: `cd` out of
    it in a command of its own; an empty one the board removes itself. The
-   board refuses `work checked` while one of them is left, and names it with how to remove it.
+   board refuses `work checked` while one of them is left, and names it with how to remove it. The rules on git and on ending
+   processes under "Long background runs of your own" hold for these worktrees too.
 5. File it: `work checked B701` (the checked step's id, not the task's) with `evidence` (the picture's path in the project, or
    `none (<why>)`), `points` (every agreed point, each `pass: <point>`, `fail: <point>` or `ask: <point>`) and `score` ("82 of 75")
    where there is one. When a point fails, give `size` too ("about 45 min"): the fix step the board makes carries it, and the

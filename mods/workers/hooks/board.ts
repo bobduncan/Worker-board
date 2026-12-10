@@ -23,13 +23,18 @@ export const REPORT_PATH = '/api/bridge/report'
  * for a helper and for what may be one, never for a command alone. What failing would look like: "safe to restart" while a helper
  * works, or a pause that waits for hours for a chat that has only a command.
  */
-export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean }
-/** B1648: what still runs after the turn, as a report says it. */
-export type Running = Pick<TurnReport, 'background' | 'agents'>
-/** B1648: the report of a state: what still runs counts for idle only, and `agents` beside background work only. */
+export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean; unsure?: true }
+/**
+ * B1648: what still runs after the turn, as a report says it. B1640 (remark 2): `unsure`, the background is only a guess (after a load
+ * this copy could not tell what runs: register.tsx `backgroundNow`), no task it knows of. The board then does not count it as work once
+ * the chat's process has ended (src/chatReport.mjs `asleepLane`). What failing would look like: a finished idle chat woken with "go on
+ * from where you were" after the app crashed while its mod was unsure.
+ */
+export type Running = Pick<TurnReport, 'background' | 'agents' | 'unsure'>
+/** B1648: the report of a state: what still runs counts for idle only, and `agents` and `unsure` beside background work only. */
 export function reportOf(state: TurnReport['state'], since: number, running: Running): TurnReport {
   const background = state === 'idle' && running.background
-  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}) }
+  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}), ...(background && running.unsure === true ? { unsure: true } : {}) }
 }
 
 /**
@@ -294,7 +299,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.46.0'
+export const MOD_VERSION = '0.47.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 

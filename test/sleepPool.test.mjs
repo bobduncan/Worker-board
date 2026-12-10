@@ -24,7 +24,7 @@ import { fencedRun, fileTimes, ORDERED_RUN, runTests, slotsOf, threadsOf } from 
 for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_AT_ONCE']) delete process.env[name]
 
 const HASH = 'a'.repeat(64)
-const entry = (file, more = {}) => ({ file, hash: HASH, wallS: 60, cpuS: 6, threads: 0.1, measured: '2026-12-07', band: [55, 65], ...more })
+const entry = (file, more = {}) => ({ file, hash: HASH, wallS: 60, cpuS: 6, threads: 0.1, measured: '2026-12-07', measuredAt: '2026-12-07T08:00:00.000Z', band: [55, 65], ...more })
 const listOf = (entries) => sleepListOf(JSON.stringify({ entries }))
 const sink = () => {
   const seen = { text: '' }
@@ -45,6 +45,8 @@ test('the list: whole entries measured sleep-bound, at most 40 files, none twice
     [{ file: 'src/a.mjs' }, /no test\/….test.mjs path/], [{ file: 'test\\a.test.mjs' }, /no test\/….test.mjs path/], [{ hash: 'abc' }, /no content hash/],
     [{ wallS: 19.9 }, /under 20 s/], [{ cpuS: -1 }, /no CPU seconds/], [{ threads: 0.51 }, /over 0.5/], [{ threads: undefined }, /threads are missing/],
     [{ measured: '7 Dec' }, /no date measured/], [{ band: [65, 55] }, /no time band/], [{ band: [0, 0] }, /no time band/], [{ band: [1] }, /no time band/],
+    // Chat 1, 2026-12-08: the measurement's time too, so a re-measure on the day of an over-band gate clears it.
+    [{ measuredAt: undefined }, /no time measured/], [{ measuredAt: '2026-12-07 08:00' }, /no time measured/], [{ measuredAt: '2026-13-07T08:00:00.000Z' }, /no time measured/],
   ]
   for (const [more, why] of faults) assert.match(entryFault(entry('test/a.test.mjs', more)), why, JSON.stringify(more))
   assert.match(entryFault(null), /no object/)
@@ -124,15 +126,20 @@ const timesLog = (rows) => [`test files by time (seconds), ${rows.length} files:
 
 test('the drift check is sticky: a listed file over its band × 1.25 in any landed gate since its measurement stays in the CPU slots until a new measurement', () => {
   // Band 55-65: the limit is 81.25 s, and exactly that stays in.
-  const one = entry('test/a.test.mjs', { measured: '2026-12-07', band: [55, 65] })
-  const gate = (day, seconds) => ({ day, times: new Map([['test/a.test.mjs', seconds]]) })
+  const one = entry('test/a.test.mjs', { measured: '2026-12-07', measuredAt: '2026-12-07T08:00:00.000Z', band: [55, 65] })
+  const gate = (day, seconds, at = `${day}T12:00:00.000Z`) => ({ day, at, times: new Map([['test/a.test.mjs', seconds]]) })
   assert.deepEqual(driftOf({ entries: [one], gates: [gate('2026-12-07', 81.25)] }), new Map())
   // Over in the gate of 12-08, within its band again in the one of 12-09: still over (the highest time since its measurement).
   const gates = [gate('2026-12-06', 300), gate('2026-12-08', 90), gate('2026-12-09', 60)]
   assert.deepEqual(driftOf({ entries: [one], gates }), new Map([['test/a.test.mjs', { since: '2026-12-08', seconds: 90, limit: 81.25 }]]))
   // A gate before its measurement does not count; a new measurement (12-09) clears it.
   assert.deepEqual(driftOf({ entries: [one], gates: [gate('2026-12-06', 300), gate('2026-12-07', 60)] }), new Map())
-  assert.deepEqual(driftOf({ entries: [{ ...one, measured: '2026-12-09' }], gates }), new Map())
+  assert.deepEqual(driftOf({ entries: [{ ...one, measured: '2026-12-09', measuredAt: '2026-12-09T08:00:00.000Z' }], gates }), new Map())
+  // Chat 1, 2026-12-08: the landing's time against the measurement's time, not the day. A re-measure at 13:00 after the over-band gate that
+  // landed at 12:00 the same day clears it; an over-band gate that lands after it, the same day, counts. Mutant: the day compared.
+  const again = { ...one, measured: '2026-12-08', measuredAt: '2026-12-08T13:00:00.000Z' }
+  assert.deepEqual(driftOf({ entries: [again], gates }), new Map())
+  assert.deepEqual(driftOf({ entries: [again], gates: [...gates, gate('2026-12-08', 95, '2026-12-08T14:00:00.000Z')] }), new Map([['test/a.test.mjs', { since: '2026-12-08', seconds: 95, limit: 81.25 }]]))
   // The landed gates of a day or later, read as the medians are; from the main checkout's records for a go-live here.
   const day = (at) => localDay(at)
   const landings = [
@@ -141,7 +148,7 @@ test('the drift check is sticky: a listed file over its band × 1.25 in any land
   ].map((record) => JSON.stringify(record)).join('\n')
   const logs = { 'old.log': timesLog([[300, 'test/a.test.mjs']]), 'over.log': timesLog([[90, 'test/A.test.mjs']]), 'refused.log': timesLog([[999, 'test/a.test.mjs']]), 'within.log': timesLog([[60, 'test/a.test.mjs']]) }
   const found = gatesSince(landings, (log) => logs[log] ?? null, '2026-12-07')
-  assert.deepEqual(found.map((one) => [one.day, one.times.get('test/a.test.mjs')]), [[day('2026-12-08T10:00:00Z'), 90], [day('2026-12-09T10:00:00Z'), 60]])
+  assert.deepEqual(found.map((one) => [one.day, one.at, one.times.get('test/a.test.mjs')]), [[day('2026-12-08T10:00:00Z'), '2026-12-08T10:00:00Z', 90], [day('2026-12-09T10:00:00Z'), '2026-12-09T10:00:00Z', 60]])
   const main = join('C:/main', 'data', 'landings.jsonl')
   const disk = new Map([[join('C:', 'b', 'test', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [{ ...one, hash: contentHash(Buffer.from('A')) }] }))], [join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A')],
     [main, Buffer.from(landings)], ...Object.entries(logs).map(([log, text]) => [log, Buffer.from(text)])])
@@ -431,8 +438,8 @@ test('the landed gates: the newest ones whose logs list enough files, oldest fir
   assert.deepEqual(landedGates(landings, (log) => logs[log] ?? null, { least: 2, count: 1 }).map((times) => times.get('test/a.test.mjs')), [6])
 })
 
-test('a measurement\'s list: old entries kept unless measured again or gone; only passed, long, quiet files with a band go in', () => {
-  const old = [entry('test/kept.test.mjs'), entry('test/again.test.mjs'), entry('test/gone.test.mjs')]
+test('a measurement\'s list: old entries kept unless measured again, gone or out of today\'s strict set; only passed, long, quiet files with a band go in', () => {
+  const old = [entry('test/kept.test.mjs'), entry('test/again.test.mjs'), entry('test/gone.test.mjs'), entry('test/left.test.mjs')]
   const measured = [
     { file: 'test/again.test.mjs', hash: HASH, wallS: 70.04, cpuS: 7.04, threads: 0.1004, passed: true, band: [66.04, 74] },
     { file: 'test/busy.test.mjs', hash: HASH, wallS: 70, cpuS: 70, threads: 1, passed: true, band: [60, 70] },
@@ -441,10 +448,16 @@ test('a measurement\'s list: old entries kept unless measured again or gone; onl
     { file: 'test/noBand.test.mjs', hash: HASH, wallS: 70, cpuS: 1, threads: 0.01, passed: true, band: null },
     { file: 'test/edge.test.mjs', hash: HASH, wallS: 20, cpuS: 10, threads: 0.5, passed: true, band: [19, 21] },
   ]
-  const list = listAfter({ old, measured, today: '2026-12-08', exists: (file) => file !== 'test/gone.test.mjs' })
+  // Chat 1, 2026-12-08: an old entry lives only while its file is in today's strict set (one that left it could never be measured again, nor
+  // dropped), and the measurement says so. Mutant: old entries kept whatever the strict set.
+  const strict = ['test/kept.test.mjs', 'test/again.test.mjs', 'test/gone.test.mjs', ...measured.map((one) => one.file)]
+  const { entries: list, lines } = listAfter({ old, measured, today: '2026-12-08', at: '2026-12-08T10:30:00.000Z', strict, exists: (file) => file !== 'test/gone.test.mjs' })
   assert.deepEqual(list.map((one) => one.file), ['test/again.test.mjs', 'test/edge.test.mjs', 'test/kept.test.mjs'])
-  assert.deepEqual(list[0], { file: 'test/again.test.mjs', hash: HASH, wallS: 70, cpuS: 7, threads: 0.1, measured: '2026-12-08', band: [66, 74] })
+  assert.deepEqual(list[0], { file: 'test/again.test.mjs', hash: HASH, wallS: 70, cpuS: 7, threads: 0.1, measured: '2026-12-08', measuredAt: '2026-12-08T10:30:00.000Z', band: [66, 74] })
+  assert.deepEqual(lines, ['left the strict set: dropped test/left.test.mjs'])
   assert.ok(list.every((one) => entryFault(one) === null))
+  // By the file's key, as everywhere: a strict set that spells it otherwise keeps it.
+  assert.deepEqual(listAfter({ old: [entry('test/Kept.test.mjs')], measured: [], today: '2026-12-08', at: '2026-12-08T10:30:00.000Z', strict: ['test/kept.test.mjs'], exists: () => true }).lines, [])
 })
 
 test('a file\'s threads: its run\'s busy threads less the mean of the idle looks before and after it; looks far apart or a negative reading are no measurement', () => {

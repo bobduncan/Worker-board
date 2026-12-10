@@ -99,6 +99,8 @@ type World = {
   panesFail?: boolean
   /** Holds git's answers. */
   gitHold?: Promise<void>
+  /** B1640: holds the reads of the files whose path ends so. */
+  readHold?: { ends: string; hold: Promise<void> }
 }
 const COMMIT = 'abc12345deadbeefabc12345deadbeefabc12345'
 /** Where a checkout's HEAD is: beside its git folder's other files. */
@@ -137,8 +139,9 @@ function stand(on: On, world: World): void {
     return { value: world.pane === null ? [] : [{ id: 'git', title: 'Git', isFocused: false, ...world.pane }] }
   })
   on('session.surfaces', () => ({ value: world.hasNoWindow === true ? [] : ['desktop' as const] }))
-  on('fs.read', (_$, e) => {
+  on('fs.read', async (_$, e) => {
     world.reads.push(slashed(e.path))
+    if (world.readHold !== undefined && slashed(e.path).endsWith(world.readHold.ends)) await world.readHold.hold
     const text = gitFile(world, slashed(e.path))
 
     return text === undefined ? { deny: 'ENOENT or EISDIR' } : { value: text }
@@ -492,6 +495,31 @@ describe('F99: the folder look starts no program (2026-11-30: git in 26 folders 
     await pressed
     expect(await ui.find({ type: 'Text', text: 'Reading its branches…' })).toBeUndefined()
     expect(await ui.find({ type: 'Text', text: '○ main' })).toBeDefined()
+    await ui.unmount()
+  })
+
+  test('B1640 (remark 3): a row opened while the half-minute look reads the folders keeps the branches git told it when that look ends', async ($, on) => {
+    const clock = mock.clock(on)
+    const world = pc()
+    stand(on, world)
+    await $.session.start({ cwd: world.root, ...START })
+    const ui = await $.ui.mount({ plugin: 'workers', surface: 'desktop', ...PANE })
+    await rest()
+    // The look holds at a later folder's files, with wt-3's row already read (no branches then).
+    let free = (): void => {}
+    world.readHold = { ends: '/worktrees/wt-20/HEAD', hold: new Promise<void>(resolve => { free = resolve }) }
+    await clock.advance(30_000)
+    await rest()
+    await ui.press({ key: 'folder:wt-3' })
+    expect(await ui.find({ type: 'Text', text: '○ main' })).toBeDefined()
+    // The look ends and writes its rows: the branches git told stay.
+    world.readHold = undefined
+    free()
+    await rest()
+    await rest()
+    expect(await ui.find({ type: 'Text', text: 'Reading its branches…' })).toBeUndefined()
+    expect(await ui.find({ type: 'Text', text: '○ main' })).toBeDefined()
+    expect(world.asked.length).toBe(1)
     await ui.unmount()
   })
 

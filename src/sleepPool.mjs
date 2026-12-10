@@ -4,8 +4,8 @@
 // written by tools/sleepBound.mjs measure) run in K extra slots of their own beside the CPU slots: every file still runs, none is shortened,
 // and each pool keeps the longest-first order. Only a go-live's ordered main run has one (tools/orderedRun.mjs runs the two pools).
 // A listed file goes back to the CPU slots when its content changed since it was measured (the safe side is the slow side), when its time in
-// any landed gate since its measurement went over its band × 1.25 (the drift check: something it uses got heavier; it lasts until a new
-// measurement, chat 1's review of 2026-12-07), and when the sleep pool could not end it before the CPU pool's expected end (a longer list
+// any gate that landed after its measurement (the landing's time against the measurement's, 2026-12-08) went over its band × 1.25 (the
+// drift check: something it uses got heavier; it lasts until a new measurement, chat 1's review of 2026-12-07), and when the sleep pool could not end it before the CPU pool's expected end (a longer list
 // never makes a gate slower). Getting back in always takes a new measurement. A run outside the fence (its call failed) has no sleep pool.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
@@ -38,6 +38,7 @@ export const sleepSlots = (slots) => (Number.isInteger(slots) && slots >= 1 ? Ma
 export const contentHash = (bytes) => createHash('sha256').update(bytes).digest('hex')
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
+const AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/
 const HASH = /^[0-9a-f]{64}$/
 const isSeconds = (value) => typeof value === 'number' && Number.isFinite(value) && value >= 0
 
@@ -51,6 +52,8 @@ export function entryFault(one) {
   if (!isSeconds(one.cpuS)) return `${name}: no CPU seconds`
   if (!isSeconds(one.threads) || one.threads > MOST_THREADS) return `${name}: its threads are missing or over ${MOST_THREADS}`
   if (!DAY.test(one.measured ?? '')) return `${name}: no date measured`
+  // The measurement's time (ISO, UTC), held against a landing's `at` by the drift check (chat 1, 2026-12-08).
+  if (!AT.test(one.measuredAt ?? '') || Number.isNaN(Date.parse(one.measuredAt))) return `${name}: no time measured`
   const band = one.band
   if (!Array.isArray(band) || band.length !== 2 || !band.every(isSeconds) || band[0] > band[1] || band[1] <= 0) return `${name}: no time band from the gate logs`
   return null
@@ -94,7 +97,8 @@ export function localDay(at) {
 }
 
 /**
- * The landed gates of `since` (a day) or later, oldest first, read as the medians are: `[{ day, times }]` (times a Map of the key to seconds).
+ * The landed gates of `since` (a day) or later, oldest first, read as the medians are: `[{ day, at, times }]` (`at` the landing's time, times
+ * a Map of the key to seconds).
  * `landings` is data/landings.jsonl's text; `readLog(path)` a log's text, or null; lines that are no JSON, refused go-lives and logs without
  * file times are passed over. PURE but for what readLog does.
  */
@@ -111,22 +115,23 @@ export function gatesSince(landings, readLog, since) {
     if (one?.result !== 'landed' || typeof one.gateLog !== 'string' || day === null || day < since) continue
     const text = readLog(one.gateLog)
     const found = text === null ? {} : logTimes(text)
-    if (found.times) gates.push({ day, times: new Map([...found.times].map(([file, value]) => [keyOf(file), value])) })
+    if (found.times) gates.push({ day, at: one.at, times: new Map([...found.times].map(([file, value]) => [keyOf(file), value])) })
   }
   return gates
 }
 
 /**
- * The drift check: per listed file (by its key), `{ since, seconds, limit }` when a landed gate of its `measured` day or later had it over its
- * band's top × BAND_SLACK: `since` that gate's day, `seconds` its highest time over those gates. Sticky: only a new measurement (a later
- * `measured`) clears it. `gates` gatesSince's answer, oldest first. PURE.
+ * The drift check: per listed file (by its key), `{ since, seconds, limit }` when a gate that landed after its measurement (the landing's `at`
+ * later than its `measuredAt`, so a re-measure on the day of an over-band gate clears it) had it over its band's top × BAND_SLACK: `since`
+ * that gate's day, `seconds` its highest time over those gates. Sticky: only a new measurement clears it. `gates` gatesSince's answer, oldest
+ * first. PURE.
  */
 export function driftOf({ entries, gates }) {
   const drift = new Map()
   for (const one of entries) {
     const key = keyOf(one.file)
     const limit = one.band[1] * BAND_SLACK
-    const seen = gates.filter((gate) => gate.day >= one.measured && gate.times.has(key))
+    const seen = gates.filter((gate) => Date.parse(gate.at) > Date.parse(one.measuredAt) && gate.times.has(key))
     const first = seen.find((gate) => gate.times.get(key) > limit)
     if (first !== undefined) drift.set(key, { since: first.day, seconds: Math.max(...seen.map((gate) => gate.times.get(key))), limit })
   }

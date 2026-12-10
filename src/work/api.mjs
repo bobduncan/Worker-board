@@ -59,7 +59,7 @@ import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
 import { IN_LINE_WORDS, WENT_LIVE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
-import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
+import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, WAIT_WORK_GAP_MINUTES, waitReminder, waitRenewedLine, waitStepProblem, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
 import { askedForOf, takenAtOf, takenForLine } from './held.mjs'
@@ -782,6 +782,9 @@ async function step(body, w) {
   const estimate = mayAsk ? estimateAskOf(found.item, w) : null
   const asked = item => (estimate === null ? item : appendHistory(item, 'server', estimate.line, w.now))
   const asks = estimate !== null ? estimate.words : mayAsk && isCheckpoint ? minutesAsk(id) : ''
+  // F137 round 2: a work step never ends a wait; past its grace it must say `on=<who>` (the wait then stays as it is) or be refused.
+  const waitProblem = waitStepProblem({ item: found.item, wait: waitsOnOf(found.item), on: body.on, now: w.now, holding: isHolding(w.store.pause ?? null), id, same: (a, b) => plain(a, w.prefix) === plain(b, w.prefix) })
+  if (waitProblem !== null) return refuse(409, waitProblem)
   if (!isPlan) {
     const item = ordered(asked(said(put(copy(found.item), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
     const done = await save(item, found.text, w)
@@ -4256,7 +4259,11 @@ async function waitOn(found, on, w, isBlock, body) {
     // a side chat a new why is a new wait with a fresh clock (and so one new word, work/sideWord.mjs); waits on board chats stay as they were.
     const newWhy = isAskedSide(on) && String(body.why ?? '').trim() !== '' && waitWhatOf(body.why).toLowerCase() !== standing?.what.toLowerCase()
     if (standing !== null && plain(standing.who, w.prefix) === plain(on, w.prefix) && !newWhy) {
-      return { ok: true, result: { id, text: `${id} waits on ${standing.who} since ${waitClock(standing.since)} already (${standing.what}): the record stands; work unblock ${id} once it answered.`, changed: false } }
+      // F137 round 2: the same who again renews the grace (a History line), never the since: the Late and the landing wait stand.
+      const renewed = ordered(said(copy(found.item), w, waitRenewedLine(standing.who)))
+      const kept = await save(renewed, found.text, w)
+      if (!kept.ok) return kept
+      return changed(renewed, `${id} waits on ${standing.who} since ${waitClock(standing.since)} already (${standing.what}): the record stands, its ${WAIT_WORK_GAP_MINUTES} min grace for a work step starts anew; work unblock ${id} once it answered.`)
     }
     // A new why on the same chat keeps that chat's name as the record wrote it.
     if (standing !== null && plain(standing.who, w.prefix) === plain(on, w.prefix)) on = standing.who
