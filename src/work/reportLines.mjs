@@ -7,7 +7,8 @@
 // the owed result check; it stands here once, and the ten readers listed in DESIGN.md ask it, as resultCheck.mjs does. A pattern of
 // its own in one of them is the old fault. B1714: twelve more readers (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md,
 // handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `roundOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
-// words in the other readers of a step's History"); entries 11 to 24, 28 to 30 and 32 to 37 are two later steps'.
+// words in the other readers of a step's History"); B1715: entries 11 to 24 and 28 to 30 (takes, waits, hand-outs, finished times,
+// refines and hand-backs) ask them too, with `ownWordsOf` and `isTakeLine` below; entries 32 to 37 (asks and incidents) are a later step's.
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
@@ -128,7 +129,8 @@ export const isReportOrAsked = line => REPORT_OR_ASKED(line)
  * round <n>" or "refined is ready", then the end or " (" and its why ("refined is ready (from the how of G60)"), by any writer; never a
  * hold or a checkpoint that ends so. `{ round, ready, why }` (`round` the number or null, `ready` for "refined is ready", `why` without its
  * closing bracket or null), or null. Read by `isRoundWritten` (no why), goalGuard.mjs `firstRefinedAt` (any) and checkNotes.mjs
- * `agreedTimes` (ready, any why). refineGate.mjs keeps its own copies (WRITTEN, ROUND) for a later step.
+ * `agreedTimes` (ready, any why), effort.mjs `refinedAtOf` (any) and refineGate.mjs (B1715: its round written, `isRoundWritten`, and a
+ * round with its number, its copies WRITTEN and ROUND gone).
  */
 const ROUND_WORDS = /^refined(?:, round (\d+)| is ready)(?:$| \((.*)$)/
 export function roundOf(line) {
@@ -151,6 +153,32 @@ export function saysOf(line, words, writer = null) {
   if (writer !== null && writerOf(line) !== writer) return false
   const own = wordsOf(line).trimEnd()
   return own === words || own.startsWith(`${words}: `)
+}
+
+/**
+ * B1715 (entries 15 to 18, 22 to 24 and 30 of logs/b1642-other-patterns.md): the board's own words with more after their first ones (a
+ * time, a step's id, a fix's id, the go words), read from the START of a line's words (`wordsOf`, its end trimmed), by `writer` when given
+ * ("server"): `rule` begins with "^", and ends with "$" where the board writes the whole line ("parked (resumes after B12)"). Its match (with
+ * its groups), or null. Never the same words further on in a line: a checkpoint, a plan, a hold or a why that quotes them is none.
+ */
+export function ownWordsOf(line, rule, writer = null) {
+  if (writer !== null && writerOf(line) !== writer) return null
+  return rule.exec(wordsOf(line).trimEnd())
+}
+
+/** B1715: a chat's claim of a step, as api.mjs `take` writes it in the chat's own line (with "server" when the board takes it for one). */
+export const CLAIM_WORDS = 'claimed (in progress)'
+
+/**
+ * B1715 (entries 11 and 14): a chat's own take of a step: its move (`moveOf`) to taken, from taken to in progress, or its claim
+ * (`CLAIM_WORDS`, the whole words), by any writer: the reader compares the writer with the chat it asks for. The board's take FOR a chat
+ * is `takenForOf`. Never "→ taken" in a checkpoint, a plan or a why (held.mjs `takenAtOf`: a row's "since" moved to a checkpoint's minute;
+ * rethinkFocus.mjs: the wrong former worker of a stopped step).
+ */
+export function isTakeLine(line) {
+  const move = moveOf(line)
+  if (move !== null) return move.to === 'taken' || (move.from === 'taken' && move.to === 'in progress')
+  return wordsOf(line).trimEnd() === CLAIM_WORDS
 }
 
 /** The board's own line of its check of a report ("- 2026-10-27 21:03 server: check failed: ..."); the result check is another line. */

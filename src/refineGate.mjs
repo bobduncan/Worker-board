@@ -11,6 +11,7 @@
 
 import { isRefined, refinedAt, refinedKey, refineStateOf } from './backlog.mjs'
 import { refineWords } from './say.mjs'
+import { isRoundWritten, moveOf, roundOf } from './work/reportLines.mjs'
 
 export { isRefined, refineStateOf } from './backlog.mjs'
 
@@ -57,10 +58,18 @@ export const JUST_WRITTEN_MS = 5 * MIN
 const STAMP = /^(\d{4}-\d\d-\d\d \d\d:\d\d)\s+[^:]+:\s+/
 /** B312: a line of a step's History that says the person answered: an ask under it, the refine questions, or accepted. */
 const ANSWERED = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+(?:Q\d+ answered|answered the refine questions|accepted the refine)\b/
-/** B312: a line of a step's History that says the Advisor wrote its refine block (as work/stepAsks.mjs reads it). */
-const WRITTEN = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+refined(?:, round \d+| is ready)\s*$/
-/** B1691: a line of a step's History that says a round was written (`refine`), not that it was made ready (`refined`). */
-const ROUND = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+refined, round \d+\s*$/
+/**
+ * B312: a line of a step's History that says the Advisor wrote its refine block (as work/stepAsks.mjs reads it). B1715 (Worker 3's
+ * remark on B1714): the one rule, work/reportLines.mjs `isRoundWritten` (its round words with no why, to the end), no copy of its own.
+ * The lines here come without their "- " (`historyOf`), so it gets them back. Failing would look like: a refine word for nothing, or
+ * none, as the board misreads when the block was last written.
+ */
+const isWritten = one => isRoundWritten(`- ${one}`)
+/**
+ * B1691: a line of a step's History that says a round was written (`refine`), not that it was made ready (`refined`). B1715: the same
+ * rule (`roundOf`), with its round number.
+ */
+const isRound = one => { const round = roundOf(`- ${one}`); return round !== null && round.why === null && round.round !== null }
 const msOf = line => {
   const at = Date.parse((line.match(STAMP)?.[1] ?? '').replace(' ', 'T'))
   return Number.isFinite(at) ? at : null
@@ -69,7 +78,10 @@ const msOf = line => {
  * B1659: a line of a step's History that says it came back to the ready list: a move to refined, but not its first one
  * (from new) nor a hand-out that was taken back (from queued), after which nobody had begun on it.
  */
-const RETURNED = /^\d{4}-\d\d-\d\d \d\d:\d\d\s+[^:]+:\s+(?!new |queued )[a-z][a-z ]* → refined\b/
+// B1715 (chat 1's line on the patterns called strict: "→ refined" could stand after the board's first words): the move as the line's
+// own words (work/reportLines.mjs `moveOf`), never a why or other words after the new state. Failing would look like: a step's rounds
+// counted from a return that never was (a word goes again too soon), or a real return not seen (no word after it).
+const isReturned = one => { const move = moveOf(`- ${one}`); return move?.to === 'refined' && !['new', 'queued'].includes(move.from) }
 const endOfMinute = at => (Number.isFinite(at) ? at + MIN - 1 : null)
 const closedTimes = step => (step.refined?.closed ?? []).map(ask => Date.parse(String(ask.since ?? '').replace(' ', 'T')))
 /** B1666: the minutes the open asks under the step stopped holding it (`refined.freed`), as ms; only `countsFrom` reads them. */
@@ -92,7 +104,7 @@ export function lastAnswerAt(step) {
  * step whose rounds were used up gets its word once it is back, or once its ask closed.
  */
 function countsFrom(step) {
-  const returned = endOfMinute(msOf(historyOf(step).findLast(one => RETURNED.test(one)) ?? ''))
+  const returned = endOfMinute(msOf(historyOf(step).findLast(isReturned) ?? ''))
   // B1666: and the last time an open ask under it stopped holding it (`refined.freed`), as a close; B1691's wait reads only the closed.
   const closed = [...closedTimes(step), ...freedTimes(step)].map(endOfMinute)
   return Math.max(0, ...[lastAnswerAt(step), returned, ...closed].filter(Number.isFinite))
@@ -106,10 +118,10 @@ function countsFrom(step) {
  */
 export function justWrittenUntil(step) {
   const history = historyOf(step)
-  const written = history.findLastIndex(one => ROUND.test(one))
+  const written = history.findLastIndex(isRound)
   const at = written < 0 ? null : msOf(history[written])
   if (at === null) return null
-  if (history.slice(written + 1).some(one => ANSWERED.test(one) || RETURNED.test(one))) return null
+  if (history.slice(written + 1).some(one => ANSWERED.test(one) || isReturned(one))) return null
   if (closedTimes(step).some(closed => closed > at)) return null
   return endOfMinute(at) + JUST_WRITTEN_MS
 }
@@ -134,7 +146,7 @@ function hasNewAnswer(step) {
   const history = historyOf(step)
   const answer = history.findLastIndex(one => ANSWERED.test(one))
   if (answer < 0) return false
-  const written = history.findLastIndex(one => WRITTEN.test(one))
+  const written = history.findLastIndex(isWritten)
   if (written >= 0) return answer > written
   const block = refinedAt(step.refined)
   const at = msOf(history[answer])
