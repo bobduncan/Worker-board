@@ -171,8 +171,9 @@ const endIn = async dir => { for (const pid of await runningIn(dir)) try { proce
 test('F159 (b): the clean-up ends only a copy\'s own server.mjs: never a line with server.mjs alone, another copy, or the live board', () => {
   const dir = join(tmpdir(), 'board-owner-x', 'stays')
   for (const line of [`"C:\\Program Files\\nodejs\\node.exe" ${join(dir, 'server.mjs')} --demo --port 5000`, `node ${join(dir, 'server.mjs').replaceAll('\\', '/')} --demo`]) assert.equal(ofCopy(line, dir), true, line)
-  const live = 'C:\\Web\\lava-tactics-project\\worker-board'
-  for (const line of [`"C:\\Program Files\\nodejs\\node.exe" ${join(live, 'server.mjs')} --port 4310`, 'node C:\\Web\\board-trial\\worker-board\\server.mjs --port 4314', 'node server.mjs --port 4310', `node ${join(`${dir}2`, 'server.mjs')}`, `node ${join(dir, 'start-board.mjs')}`, '', null, undefined]) assert.equal(ofCopy(line, dir), false, String(line))
+  // The live board's folder as the guard sees one: a checkout outside the temporary folder (this one), and a made-up trial board.
+  const live = ROOT
+  for (const line of [`"C:\\Program Files\\nodejs\\node.exe" ${join(live, 'server.mjs')} --port 4310`, 'node D:\\trial\\worker-board\\server.mjs --port 4314', 'node server.mjs --port 4310', `node ${join(`${dir}2`, 'server.mjs')}`, `node ${join(dir, 'start-board.mjs')}`, '', null, undefined]) assert.equal(ofCopy(line, dir), false, String(line))
   assert.equal(ofCopy(`node ${join(live, 'server.mjs')} --port 4310`, live), false, 'a folder outside the temporary folder is never a copy, even its own line')
 })
 
