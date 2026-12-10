@@ -10,7 +10,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { clearOwed, endedByOf, handedBackOf, lastReportOf } from '../../src/clearOwed.mjs'
+import { clearOwed, endedByAll, endedByOf, endedOfChat, handedBackOf, lastReportOf } from '../../src/clearOwed.mjs'
+import { putDownWords } from '../../src/work/holderTimers.mjs'
 import { parseConfig } from '../../src/config.mjs'
 import { reportedBackgroundDue } from '../../src/say.mjs'
 import { reportedNotLogged } from '../../src/selfUpdate.mjs'
@@ -235,6 +236,24 @@ test('reader 4, health.mjs (through clearOwed.mjs endedByOf): when a worker\'s s
   assert.equal(summary([REAL]), 'B1 at 11:30')
   assert.equal(summary([REAL, line(20, 'Digger', 'checkpoint none · → review')]), 'B1 at 11:30')
   assert.equal(summary([REAL, line(20, 'Digger', 'checkpoint none · → review'), AGAIN]), 'B1 at 11:50')
+})
+
+test('B1640 (remark 5): one pass over the steps gives each chat what endedByOf gave it, with reports, put-downs and a step that had two holders', () => {
+  const putDown = who => line(40, 'server', `review → refined (${putDownWords(who, 'waits for B7')})`)
+  const all = mapOf(
+    step('B1', 'review', [line(50, 'Digger', 'in progress → review'), putDown('Digger'), line(30, 'Game - Spade', 'in progress → review')]),
+    step('B2', 'review', [line(20, 'Spade', 'in progress → review'), line(15, 'Spade', 'checkpoint none · → review')]),
+  )
+  const expected = { Digger: [{ id: 'B1', at: ago(40) }, { id: 'B1', at: ago(50) }], Spade: [{ id: 'B2', at: ago(20) }, { id: 'B1', at: ago(30) }], Rake: [] }
+  const byChat = endedByAll(all, 'Game - ')
+  for (const [who, list] of Object.entries(expected)) {
+    assert.deepEqual(endedByOf(all, who, 'Game - '), list, who)
+    assert.deepEqual(endedOfChat(byChat, `Game - ${who}`, 'Game - '), list, who)
+  }
+  // The health summary names each worker's own last report, never the other holder's of the same step.
+  const chat = name => ({ name, isMain: false, isLeftover: false, state: 'free', isRunning: true, model: 'claude-sonnet-5-5', effort: 'medium', queue: [], compaction: null, task: null })
+  const text = healthSummary(buildView({ state: { chats: [chat('Digger'), chat('Spade')], chatPrefix: '' }, items: all, now: NOW }), NOW)
+  assert.deepEqual(['Digger', 'Spade'].map(who => new RegExp(`\\b${who}\\b.*?last report (B\\d+ at \\d\\d:\\d\\d)`).exec(text)?.[1]), ['B1 at 11:20', 'B2 at 11:40'])
 })
 
 test('reader 5, held.mjs: the step a free worker reported last (the move to review alone), and the row of one handed back', () => {

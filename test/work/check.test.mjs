@@ -390,12 +390,14 @@ test('tests bite: what counts as a test file', () => {
   for (const path of ['src/testing.mjs', 'docs/latest.md', 'contest/a.js', 'src/attest.mjs']) assert.equal(isTestFile(path), false, path)
 })
 
-test('tests bite: the worker\'s role and the protocol say how, in a scratch copy and never on the branch', async () => {
+test('tests bite: the worker\'s role and the protocol say how, in a mutant copy and never on the branch', async () => {
   const { readFile } = await import('node:fs/promises')
   const worker = await readFile(new URL('../../roles/worker.md', import.meta.url), 'utf8')
   const protocol = await readFile(new URL('../../roles/protocol.md', import.meta.url), 'utf8')
   assert.match(worker, /Tests bite: <what was undone in a copy> → <the assertion that\s+failed>/)
-  assert.match(worker, /scratch copy\s+\(never on your branch\)/)
+  // B1640 (remark 7): the mutant copy is a git repository whose tests pass first (the queue lines name it).
+  assert.match(worker, /mutant copy \(a git repository, its tests green first: the queue lines above\)\s+\(never on your branch\)/)
+  assert.match(worker, /A mutant copy is a git repository \(a detached worktree, or a copy with its own git\), and its tests must pass unchanged before the first mutant/)
   assert.match(protocol, /Tests bite: <what was undone in a copy> → <the assertion that failed>/)
 })
 
