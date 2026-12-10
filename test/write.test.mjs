@@ -249,7 +249,8 @@ test('readKept: a file there that cannot be read, or not kept aside, is named as
   const file = join(dir, 'finished.json')
   await writeFile(file, '{"B7":1')
   const held = { ...real, readFile: async () => { throw busy('EBUSY') } }
-  assert.deepEqual(await readKept(file, now, held), { value: null, setAside: null, unread: 'not readable: EBUSY' })
+  // B1721: with the error's code, so a caller whose next write would replace the file owes its read (never a torn file's).
+  assert.deepEqual(await readKept(file, now, held), { value: null, setAside: null, unread: 'not readable: EBUSY', code: 'EBUSY' })
   const stuck = { ...real, rename: async () => { throw busy('EPERM') } }
   assert.deepEqual(await readKept(file, now, stuck), { value: null, setAside: null, unread: 'torn, and not kept aside: EPERM' })
   assert.equal(await readFile(file, 'utf8'), '{"B7":1')

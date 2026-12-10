@@ -969,7 +969,8 @@ export function wakesOfFile(value) {
  */
 export async function readWakes(file, now, fs = undefined) {
   const read = await readKept(file, now, fs)
-  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread }
+  // B1721: `code` for a file that is there but could not be read: the board owes its read and writes nothing over it until then.
+  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread, ...(typeof read.code === 'string' ? { code: read.code } : {}) }
   const record = wakesOfFile(read.value)
   if (record !== null) return { record, setAside: null, unread: null }
   const aside = `${file}.broken-${stampOf(now)}`
@@ -990,9 +991,30 @@ export function wakesSaver({ file, record, waitMs = WAKES_SAVE_MS, write = write
     timer = null
     isDirty = false
     const text = textOfWakes(record)
-    writing = writing.then(() => write(file, text)).then(onSaved, onError).catch(() => {})
+    writing = writing.then(() => write(file, text)).then(onSaved, error => {
+      // B1721 round 2: a failed save counts as a change, so the next change or flush writes it again.
+      isDirty = true
+      onError(error)
+    }).catch(() => {})
   }
   return {
+    /** B1721 round 2: whether the file holds the record as it is: no change waits for its save (a failed save is one). */
+    isSaved: () => !isDirty,
+    /**
+     * B1721 (chat 1's last check): no save starts from now until the next change or flush, and the one under way has ended: before a
+     * gain after another process's hold reads the file, so no timer set before writes this process's older record over the other's.
+     */
+    async pause() {
+      if (timer !== null) clearTimer(timer)
+      timer = null
+      await writing
+    },
+    /** B1721 round 3: the record was put in place from the file: nothing of it waits to be saved. */
+    forget() {
+      if (timer !== null) clearTimer(timer)
+      timer = null
+      isDirty = false
+    },
     changed() {
       isDirty = true
       if (timer !== null) return

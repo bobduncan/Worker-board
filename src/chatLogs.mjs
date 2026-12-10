@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { pipeline } from 'node:stream/promises'
 
-import { writeUnflushed } from './write.mjs'
+import { again, writeUnflushed } from './write.mjs'
 
 /** Where the logs go, in the project's folder. */
 export const LOGS_FOLDER = '.claude/chat-logs'
@@ -249,8 +249,19 @@ export function chatLogKeeper({ file, project, transcripts, clock = Date.now, fa
 
   const load = () => {
     loading ??= (async () => {
+      // B1721: a journal that is there but can't be read (held, too many open files: tried again first) is no empty one: the load
+      // fails and the next call reads it again, so no save replaces it with only its own log and an unfinished log is never forgotten.
+      let text = null
       try {
-        const raw = JSON.parse(await readFile(file, 'utf8'))
+        text = await again(() => readFile(file, 'utf8'))
+      } catch (error) {
+        if (error?.code !== 'ENOENT') {
+          loading = null
+          throw Object.assign(new Error(`the journal of the chat logs could not be read (chat-logs.json, ${error?.code ?? error?.message})`), { code: error?.code })
+        }
+      }
+      try {
+        const raw = JSON.parse(text ?? '')
         jobs = (Array.isArray(raw?.jobs) ? raw.jobs : []).filter(isJob)
         left = (Array.isArray(raw?.left) ? raw.left : []).filter(isLeft)
         done = (Array.isArray(raw?.done) ? raw.done : []).filter(isDone).slice(-MOST_DONE)
@@ -443,7 +454,8 @@ export function chatLogKeeper({ file, project, transcripts, clock = Date.now, fa
     await keep()
   }
 
-  return { save, resume, reload, leftSessions, readOut, idle: async () => { await queue; await journal }, pending: async () => {
+  // B1721: `load`, the start's read of the journal (server.mjs): until it works the loops wait.
+  return { save, resume, reload, load, leftSessions, readOut, idle: async () => { await queue; await journal }, pending: async () => {
     await load()
     return jobs.map(job => ({ ...job }))
   } }
