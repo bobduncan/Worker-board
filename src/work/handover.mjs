@@ -448,7 +448,7 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  * 4. its newest report's check is pending: CHECKING;
  * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once; past RESTART_NET_MS still RESTARTING, why
  *    RESTART_LATE_WHY while the worker reports and its chat runs (B1720: it is no UNKNOWN then: its restart did not happen, and only the
- *    person's restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after it went late, `lateMs`, chatStatus.mjs
+ *    person's restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after it went late, `lateMs`, the status table
  *    rule 8); a worker that stops reporting is UNKNOWN again, one whose chat does not run is Not running, as before;
  *    HELD (a failed envelope not yet released by a turn end or its report) and UNKNOWN (after the net) come here;
  * 6. otherwise the clear when one is owed, and the ready list's first task this worker may take with its `set` and `line`:
