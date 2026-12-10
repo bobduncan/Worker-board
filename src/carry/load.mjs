@@ -164,81 +164,88 @@ export async function load(roots, options = {}, deps) {
     if (userWritten) await keepUserSettings(fs, backupDir, manifest, roots.userSettingsFile, userMerge.theirsRaw)
     await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
     journal(backupDir)
+    // F164 (point 3): the stamp is named as soon as the backup is whole, not only in the summary.
+    log(`Backup kept in carry-backup/${stamp} (\`carry load --undo ${stamp}\` puts it back)`)
   }
 
-  // ---- write the set's targets
-  const written = []
-  const blobs = {}
-  for (const one of plan) {
-    blobs[one.to] = one.blob
-    if (one.same) continue
+  // F164 (point 3): a failure after the backup names it, so the person can put this PC's files back.
+  try {
+    // ---- write the set's targets
+    const written = []
+    const blobs = {}
+    for (const one of plan) {
+      blobs[one.to] = one.blob
+      if (one.same) continue
+      if (!dryRun) {
+        await fs.mkdir(dirname(one.target), { recursive: true })
+        // Round 3, review 7: the board reads its settings file at any moment (P4): never a torn one.
+        if (one.to === settingsTo) await writeAtomic(one.target, one.bytes)
+        else await fs.writeFile(one.target, one.bytes)
+        journal(one.target)
+      }
+      written.push(one.to)
+    }
+    // ---- settings (read and made above, before any write)
+    if (nextConfig !== null && !dryRun) { await writeAtomic(join(roots.boardDir, 'config.json'), `${JSON.stringify(nextConfig, null, 2)}\n`); journal(join(roots.boardDir, 'config.json')) }
+    // (The project's settings file is an item of the plan above, review c.)
+    // ---- a practice load starts paused
+    if (practice && !dryRun) {
+      await fs.mkdir(roots.workDir, { recursive: true })
+      await writeAtomic(join(roots.workDir, 'pause.json'), `${JSON.stringify({ state: 'pausing', since: now, by: 'carry load --practice' })}\n`)
+      journal(join(roots.workDir, 'pause.json'))
+    }
+    // ---- times
+    const times = parseTimes(await fs.readFile(join(roots.dataDir, 'times.json'), 'utf8').catch(() => ''))
+    const timed = dryRun ? { restored: [], kept: [], missing: [] } : await restoreTimes(times, {
+      targetOf: path => (path.startsWith('game/') ? join(roots.gameRepo || roots.project, ...path.slice('game/'.length).split('/')) : set.targetOf(path, targetsOf)),
+      blobOfFile: file => blobOfFile(file, fs), fs, journal,
+    })
+    // ---- pictures
+    const got = await fromDrive({ roots, pictures, fs, dryRun, log, journal })
+    // ---- the user settings
+    // (read, merged and backed up above, before any write: C7)
+    let added = userMerge?.added ?? []
+    if (!dryRun && added.length > 0) {
+      // F156 clean-up review (point 3): read early (C7), written late: the file is read again just before the write, and a change made
+      // in between (by Claude, the person) is merged again from the new text, never written over. The backup follows the new text.
+      const nowRaw = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs(null))
+      let merged = userMerge.merged
+      if (nowRaw !== userMerge.theirsRaw) {
+        merged = set.mergeUserSettings(JSON.parse((nowRaw ?? '{}').replace(/^\uFEFF/, '')), userMerge.carriedUser)
+        added = merged.added ?? []
+        await keepUserSettings(fs, backupDir, manifest, roots.userSettingsFile, nowRaw)
+        await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
+      }
+      if (added.length > 0) {
+        await writeAtomic(roots.userSettingsFile, `${JSON.stringify(merged.merged, null, 2)}\n`)
+        journal(roots.userSettingsFile)
+      }
+    }
+    // ---- the record
     if (!dryRun) {
-      await fs.mkdir(dirname(one.target), { recursive: true })
-      // Round 3, review 7: the board reads its settings file at any moment (P4): never a torn one.
-      if (one.to === settingsTo) await writeAtomic(one.target, one.bytes)
-      else await fs.writeFile(one.target, one.bytes)
-      journal(one.target)
+      await writeRecord(deps.recordFile, {
+        picturesHome: roots.picturesFolder ?? record.picturesHome, keepSet: record.keepSet,
+        synced: { ...record.synced, [branch]: moved.after },
+        last: { kind: practice ? 'practice' : 'final', command: 'load', at: now, branch, commit: moved.after, blobs },
+      }, fs)
+      journal(deps.recordFile)
     }
-    written.push(one.to)
+    // ---- the summary
+    const heldWords = await fs.readFile(join(roots.dataDir, 'held-words.json'), 'utf8').then(text => JSON.parse(text)).catch(() => [])
+    const focus = focusOf(plan)
+    log(`${dryRun ? 'Dry run' : 'Loaded'} ${clockOf(now)}: ${plan.length} items (${written.length} written, ${dryRun ? replaced.length : manifest.length} backed up${backedUp && !dryRun ? ` under data/carry-backup/${stamp}` : ''}), focus ${focus ?? 'unknown'}, ${got.copied} pictures (${got.kept} kept, ${got.missing.length} missing), times: ${timed.restored.length} restored, ${timed.kept.length} kept`)
+    for (const one of warnings) log(`Warning: ${one}`)
+    for (const one of saved.boardSteps ?? []) log(`Board step ${one.id} (${one.state}): ${one.why}; still held for the board PC`)
+    for (const one of heldWords) log(`Held word for ${one.chat}${one.step ? ` (${one.step})` : ''}, retype it: ${String(one.words).split('\n')[0].slice(0, 160)}`)
+    for (const one of added) log(`User settings: added ${one}`)
+    for (const one of await deps.lacks()) log(`This PC lacks: ${one}`)
+    // F156 (delta review): the load is done here; a failed identity look is a warning, never a failed load.
+    const identity = await hasIdentity(git, roots.boardDir).catch(error => { warnings.push(`the git identity could not be checked: ${error.message}`); log(`Warning: the git identity could not be checked: ${error.message}`); return true })
+    if (!identity) log('This PC lacks: a git identity (user.name and user.email)')
+    return { ok: true, refusals: [], warnings, written, replaced: replaced.map(one => one.to), stamp: backedUp && !dryRun ? stamp : null, timed, pictures: got, heldWords, boardSteps: saved.boardSteps ?? [], added, commit: moved.after, saved }
+  } catch (error) {
+    throw backedUp && !dryRun ? keptIn(error, stamp) : error
   }
-  // ---- settings (read and made above, before any write)
-  if (nextConfig !== null && !dryRun) { await writeAtomic(join(roots.boardDir, 'config.json'), `${JSON.stringify(nextConfig, null, 2)}\n`); journal(join(roots.boardDir, 'config.json')) }
-  // (The project's settings file is an item of the plan above, review c.)
-  // ---- a practice load starts paused
-  if (practice && !dryRun) {
-    await fs.mkdir(roots.workDir, { recursive: true })
-    await writeAtomic(join(roots.workDir, 'pause.json'), `${JSON.stringify({ state: 'pausing', since: now, by: 'carry load --practice' })}\n`)
-    journal(join(roots.workDir, 'pause.json'))
-  }
-  // ---- times
-  const times = parseTimes(await fs.readFile(join(roots.dataDir, 'times.json'), 'utf8').catch(() => ''))
-  const timed = dryRun ? { restored: [], kept: [], missing: [] } : await restoreTimes(times, {
-    targetOf: path => (path.startsWith('game/') ? join(roots.gameRepo || roots.project, ...path.slice('game/'.length).split('/')) : set.targetOf(path, targetsOf)),
-    blobOfFile: file => blobOfFile(file, fs), fs, journal,
-  })
-  // ---- pictures
-  const got = await fromDrive({ roots, pictures, fs, dryRun, log, journal })
-  // ---- the user settings
-  // (read, merged and backed up above, before any write: C7)
-  let added = userMerge?.added ?? []
-  if (!dryRun && added.length > 0) {
-    // F156 clean-up review (point 3): read early (C7), written late: the file is read again just before the write, and a change made
-    // in between (by Claude, the person) is merged again from the new text, never written over. The backup follows the new text.
-    const nowRaw = await again(() => fs.readFile(roots.userSettingsFile, 'utf8')).catch(absentAs(null))
-    let merged = userMerge.merged
-    if (nowRaw !== userMerge.theirsRaw) {
-      merged = set.mergeUserSettings(JSON.parse((nowRaw ?? '{}').replace(/^\uFEFF/, '')), userMerge.carriedUser)
-      added = merged.added ?? []
-      await keepUserSettings(fs, backupDir, manifest, roots.userSettingsFile, nowRaw)
-      await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
-    }
-    if (added.length > 0) {
-      await writeAtomic(roots.userSettingsFile, `${JSON.stringify(merged.merged, null, 2)}\n`)
-      journal(roots.userSettingsFile)
-    }
-  }
-  // ---- the record
-  if (!dryRun) {
-    await writeRecord(deps.recordFile, {
-      picturesHome: roots.picturesFolder ?? record.picturesHome, keepSet: record.keepSet,
-      synced: { ...record.synced, [branch]: moved.after },
-      last: { kind: practice ? 'practice' : 'final', command: 'load', at: now, branch, commit: moved.after, blobs },
-    }, fs)
-    journal(deps.recordFile)
-  }
-  // ---- the summary
-  const heldWords = await fs.readFile(join(roots.dataDir, 'held-words.json'), 'utf8').then(text => JSON.parse(text)).catch(() => [])
-  const focus = focusOf(plan)
-  log(`${dryRun ? 'Dry run' : 'Loaded'} ${clockOf(now)}: ${plan.length} items (${written.length} written, ${replaced.length} backed up${backedUp && !dryRun ? ` under data/carry-backup/${stamp}` : ''}), focus ${focus ?? 'unknown'}, ${got.copied} pictures (${got.kept} kept, ${got.missing.length} missing), times: ${timed.restored.length} restored, ${timed.kept.length} kept`)
-  for (const one of warnings) log(`Warning: ${one}`)
-  for (const one of saved.boardSteps ?? []) log(`Board step ${one.id} (${one.state}): ${one.why}; still held for the board PC`)
-  for (const one of heldWords) log(`Held word for ${one.chat}${one.step ? ` (${one.step})` : ''}, retype it: ${String(one.words).split('\n')[0].slice(0, 160)}`)
-  for (const one of added) log(`User settings: added ${one}`)
-  for (const one of await deps.lacks()) log(`This PC lacks: ${one}`)
-  // F156 (delta review): the load is done here; a failed identity look is a warning, never a failed load.
-  const identity = await hasIdentity(git, roots.boardDir).catch(error => { warnings.push(`the git identity could not be checked: ${error.message}`); log(`Warning: the git identity could not be checked: ${error.message}`); return true })
-  if (!identity) log('This PC lacks: a git identity (user.name and user.email)')
-  return { ok: true, refusals: [], warnings, written, replaced: replaced.map(one => one.to), stamp: backedUp && !dryRun ? stamp : null, timed, pictures: got, heldWords, boardSteps: saved.boardSteps ?? [], added, commit: moved.after, saved }
 }
 
 async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
@@ -249,6 +256,13 @@ async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
   const got = await pictures.fromDrive({ record, project: picturesBase, folder: roots.picturesFolder, name: roots.project.split(/[\\/]/).filter(Boolean).at(-1), dryRun, fs: nodeFs })
   for (const one of got.copiedPaths ?? []) journal(one)
   return { copied: got.copied ?? 0, kept: got.kept ?? 0, missing: got.missing ?? [] }
+}
+
+/** F164 (point 3): the error of a failure after the backup, naming where this PC's files are kept and how to put them back. */
+function keptIn(error, stamp) {
+  const words = ` (this PC's files are kept in carry-backup/${stamp}: \`carry load --undo ${stamp}\` puts them back)`
+  if (error instanceof Error) { error.message += words; return error }
+  return new Error(`${String(error)}${words}`)
 }
 
 /** The user settings as they are now into the backup and its manifest (replacing an earlier entry); a file not there is `created`. */

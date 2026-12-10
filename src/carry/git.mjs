@@ -5,7 +5,8 @@
 
 import '../gitEnv.mjs' // first (F125)
 import { createHash } from 'node:crypto'
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runHere } from '../spawnThread.mjs'
 
@@ -64,9 +65,13 @@ export const subcommandOf = args => {
 
 export function gitRunner({ env = process.env, run = runHere, program = 'git' } = {}) {
   const base = { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: env.GIT_ASKPASS ?? '' }
-  return async (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => {
+  // F164: `dropEnv` names variables the call must not carry (the SSH probe: SSH_AUTH_SOCK), in any letter case (Windows).
+  return async (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {}, dropEnv = [] } = {}) => {
+    const callEnv = { ...base, ...extraEnv }
+    const dropped = new Set(dropEnv.map(name => name.toUpperCase()))
+    for (const name of Object.keys(callEnv)) if (dropped.has(name.toUpperCase())) delete callEnv[name]
     const done = await run(program, ['--no-optional-locks', '-c', 'gc.auto=0', ...args], {
-      cwd, env: { ...base, ...extraEnv }, timeoutMs, maxBuffer: CARRY_MAX_BUFFER, input: input === undefined ? null : String(input),
+      cwd, env: callEnv, timeoutMs, maxBuffer: CARRY_MAX_BUFFER, input: input === undefined ? null : String(input),
     })
     const out = done.stdout ?? ''
     const err = done.stderr ?? ''
@@ -123,22 +128,82 @@ export async function remoteBranch(git, cwd, remote, branch) {
 
 /**
  * Whether the remote answers an ANONYMOUS read (then it is public, and the data must not go there): `ls-remote` with every credential
- * helper off and prompts off. A local path remote is "anonymous" by nature and is taken as private (a test's bare repository).
+ * helper off and prompts off. A local path (or file://) remote is "anonymous" by nature and is taken as private (a test's bare repository).
  * F156 (chat 1's review): it fails closed. Code 0 is public, git's own refusal (128) is private; a cut call (null), one that did not
  * start (127) or any other answer is "unknown", and throws: the save stops rather than send the data to a remote it could not check.
+ * F164: an SSH remote (ssh://..., user@host:path) is asked twice. (a) Its https twin (https://host/path), anonymously as above: code 0
+ * is public (a public GitHub repo is public over SSH too). (b) Otherwise over SSH with no key at all (sshProbeCommand: no agent, no
+ * identity, no config file's identities, no password, a throw-away known-hosts file): code 0 is public, anything else is "private, or not
+ * reachable from here". Each probe has the remote bound (REMOTE_MS); a twin that is cut or refused goes on to (b).
  */
 export const PUBLIC = 'public'
 export const NOT_PUBLIC = 'private, or not reachable from here'
 export const LOCAL_PATH = 'a local path (taken as private)'
-export async function isAnonymouslyReadable(git, cwd, remote) {
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) && !/^[\w.-]+@[\w.-]+:/.test(remote)) return LOCAL_PATH
-  const asked = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', remote], { timeoutMs: REMOTE_MS, extraEnv: { GIT_CONFIG_PARAMETERS: "'credential.helper='" } })
-  if (asked.code === 0) return PUBLIC
-  // F156 clean-up (C1, chat 1): git's own refusal (128) is the same code for "asks for a login" and "cannot reach it" (no network, a
-  // wrong host), and its words are in the PC's language: there is no language-free way to split them. Both are kept as "not public"
-  // and named honestly: a remote this PC cannot reach takes no push either, so the save stops at the push then, not here.
-  if (asked.code === 128) return NOT_PUBLIC
-  throw new Error(`could not tell whether ${remote} answers an anonymous read: ${String(asked.err ?? '').trim() || `code ${asked.code}`}`)
+const ANONYMOUS = { GIT_CONFIG_PARAMETERS: "'credential.helper='" }
+
+/**
+ * F164: an SSH remote's host, port and path, or null for any other remote. `ssh://[user@]host[:port]/path` (also git+ssh, ssh+git) and
+ * git's scp-like `[user@]host:path` (a colon before any slash; one letter before it is a Windows drive, a local path).
+ */
+export function sshRemoteOf(remote) {
+  const url = /^(?:ssh|git\+ssh|ssh\+git):\/\/(?:[^@/]+@)?(\[[^\]]+\]|[^:/]+)(?::(\d+))?(\/.*)$/i.exec(remote)
+  if (url) return { host: url[1].replace(/^\[|\]$/g, ''), port: url[2] ?? null, path: url[3] }
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(remote)) return null
+  const scp = /^(?:([^@/:]+)@)?([^@/:]+):(.*)$/.exec(remote)
+  if (scp === null || (scp[1] === undefined && scp[2].length === 1)) return null
+  return { host: scp[2], port: null, path: scp[3] }
+}
+
+/** F164: the https twin of an SSH remote: https://host/path (no user, no port). */
+export const httpsTwinOf = (ssh, host = ssh.host) => `https://${host}/${ssh.path.replace(/^\/+/, '')}`
+
+/**
+ * F164: the ssh command of the SSH probe: no key can log in. `-F none` reads no config file (a config's IdentityFile would add a key:
+ * IdentityFile is cumulative, `IdentityFile=none` does not clear it; checked with `ssh -G` on OpenSSH 9.9p1 (git's) and 9.5p2
+ * (Windows'), both accept IdentityFile=none and -F none). The host's real name and port come from `ssh -G` (sshConfigOf), so an alias
+ * still reaches its host. The known-hosts file is a throw-away one: the person's own is never read or written.
+ */
+export function sshProbeCommand({ knownHosts, hostName = null, port = null }) {
+  return ['ssh', '-F', 'none', '-o', 'BatchMode=yes', '-o', 'IdentitiesOnly=yes', '-o', 'IdentityFile=none', '-o', 'IdentityAgent=none',
+    '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no', '-o', 'StrictHostKeyChecking=no',
+    '-o', `"UserKnownHostsFile=${knownHosts.replace(/\\/g, '/')}"`,
+    ...(hostName === null ? [] : ['-o', `HostName=${hostName}`]), ...(port === null ? [] : ['-o', `Port=${port}`])].join(' ')
+}
+
+/** F164: what the person's ssh config makes of `host` (`ssh -G`, no network): `{ hostName, port }`, or null when ssh cannot say. */
+export async function sshConfigOf(host, { run = runHere } = {}) {
+  const done = await run('ssh', ['-G', host], { cwd: process.cwd(), env: process.env, timeoutMs: LOCAL_MS, maxBuffer: CARRY_MAX_BUFFER, input: null })
+  if (done.error !== null || done.code !== 0) return null
+  const value = key => (new RegExp(`^${key} (.+)$`, 'm').exec(String(done.stdout ?? '')) ?? [])[1]?.trim() ?? null
+  return { hostName: value('hostname'), port: value('port') }
+}
+
+export async function isAnonymouslyReadable(git, cwd, remote, { sshConfig = sshConfigOf, tmp = tmpdir(), fs = { mkdtemp, rm } } = {}) {
+  const ssh = sshRemoteOf(remote)
+  if (ssh === null && (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) || /^file:/i.test(remote))) return LOCAL_PATH
+  if (ssh === null) {
+    const asked = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', remote], { timeoutMs: REMOTE_MS, extraEnv: ANONYMOUS })
+    if (asked.code === 0) return PUBLIC
+    // F156 clean-up (C1, chat 1): git's own refusal (128) is the same code for "asks for a login" and "cannot reach it" (no network, a
+    // wrong host), and its words are in the PC's language: there is no language-free way to split them. Both are kept as "not public"
+    // and named honestly: a remote this PC cannot reach takes no push either, so the save stops at the push then, not here.
+    if (asked.code === 128) return NOT_PUBLIC
+    throw new Error(`could not tell whether ${remote} answers an anonymous read: ${String(asked.err ?? '').trim() || `code ${asked.code}`}`)
+  }
+  const config = await sshConfig(ssh.host)
+  const hostName = config?.hostName || ssh.host
+  // (a) the https twin, anonymously
+  const twin = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', httpsTwinOf(ssh, hostName)], { timeoutMs: REMOTE_MS, extraEnv: ANONYMOUS })
+  if (twin.code === 0) return PUBLIC
+  // (b) over SSH with no key, no agent, a throw-away known-hosts file
+  const dir = await fs.mkdtemp(join(tmp, 'carry-ssh-'))
+  try {
+    const command = sshProbeCommand({ knownHosts: join(dir, 'known_hosts'), hostName: hostName === ssh.host ? null : hostName, port: ssh.port === null ? (config?.port && config.port !== '22' ? config.port : null) : null })
+    const asked = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', remote], { timeoutMs: REMOTE_MS, extraEnv: { ...ANONYMOUS, GIT_SSH_COMMAND: command, GIT_SSH_VARIANT: 'ssh' }, dropEnv: ['SSH_AUTH_SOCK', 'SSH_AGENT_PID'] })
+    return asked.code === 0 ? PUBLIC : NOT_PUBLIC
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true }).catch(() => {})
+  }
 }
 
 /**

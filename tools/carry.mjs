@@ -201,15 +201,17 @@ export function optionsOf({ command, flags, anyway }) {
   return { ...shared, park: flags.park === true, undo: flags.undo ?? null, userSettings: flags['user-settings'] === true, picturesOnly: flags['pictures-only'] === true }
 }
 
-export async function main(argv) {
+/**
+ * The command. F164 (point 4): `seams` lets a test run this same path (rootsOf, the deps, save or load) with a fake git, a temp board
+ * folder and the probes of this PC (boards, keepers, lacks) answered; the command line passes none.
+ */
+export async function main(argv, { git = gitRunner(), boardDir = HERE, env = process.env, log = text => console.log(text), deps: given = {} } = {}) {
   const read = parseArgs(argv)
   const { command, flags } = read
   if (!['save', 'load'].includes(command)) { console.error('Usage: node tools/carry.mjs save|load [flags] (see the header of this file)'); return 2 }
-  const git = gitRunner()
-  const roots = await rootsOf({ flags, git })
+  const roots = await rootsOf({ boardDir, flags, env, git })
   // B2 and B3, loaded by name: the command says what is missing instead of failing in the middle.
   const [set, pictures] = await Promise.all([import('../src/carry/set.mjs'), import('../src/carry/pictures.mjs')])
-  const log = text => console.log(text)
   const journal = journalTo(flags.journal)
   const deps = {
     git, set, pictures, fs, recordFile: roots.recordFile,
@@ -220,6 +222,7 @@ export async function main(argv) {
     secrets: () => secretsOf({ bridgeFile: roots.bridgeFile }),
     driveFree: freeBytes,
     lacks: () => lacksOf({ gameRepo: roots.gameRepo, git }),
+    ...given,
   }
   const options = { ...optionsOf(read), log, journal, now: Date.now() }
   if (command === 'save') {

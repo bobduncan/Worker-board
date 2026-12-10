@@ -310,8 +310,18 @@ test('F156: a game that exits and never closes its streams still ends, about 2 s
   const launch = gameLauncher({ command: ['node', 'run-game.mjs'], board: 'b', cacheDir: 'c', idleSeconds: 1, graceSeconds: 1, spawnChild })
   const { ready } = launch({ path: 'D:/game', port: 0, onExit: () => { ends += 1 } })
   const began = Date.now()
-  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
-  const settled = await Promise.race([ready.then(() => 'ready', error => error.message), deadline])
+  // F164 (point 5): whatever happens, the fake game is ended in the finally (its ready timer cleared), and the deadline timer is
+  // cleared: the test file never waits on a live timer. The finally never throws.
+  const ending = ready.then(() => 'ready', error => error.message)
+  let timer = null
+  const deadline = new Promise(resolve => { timer = setTimeout(() => resolve('no answer'), 6000) })
+  let settled = null
+  try {
+    settled = await Promise.race([ending, deadline])
+  } finally {
+    clearTimeout(timer)
+    try { child.emit('close', 1) } catch {}
+  }
   assert.equal(settled, 'The game did not start. vite: no index.html in this folder')
   assert.ok(Date.now() - began < 4000, `ended after ${Date.now() - began} ms`)
   assert.equal(ends, 1)

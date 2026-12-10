@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
@@ -230,8 +231,21 @@ test('F156: a Codex that exits and never closes its streams still answers, about
     return child
   }
   const began = Date.now()
-  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
-  const made = await Promise.race([makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild }), deadline])
+  // F164 (point 5): whatever happens, the fake Codex is ended in the finally, so makePicture settles, removes its
+  // worker-board-design-* folder and clears its own timers; the deadline timer is cleared too. The finally never throws.
+  let own = null
+  const making = makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild, onChild: (stop, folder) => { own = folder } })
+  let timer = null
+  const deadline = new Promise(resolve => { timer = setTimeout(() => resolve('no answer'), 6000) })
+  let made = null
+  try {
+    made = await Promise.race([making, deadline])
+  } finally {
+    clearTimeout(timer)
+    try { child.emit('close', 3) } catch {}
+    await Promise.race([making, new Promise(resolve => { setTimeout(resolve, 1000).unref() })]).catch(() => {})
+  }
+  assert.ok(own !== null && !existsSync(own), `no worker-board-design-* folder left (${own})`)
   assert.notEqual(made, 'no answer')
   assert.ok(Date.now() - began < 4000, `answered after ${Date.now() - began} ms`)
   assert.equal(made.ok, false)

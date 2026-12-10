@@ -367,8 +367,10 @@ async function carryWorld({ answers = {}, answer = () => undefined, heldFile = n
   writeFileSync(join(dataDir, 'saved.json'), JSON.stringify({ kind: practice ? 'practice' : 'final', layout: 'project' }))
   const branch = practice ? 'workerboard-practice' : 'workerboard-data'
   const calls = []
-  const git = async (cwd, args) => {
+  const callOptions = []
+  const git = async (cwd, args, callOpts = {}) => {
     calls.push(args)
+    callOptions.push({ args, options: callOpts })
     // As real git: a call in a folder that is not there does not start.
     if (!existsSync(cwd)) return { code: 127, out: '', err: 'spawn git ENOENT', args }
     const own = answer(cwd, args)
@@ -405,7 +407,7 @@ async function carryWorld({ answers = {}, answer = () => undefined, heldFile = n
   }
   const logs = []
   const options = { practice, log: text => logs.push(text), now: 1794830000000 }
-  return { root, roots, deps, options, logs, calls, recordFile, dataDir, boardDir, done: () => rmSync(root, { recursive: true, force: true }) }
+  return { root, roots, deps, options, logs, calls, callOptions, recordFile, dataDir, boardDir, done: () => rmSync(root, { recursive: true, force: true }) }
 }
 
 test('F156: a load whose ls-files is cut (code null or a failure) stops, and writes no record; the same load with a clean ls-files records its sync', async () => {
@@ -875,6 +877,167 @@ test('F156 clean-up C11: the data clone\'s own excludes are checked: a cut `conf
     try {
       await assert.rejects(load(world.roots, world.options, world.deps), /git config failed: git config took longer than 20 s/, key)
       assert.equal(existsSync(world.recordFile), false)
+    } finally { world.done() }
+  }
+})
+
+// ---- F164 (the carry's later items)
+
+test('F164 (point 1): an SSH remote asks its https twin first, anonymously; code 0 is public and nothing more is asked', async () => {
+  const { isAnonymouslyReadable, PUBLIC } = await import('../src/carry/git.mjs')
+  for (const [remote, twin] of [['git@github.com:o/r.git', 'https://github.com/o/r.git'], ['ssh://git@github.com:2222/o/r.git', 'https://github.com/o/r.git'], ['git+ssh://github.com/o/r.git', 'https://github.com/o/r.git']]) {
+    const asked = []
+    const git = async (cwd, args, options = {}) => { asked.push({ args, options }); return { code: 0, out: '', err: '', args } }
+    assert.equal(await isAnonymouslyReadable(git, 'C:/b', remote, { sshConfig: async () => null }), PUBLIC, remote)
+    assert.equal(asked.length, 1, `${remote}: the twin only`)
+    assert.deepEqual(asked[0].args, ['-c', 'credential.helper=', 'ls-remote', '--heads', twin])
+    assert.deepEqual(asked[0].options.extraEnv, { GIT_CONFIG_PARAMETERS: "'credential.helper='" })
+    assert.equal(asked[0].options.timeoutMs, 60_000)
+  }
+})
+
+test('F164 (point 1): a twin that refuses or gives no answer goes on to the SSH probe: no agent, no key, no config, a throw-away known-hosts file', async () => {
+  const { isAnonymouslyReadable, PUBLIC, NOT_PUBLIC } = await import('../src/carry/git.mjs')
+  const tmp = mkdtempSync(join(tmpdir(), 'carry-f164-'))
+  try {
+    for (const [twinAnswer, sshAnswer, want] of [[128, 0, PUBLIC], [128, 128, NOT_PUBLIC], [null, 128, NOT_PUBLIC], [null, null, NOT_PUBLIC], [127, 0, PUBLIC], [128, 127, NOT_PUBLIC]]) {
+      const asked = []
+      let knownHostsAtCall = null
+      const git = async (cwd, args, options = {}) => {
+        asked.push({ args, options })
+        if (asked.length === 1) return { code: twinAnswer, out: '', err: '', args }
+        const file = /"UserKnownHostsFile=([^"]+)"/.exec(options.extraEnv.GIT_SSH_COMMAND)[1]
+        knownHostsAtCall = { file, dirThere: existsSync(join(file, '..')) }
+        return { code: sshAnswer, out: '', err: '', args }
+      }
+      assert.equal(await isAnonymouslyReadable(git, 'C:/b', 'git@example.test:o/r.git', { sshConfig: async () => null, tmp }), want, `${twinAnswer}/${sshAnswer}`)
+      assert.equal(asked.length, 2)
+      const probe = asked[1]
+      assert.deepEqual(probe.args, ['-c', 'credential.helper=', 'ls-remote', '--heads', 'git@example.test:o/r.git'])
+      assert.equal(probe.options.timeoutMs, 60_000)
+      assert.deepEqual(probe.options.dropEnv, ['SSH_AUTH_SOCK', 'SSH_AGENT_PID'])
+      const command = probe.options.extraEnv.GIT_SSH_COMMAND
+      for (const option of ['-F none', '-o BatchMode=yes', '-o IdentitiesOnly=yes', '-o IdentityFile=none', '-o IdentityAgent=none', '-o PasswordAuthentication=no', '-o KbdInteractiveAuthentication=no', '-o StrictHostKeyChecking=no']) assert.ok(command.includes(option), `${command} holds ${option}`)
+      assert.ok(command.startsWith('ssh '), command)
+      assert.equal(probe.options.extraEnv.GIT_CONFIG_PARAMETERS, "'credential.helper='")
+      assert.ok(knownHostsAtCall.dirThere, 'the throw-away known-hosts folder is there during the probe')
+      assert.ok(knownHostsAtCall.file.startsWith(tmp.replace(/\\/g, '/')), 'in the temp folder, never ~/.ssh/known_hosts')
+      assert.equal(existsSync(join(knownHostsAtCall.file, '..')), false, 'and removed after')
+    }
+  } finally { rmSync(tmp, { recursive: true, force: true }) }
+})
+
+test('F164 (point 1): an ssh config alias reaches its real host in both probes; file:// and plain paths are local, never asked', async () => {
+  const { isAnonymouslyReadable, LOCAL_PATH, NOT_PUBLIC } = await import('../src/carry/git.mjs')
+  const asked = []
+  const git = async (cwd, args, options = {}) => { asked.push({ args, options }); return { code: 128, out: '', err: '', args } }
+  assert.equal(await isAnonymouslyReadable(git, 'C:/b', 'git@gh-work:o/r.git', { sshConfig: async host => (host === 'gh-work' ? { hostName: 'github.com', port: '443' } : null) }), NOT_PUBLIC)
+  assert.equal(asked[0].args.at(-1), 'https://github.com/o/r.git', 'the twin of the real host')
+  assert.ok(asked[1].options.extraEnv.GIT_SSH_COMMAND.includes('-o HostName=github.com -o Port=443'), asked[1].options.extraEnv.GIT_SSH_COMMAND)
+  const none = async () => { throw new Error('a local path is never asked') }
+  for (const remote of ['file:///C:/data.git', 'FILE://server/share/data.git', 'C:/local/remote.git', 'C:\\local\\remote.git', '/srv/data.git', '../data.git']) {
+    assert.equal(await isAnonymouslyReadable(none, 'C:/b', remote, { sshConfig: none }), LOCAL_PATH, remote)
+  }
+})
+
+test('F164 (point 1): the runner drops SSH_AUTH_SOCK only where asked; a push call keeps the person\'s env, and the save\'s pushes ask for no probe env', async () => {
+  const { gitRunner } = await import('../src/carry/git.mjs')
+  const envs = []
+  const git = gitRunner({ env: { PATH: 'p', SSH_AUTH_SOCK: '/agent', ssh_agent_pid: '7' }, run: async (file, args, options) => { envs.push(options.env); return { code: 0, stdout: '', stderr: '', error: null } } })
+  await git('C:/r', ['ls-remote', 'x'], { dropEnv: ['SSH_AUTH_SOCK', 'SSH_AGENT_PID'], extraEnv: { GIT_SSH_COMMAND: 'ssh -F none' } })
+  await git('C:/r', ['push', '-q', 'origin', 'b:b'])
+  assert.equal('SSH_AUTH_SOCK' in envs[0], false)
+  assert.equal('ssh_agent_pid' in envs[0], false, 'in any letter case')
+  assert.equal(envs[0].GIT_SSH_COMMAND, 'ssh -F none')
+  assert.deepEqual(envs[1], { PATH: 'p', SSH_AUTH_SOCK: '/agent', ssh_agent_pid: '7', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: '' }, 'the push env is as before')
+  const world = await finalSaveWorld({ answers: { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, diff: { code: 0, out: 'saved.json\n' } }, answer: (cwd, args) => (args[0] === 'rev-list' && args.some(one => one.includes('b1')) ? { code: 0, out: '2\n' } : undefined) })
+  try {
+    const done = await save(world.roots, world.options, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    const pushes = world.callOptions.filter(one => one.args[0] === 'push')
+    assert.ok(pushes.length > 0, 'the save pushed')
+    for (const one of pushes) {
+      assert.equal(one.options.dropEnv, undefined)
+      assert.equal(one.options.extraEnv?.GIT_SSH_COMMAND, undefined)
+    }
+  } finally { world.done() }
+})
+
+test('F164 (point 1): this PC\'s OpenSSH (git\'s and Windows\') takes the probe\'s options: IdentityFile=none and -F none leave no key (ssh -G, no network)', async () => {
+  const { sshProbeCommand } = await import('../src/carry/git.mjs')
+  const { runHere } = await import('../src/spawnThread.mjs')
+  const gitSsh = join(execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim(), '..', '..', '..', 'usr', 'bin', 'ssh.exe')
+  const found = ['C:/Windows/System32/OpenSSH/ssh.exe', gitSsh].filter(file => existsSync(file))
+  assert.ok(found.length > 0, 'an OpenSSH on this PC')
+  const words = sshProbeCommand({ knownHosts: 'C:/t/known_hosts', hostName: 'real.invalid', port: '2222' }).match(/"[^"]*"|\S+/g).slice(1).map(one => one.replace(/^"|"$/g, ''))
+  for (const ssh of found) {
+    const done = await runHere(ssh, ['-G', ...words, 'alias.invalid'], { cwd: tmpdir(), env: process.env, timeoutMs: 20_000, maxBuffer: 1 << 20, input: null })
+    assert.equal(done.code, 0, `${ssh}: ${done.stderr}`)
+    const out = done.stdout
+    assert.deepEqual(out.match(/^identityfile .*$/gm), ['identityfile none'], `${ssh}: no key at all`)
+    for (const want of ['identityagent none', 'batchmode yes', 'identitiesonly yes', 'passwordauthentication no', 'kbdinteractiveauthentication no', 'stricthostkeychecking false', 'userknownhostsfile C:/t/known_hosts', 'hostname real.invalid', 'port 2222']) {
+      assert.ok(out.split(/\r?\n/).includes(want), `${ssh}: ${want}`)
+    }
+  }
+})
+
+test('F164 (point 2): the load summary counts what was really backed up (config.json here), never "0 backed up" beside a stamp', async () => {
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  try {
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    writeFileSync(join(world.boardDir, 'config.json'), '{"label":"edited here"}')
+    const done = await load(world.roots, world.options, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    const summary = world.logs.find(one => one.startsWith('Loaded '))
+    assert.ok(summary.includes(`(0 written, 1 backed up under data/carry-backup/${done.stamp})`), summary)
+  } finally { world.done() }
+})
+
+test('F164 (point 3): the stamp is logged once the backup is whole, and a failure after it names the stamp and the undo', async () => {
+  const { stampOf } = await import('../src/carry/load.mjs')
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  try {
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    writeFileSync(join(world.boardDir, 'config.json'), '{"label":"edited here"}')
+    world.deps.lacks = async () => { const error = new Error('EBUSY: the lacks list is held'); error.code = 'EBUSY'; throw error }
+    const stamp = stampOf(world.options.now)
+    await assert.rejects(load(world.roots, world.options, world.deps), error => {
+      assert.equal(error.code, 'EBUSY', 'the same error, its code kept')
+      assert.equal(error.message, `EBUSY: the lacks list is held (this PC's files are kept in carry-backup/${stamp}: \`carry load --undo ${stamp}\` puts them back)`)
+      return true
+    })
+    assert.deepEqual(world.logs.filter(one => one.startsWith('Backup kept')), [`Backup kept in carry-backup/${stamp} (\`carry load --undo ${stamp}\` puts it back)`])
+    assert.ok(existsSync(join(world.boardDir, 'data', 'carry-backup', stamp, 'backup.json')))
+  } finally { world.done() }
+  // A failure before any backup names no stamp.
+  const early = await carryWorld({ heldFile: 'board/config.json', answers: { 'ls-files': { code: 0, out: '' } } })
+  try {
+    mkdirSync(join(early.dataDir, 'settings'))
+    writeFileSync(join(early.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    writeFileSync(join(early.boardDir, 'config.json'), '{"label":"edited here"}')
+    await assert.rejects(load(early.roots, early.options, early.deps), error => !/carry-backup/.test(error.message))
+    assert.deepEqual(early.logs.filter(one => one.startsWith('Backup kept')), [])
+  } finally { early.done() }
+})
+
+test('F164 (point 4): a save through tools/carry.mjs main: a remote that answers an anonymous read is refused before any push; a private one goes on', async () => {
+  const { main } = await import('../tools/carry.mjs')
+  for (const [anonymous, code, pushed] of [[0, 1, false], [128, 0, true]]) {
+    const answer = (cwd, args) => (args[0] === 'remote' && args[1] === 'get-url' ? { code: 0, out: 'https://example.test/data.git\n' }
+      : args.includes('credential.helper=') && args.includes('ls-remote') ? { code: anonymous, out: '', err: anonymous === 0 ? '' : 'fatal: could not read Username' } : undefined)
+    const world = await finalSaveWorld({ answer, answers: { diff: { code: 0, out: 'saved.json\n' } } })
+    try {
+      writeFileSync(join(world.boardDir, 'config.json'), JSON.stringify({ project: world.roots.project, gameRepo: world.roots.project, work: '.claude/work', port: 4310 }))
+      const logs = []
+      const { boardAnswers, keepers, lockAgeMs, lacks, secrets, driveFree } = world.deps
+      const exit = await main(['save', '--data', world.dataDir], { git: world.deps.git, boardDir: world.boardDir, log: text => logs.push(text), deps: { boardAnswers, keepers, lockAgeMs, lacks, secrets, driveFree } })
+      const anonymousAsks = world.calls.filter(args => args.includes('credential.helper=') && args.includes('ls-remote'))
+      assert.deepEqual(anonymousAsks.map(args => args.at(-1)), ['https://example.test/data.git'], 'the data remote was asked anonymously')
+      assert.equal(exit, code, logs.join('\n'))
+      assert.equal(world.calls.some(args => args[0] === 'push'), pushed, `${anonymous}: ${logs.join('\n')}`)
+      if (!pushed) assert.ok(logs.some(one => /anonymous read/.test(one)), logs.join('\n'))
     } finally { world.done() }
   }
 })

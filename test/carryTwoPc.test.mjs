@@ -374,7 +374,9 @@ describe('two PCs: save on A (the data branch, the step branch, the pictures, th
     assert.equal((await stat(join(b.project, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the picture came back from the Drive with its time')
     assert.equal(JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8')).carried, true, 'config.json written from the carried settings')
     assert.deepEqual(JSON.parse(await readFile(b.userSettingsFile, 'utf8')).permissions.allow, ['Bash(git status)', 'Bash(npm test)'])
-    assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up under data\/carry-backup\/\S+\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
+    assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 2 backed up under data\/carry-backup\/\S+\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
+    // F164 (points 2, 3): the count is what was backed up (config.json and the user settings), and the stamp is named when the backup is whole.
+    assert.ok(l.logs.findIndex(one => one.startsWith(`Backup kept in carry-backup/${done.stamp} `)) >= 0 && l.logs.findIndex(one => one.startsWith(`Backup kept in carry-backup/${done.stamp} `)) < l.logs.findIndex(one => one.startsWith('Loaded ')), l.logs.join('\n'))
     assert.ok(l.logs.some(one => /^Board step B40 \(in progress\): Priority: fix; still held for the board PC$/.test(one)) && l.logs.some(one => /^Held word for Worker 4 \(B40\), retype it: look at Q5/.test(one)) && l.logs.some(one => /^This PC lacks: Codex/.test(one)))
     // F156 clean-up (C9): config.json is written, so it is backed up, with the user settings, under a stamp the load names.
     assert.deepEqual([done.replaced, typeof done.stamp], [[], 'string'], 'nothing of the set was replaced; config.json and the user settings were backed up')
@@ -569,7 +571,7 @@ test('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): 
   const configB = JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8'))
   assert.equal(slashes(configB.project), slashes(b.project), 'config.json is written on a first load, for this PC')
   assert.ok(existsSync(join(b.project, '.claude', 'work', 'B1149.md')) && existsSync(join(b.memoryDir, 'MEMORY.md')), 'the store and the memory are here')
-  assert.ok(logsB.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up( under data\/carry-backup\/\S+)?\), focus G64, 0 pictures/.test(one)), `the focus comes from goals.md's Focus line:\n${logsB.join('\n')}`)
+  assert.ok(logsB.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, (0 backed up|[1-9]\d* backed up under data\/carry-backup\/\S+)\), focus G64, 0 pictures/.test(one)), `the focus comes from goals.md's Focus line:\n${logsB.join('\n')}`)
   got = await load(rootsB, { ...optionsB, picturesOnly: true }, depsB)
   assert.equal(got.ok, true, JSON.stringify(got.refusals))
   assert.ok(logsB.some(one => /^Pictures \d\d:\d\d: 0 pictures copied/.test(one)), logsB.join('\n'))
