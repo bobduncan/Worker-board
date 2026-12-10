@@ -11917,6 +11917,36 @@ each place did so 4 of 4 times on main's own tool. The gate's log does not say w
 Tests: test/ticketOrder.test.mjs. Runs stand still or end at each place, held by files and never by a length of time; the refusals are a
 real Windows handle, a file or folder in the way, and the review's two refused calls; the old copies are the real 8b01e129 and 6e18ab56.
 
+## F154: named tests before a go (2026-12-10, chat 2; chat 1's go on the brief .claude/overview/briefs/f154-first-checks.md, its review .claude/plans/review-f154-2026-12-10.md)
+
+Of the 15 own-gate refusals from 2026-12-05 to 2026-12-10, 11 failed alone on a test file that its builder had not run and that a rule
+below reaches; the builder picks its related tests by hand. `tools/namedTests.mjs` lists them for the step's one queue run:
+
+- **Changed:** what the go-live sees (src/goliveFiles.mjs `changedFiles`: since the branch left main, a rename as both its paths), and
+  what is not committed yet. The test files are goliveFiles' `testFiles`: one rule, one place.
+- **Named:** a test file whose text names a changed file by its path tail (`tailOf`: the shortest end of its path that no other file
+  shares, such as work/view.mjs), at a word start (no letter, digit, "_", "$", "-" or "." before it, so "test.mjs" is not in
+  x.test.mjs), with no folder before it that makes another file's path (land/server.mjs is not server.mjs); or as separate quoted folders
+  (join(ROOT, 'src', 'work', 'view.mjs')); or by its path from the test's own folder ("./world.mjs"). A changed test file is listed itself.
+- **One helper deep:** a test that names a test helper (a .mjs or .js file under test/ or fixtures/ that is no test file, such as
+  fixtures/demo.mjs) which names a changed file.
+- **By its folder:** a changed file that none of the rules reaches counts the tests that name its folder (two folders deep or more, no
+  hub): test/landWorld.mjs builds fixtures/land's paths from the folder. A changed file that still no test reaches is said.
+- **Readers of every test file** (`READS_TESTS`, 8 on 2026-12-10, such as tempLeaks, testApps and testOwner), when a file under test/ changed.
+- **Hubs:** a changed file named by more than `HUB_MOST` (60) test files is left out and said (22 files on 2026-12-10, such as
+  src/work/migrate.mjs, server.mjs and public/board.js), for the go-live's full run covers it; but its namers that hold a rare word of
+  its changed lines (an identifier of six letters or more that at most `RARE_MOST`, 15, test files hold) are listed: +0 to +44 files on
+  the replayed refusals, and it lists B1703's and B1670's failing files.
+- **The mod:** a change under mods/workers is said: its own tests (hooks/*.test.ts) run in the plugin test kit (MODS.md), not here.
+
+`--run` runs the list with tools/test.mjs (nothing at all when it is empty). roles/worker.md: the named tests are part of a board step's
+ONE queue run, and the self-check's `evidence` field (one rule, after the picture path) says what that run covered; it adds no point
+(fewPointsWhy counts the agreed points).
+Lists on the replayed refusals: 48 to 257 files, 6% to 34% of the suite; a named run took 1 to 5 minutes of the queue (F151, B1715, B1721).
+Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (the failing file listed in 11; not in B1705, whose test
+names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
+fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
+
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 
 A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
