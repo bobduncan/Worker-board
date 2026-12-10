@@ -1,8 +1,9 @@
-// B1670 (chat 1's review): one rule for comparing a branch name: trimmed and lower-case; empty, "none" and "-" name no branch (null).
-// Used where a step's Branch is matched with a landings line's branch (src/work/holderTimers.mjs, src/goliveDaily.mjs, src/redStep.mjs).
+// B1670 (chat 1's review): one rule for comparing a branch name: trimmed and lower-case; one that names no branch (null) by the one
+// no-branch rule (B1833: src/work/noBranch.mjs). Used where a step's Branch is matched with a landings line's branch
+// (src/work/holderTimers.mjs, src/goliveDaily.mjs, src/redStep.mjs).
+import { isNoBranch } from './work/noBranch.mjs'
 
 /** The key of a branch name, or null when it names none. PURE. */
 export function branchKey(value) {
-  const branch = String(value ?? '').trim().toLowerCase()
-  return branch === '' || branch === 'none' || branch === '-' ? null : branch
+  return isNoBranch(value) ? null : value.trim().toLowerCase()
 }

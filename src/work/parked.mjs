@@ -16,6 +16,7 @@ import { waitsOnOf } from './waitsOn.mjs'
 import { checkpointOf } from './pause.mjs'
 import { logBranchName } from '../landing.mjs'
 import { moveOf, ownWordsOf } from './reportLines.mjs'
+import { isNoBranch } from './noBranch.mjs'
 
 const MIN = 60_000
 /** A worker resting this long on an open ask of the step it holds in progress: the step moves to waiting on you. */
@@ -110,8 +111,8 @@ export function recordOf(item, wait) {
 /** Who wrote the record (`recordOf`), or null. */
 export const recordWriterOf = (item, wait) => recordOf(item, wait)?.who ?? null
 
-/** F143: a step's Branch that names no branch (no line, empty, `-`, `none`): the one test for put-down and for a branch recorded late. */
-export const isNoBranch = branch => typeof branch !== 'string' || branch.trim() === '' || branch.trim() === '-' || branch.trim().toLowerCase() === 'none'
+// F143: a step's Branch that names no branch: the one test, kept in noBranch.mjs (B1833) and re-exported for put-down and a late branch.
+export { isNoBranch } from './noBranch.mjs'
 
 /**
  * F74: whether the board puts the step `who` holds down now: `{ ok: true, wait, branch, commit }`, or `{ ok: false, why, wait }` with why

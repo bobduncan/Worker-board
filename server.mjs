@@ -177,6 +177,7 @@ import { absentAs, readKept, sweepBeside, writeAtomic, writeUnflushed } from './
 import { claimUntilWritten } from './src/bridgeClaim.mjs'
 import { afterError, failingLine, fileLog, loopRecord, settleWithin } from './src/loops.mjs'
 import { fileHolders } from './src/work/holders.mjs'
+import { isNoBranch } from './src/work/noBranch.mjs'
 
 // F24b (2026-11-14, chat 1's diagnosis): a chat's mod (re)started the board and Windows handed the chat's CPU "Low" on to it: Idle
 // priority on two cores that carry a hundred processes, so the board's thread got no CPU at all (the page in 8-11 s, /api/state in 30 s).
@@ -2336,7 +2337,8 @@ async function main(args) {
     const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
-    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // B1833: the one no-branch rule (src/work/noBranch.mjs), so ' none ' or 'None ' is no branch here either.
+    const named = isNoBranch(branch) ? null : branch.trim()
     // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
     // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
     // start is the base's). No repository knows the commit: not pushed, not on main.

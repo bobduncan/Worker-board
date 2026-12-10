@@ -271,7 +271,8 @@ async function ownUnmerged(own, repo, run) {
  * repo }` (`commits`: those the base lacks), else null. A step whose own branch exists and is merged is not searched on.
  */
 export async function findUnmerged({ id, branch, result, touches = [], project = '', repos, run, homes = null }) {
-  const own = typeof branch === 'string' ? branch.trim() : ''
+  // B1833: the one no-branch rule; a step with none ('', '-', none in any case) has no own branch to look at.
+  const own = isNoBranch(branch) ? '' : branch.trim()
   const named = new RegExp(`(?<![\\w-])${escape(id)}(?![\\w-])`)
   const files = [...pathsIn(result, homes ?? project), ...pathsIn((Array.isArray(touches) ? touches : [touches]).join('\n'), homes ?? project)].filter(one => one.isCertain && !one.path.endsWith('/')).map(one => one.path.toLowerCase())
   const isFile = added => files.some(path => added === path || added.endsWith(`/${path}`) || path.endsWith(`/${added}`))
@@ -282,7 +283,7 @@ export async function findUnmerged({ id, branch, result, touches = [], project =
     ])
     if (unmerged === null) continue
     const open = linesOf(unmerged).filter(name => name !== base)
-    if (own !== '' && own !== '-' && open.includes(own)) {
+    if (own !== '' && open.includes(own)) {
       const one = await aheadOf(dir, base, own, run)
       if (one !== null) return one
     }
@@ -380,17 +381,18 @@ async function gitFacts(held, unheld, { id, branch, result, merged, repos, run, 
   const facts = cutFacts(cut)
   for (const { repo } of found) facts.push(await baseFact(repo, run))
   for (const commit of unheld) facts.push(fact('back', `the commit ${commit} is in no repository the board knows: name in merged only the commits on a base branch`))
-  const own = typeof branch === 'string' ? branch.trim() : ''
+  // B1833: the one no-branch rule. A step with none gets true words below, never "branch gone".
+  const own = isNoBranch(branch) ? '' : branch.trim()
   const isOnBase = own !== '' && found.some(({ repo }) => repo.base === own)
   const standing = []
   if (own !== '' && !isOnBase) for (const { repo } of found) standing.push(...await branchFacts(repo.dir, own, run, repo.base))
   facts.push(...standing)
   // B1079: a merged branch left on the remote is a warning that says so; "branch gone" would be untrue then.
-  if (!standing.some(one => one.is === 'warn')) facts.push(fact('pass', isOnBase ? `worked on ${own} itself` : 'branch gone'))
+  if (!standing.some(one => one.is === 'warn')) facts.push(fact('pass', own === '' ? 'worked with no branch of its own' : isOnBase ? `worked on ${own} itself` : 'branch gone'))
   // Worktree clean-up: no worktree on the step's branch in any repository of the work, and none (or its folder) named for the step.
   const left = []
   for (const [at, { repo }] of found.entries()) {
-    const lines = await stepLeftovers({ id, branch: isOnBase ? null : branch, repo, repos, project, run, fs: at === 0 ? fs : null, inline, ...(waits === undefined ? {} : { waits }), ...(typeof holders === 'function' ? { holders } : {}) })
+    const lines = await stepLeftovers({ id, branch: isOnBase || own === '' ? null : own, repo, repos, project, run, fs: at === 0 ? fs : null, inline, ...(waits === undefined ? {} : { waits }), ...(typeof holders === 'function' ? { holders } : {}) })
     for (const line of lines) if (!left.includes(line)) left.push(line)
   }
   facts.push(...leftoverFacts(left), ...resultFacts(result))
@@ -511,7 +513,7 @@ export async function stepFiles({ id, branch, merged, dir, run }) {
     if (named.test(message.join('\n'))) add(await run(['-C', dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', hash.trim()]))
   }
   const other = await run(['-C', dir, 'rev-parse', '--verify', '--quiet', `${commit}^2`])
-  const own = typeof branch === 'string' ? branch.trim() : ''
+  const own = isNoBranch(branch) ? '' : branch.trim()
   if (other === null) add(await run(['-C', dir, 'diff-tree', '--no-commit-id', '--name-only', '-r', commit]))
   else if (own !== '' && (await run(['-C', dir, 'log', '-1', '--format=%s', commit]) ?? '').includes(own)) add(await run(['-C', dir, 'diff', '--name-only', `${commit}^2`, commit]))
   return [...files]
