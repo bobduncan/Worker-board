@@ -210,19 +210,26 @@ export async function browserFolder(prefix, env = process.env) {
 }
 
 /**
+ * The headless browser's start, for `profile`: 2026-11-13 (the rule browsers): no compat-layer relaunch, so the starting process stays
+ * the browser's parent (a relaunched Edge has a dead stub for one). F149b: the one list of flags, also for the tests that start one.
+ */
+export const browserArgs = profile => ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank']
+
+/**
  * Draws `html` (a page of its own) into the picture `out` over a headless browser with a temporary profile, closed in the
  * same run also when it fails (B266). `layoutScript` runs in the page and answers { width, height }: the size of the
  * picture; `url` loads that address instead of `html` (B695: the step probe measures a running page); `viewport` is the size the page is laid out in first. B677: the goal demo draws through it too.
  */
 export async function shootPage({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80 }) {
   if (browser === null) throw new Error('No Edge or Chrome found; name one in EVIDENCE_BROWSER.')
-  const { work, env } = await browserFolder('board-evidence-')
-  let profile = join(work, 'profile')
-  const page = join(work, 'evidence.html')
-  if (url === undefined) await writeFile(page, html)
-  // 2026-11-13 (the rule browsers): no compat-layer relaunch, so this process stays the browser's parent (a relaunched Edge has a dead stub for one).
-  const start = () => launch(browser, ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore', windowsHide: true, env })
-  let child = start()
+  // The shot's folder (browserFolder): its profile, its page and the browser's TEMP; a retried start gets a new one (F149b review 4).
+  let folder = await browserFolder('board-evidence-')
+  const page = () => join(folder.work, 'evidence.html')
+  const start = async () => {
+    if (url === undefined) await writeFile(page(), html)
+    return launch(browser, browserArgs(folder.profile), { stdio: 'ignore', windowsHide: true, env: folder.env })
+  }
+  let child = await start()
   let socket
   // F149b (chat 4's finding): the page's budget starts at the DevTools connection, not at the start: under load a file's second browser
   // took up to 30 s to start and ate the page's own waits ("No picture"). The start keeps its own limits.
@@ -231,14 +238,15 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     let port
     for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
       if (attempt === 2) {
-        // F149b: a start that failed is tried once more, with a fresh profile; the first browser and its profile end first.
-        closeLeft(child, profile)
-        profile = join(work, 'profile-2')
-        child = start()
+        // F149b: a start that failed is tried once more, in a fresh folder; the first browser and its folder end first.
+        closeLeft(child, folder.profile)
+        await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
+        folder = await browserFolder('board-evidence-')
+        child = await start()
       }
       for (let i = 0; i < startTries && port === undefined; i++) {
         await sleep(250)
-        try { port = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0].trim() } catch { /* not up yet */ }
+        try { port = (await readFile(join(folder.profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0].trim() } catch { /* not up yet */ }
       }
     }
     if (port === undefined) throw new Error('The browser did not start.')
@@ -249,7 +257,11 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     }
     if (target === undefined) throw new Error('The browser has no page.')
     socket = new WebSocket(target.webSocketDebuggerUrl)
-    await new Promise((open, fail) => { socket.addEventListener('open', open); socket.addEventListener('error', () => fail(new Error('No DevTools connection.'))) })
+    // F149b review 3: the handshake has the start's bound too (a stalled upgrade never answers on Node 24).
+    const shake = new Promise((open, fail) => { socket.addEventListener('open', open); socket.addEventListener('error', () => fail(new Error('No DevTools connection.'))) })
+    shake.catch(() => {})
+    let shakeTimer
+    await Promise.race([shake, new Promise((_, fail) => { shakeTimer = setTimeout(() => fail(new Error('No DevTools connection.')), startTries * 250) })]).finally(() => clearTimeout(shakeTimer))
     deadline = setTimeout(() => socket.close(), timeoutMs)
     let id = 0
     const waiting = new Map()
@@ -266,7 +278,7 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     loaded.catch(() => {})
     await send('Page.enable')
     await send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false })
-    await send('Page.navigate', { url: url ?? pathToFileURL(page).href })
+    await send('Page.navigate', { url: url ?? pathToFileURL(page()).href })
     await loaded
     const measured = await send('Runtime.evaluate', { expression: layoutScript, awaitPromise: true, returnByValue: true })
     const layout = measured.result?.exceptionDetails === undefined ? measured.result?.result?.value : undefined
@@ -282,8 +294,8 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     clearTimeout(deadline)
     socket?.close()
     for (let i = 0; i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
-    closeLeft(child, profile)
-    await rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
+    closeLeft(child, folder.profile)
+    await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
   }
 }
 

@@ -10,7 +10,7 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { deflateSync } from 'node:zlib'
 
-import { browserEnv, browserFolder, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, shootPage } from '../tools/evidence.mjs'
+import { browserArgs, browserEnv, browserFolder, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, shootPage } from '../tools/evidence.mjs'
 import { tempDir } from './tempDir.mjs'
 
 /** A plain PNG of one colour, made here so the test needs no picture files. */
@@ -203,6 +203,16 @@ const tempFor = (t, temp) => {
   process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp
 }
 
+/** F149b review 1: polls `found` every 250 ms until it answers, or `tries` run out (shootPage's start bound: 80, 20 s). */
+const until = async (found, tries = 80) => {
+  for (let i = 0; i < tries; i++) {
+    const value = await found()
+    if (value) return value
+    await new Promise(done => setTimeout(done, 250))
+  }
+  return null
+}
+
 test('F149b, a checked case: what a fresh browser leaves (Cr24 packages, cv_debug.log, Importer_*, msedge*BITS) lands in its own folder, which goes', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
   const temp = await tempDir(t, 'f149b-left-')
   tempFor(t, temp)
@@ -210,33 +220,62 @@ test('F149b, a checked case: what a fresh browser leaves (Cr24 packages, cv_debu
   assert.equal(dirname(work), temp)
   assert.deepEqual([env.TEMP, env.TMP, env.TMPDIR], [join(work, 'tmp'), join(work, 'tmp'), join(work, 'tmp')])
   assert.equal(profile, join(work, 'profile'))
-  const child = spawn(browser, ['--headless=new', '--disable-gpu', '--no-first-run', `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore', windowsHide: true, env })
-  await new Promise(done => setTimeout(done, 4000))
-  spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
-  await new Promise(done => setTimeout(done, 500))
-  const left = await readdir(join(work, 'tmp'))
+  // shootPage's own start (browserArgs), and its bound: up to 20 s to come up under load, then up to 20 s more for what it leaves.
+  const child = spawn(browser, browserArgs(profile), { stdio: 'ignore', windowsHide: true, env })
+  let left = []
+  try {
+    assert.ok(await until(() => readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => null)), 'the browser did not start')
+    left = (await until(async () => {
+      const names = await readdir(join(work, 'tmp'))
+      return names.some(name => /^[0-9a-f-]{36}\.tmp$|^cv_debug\.log$|^Importer_|BITS/i.test(name)) ? names : null
+    })) ?? await readdir(join(work, 'tmp'))
+  } finally {
+    spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+  }
   assert.ok(left.some(name => /^[0-9a-f-]{36}\.tmp$|^cv_debug\.log$|^Importer_|BITS/i.test(name)), `the browser left nothing known in its own TEMP: ${left.join(', ')}`)
   assert.deepEqual((await readdir(temp)).filter(name => name !== basename(work)), [], 'nothing beside its folder')
   await rm(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
   assert.deepEqual(await readdir(temp), [])
 })
 
-test('F149b (chat 4\'s finding): a start that fails is tried once more with a fresh profile, and the page\'s budget starts at the connection', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
+/** Whether process `pid` still runs. */
+const runs = pid => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (error) {
+    return error.code !== 'ESRCH'
+  }
+}
+
+test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended, and the page\'s budget starts at the connection', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
   const temp = await tempDir(t, 'f149b-start-')
   tempFor(t, temp)
   const profiles = []
+  let first = null
   // The first start never comes up (a process that writes no DevToolsActivePort); the second is the real browser.
   const launch = (program, args, options) => {
     profiles.push(args.find(arg => arg.startsWith('--user-data-dir=')))
-    return profiles.length === 1 ? spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options) : spawn(program, args, options)
+    if (profiles.length > 1) return spawn(program, args, options)
+    first = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], options)
+    return first
   }
   const out = join(temp, 'shot.png')
-  // 4 s lost on the first start, then a page that takes 5 s: a budget of 8 s from the start would end the page; one from the connection does not.
-  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 5000))', out, timeoutMs: 8000, launch, startTries: 16 })
+  // 8 s lost on the first start, then a page that takes 5 s: a budget of 12 s from the start would end the page (8 s, the second start, 5 s);
+  // one from the connection leaves it 7 s to spare.
+  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 5000))', out, timeoutMs: 12_000, launch, startTries: 32 })
   assert.deepEqual(shot.layout, { width: 200, height: 100 })
   assert.equal(profiles.length, 2)
-  assert.notEqual(profiles[0], profiles[1], 'a fresh profile')
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [])
+  assert.notEqual(dirname(profiles[0]), dirname(profiles[1]), 'a fresh folder')
+  assert.equal(runs(first.pid), false, 'the first start was ended')
+  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'both folders gone')
+})
+
+test('F149b review 5: a page past its budget ends the shot with why', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 90_000 }, async t => {
+  const temp = await tempDir(t, 'f149b-late-')
+  tempFor(t, temp)
+  await assert.rejects(shootPage({ browser, html: '<p>late</p>', layoutScript: 'new Promise(() => {})', out: join(temp, 'late.png'), timeoutMs: 3000 }), /took too long/)
+  assert.deepEqual(await readdir(temp), [])
 })
 
 test('F149b: a start that fails twice says so', { timeout: 60_000 }, async t => {

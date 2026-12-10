@@ -262,26 +262,34 @@ test('F149: a plain node --test of the same files (no tools/test.mjs) is as befo
   assert.equal(existsSync(join(temp, 'files-')), false)
 })
 
-test('F149b: which roots are over: this run\'s own never, a run.json that cannot be read is a live run\'s, no run.json only past any run\'s hold', async t => {
+test('F149b: which roots are over: this run\'s own never; a run.json missing, held or half written only past any run\'s hold', async t => {
   const temp = await tempDir(t, 'f149b-over-')
   const dead = { pid: 2_000_000_001 }
   const own = oldRoot(temp, 'files-oWnDd1', { pid: dead.pid })
   const other = oldRoot(temp, 'files-dEAd03', { pid: dead.pid })
-  const locked = oldRoot(temp, 'files-lOckd1', { pid: dead.pid })
-  const half = oldRoot(temp, 'files-hALf02', { pid: dead.pid })
-  writeFileSync(join(half, 'run.json'), '{"pid": 20')
+  const within = { pid: dead.pid, ageMs: HOLD_MAX_MS - 60_000 }
+  const past = { pid: dead.pid, ageMs: HOLD_MAX_MS + 60_000 }
+  const locked = oldRoot(temp, 'files-lOckd1', within)
+  const lockedOld = oldRoot(temp, 'files-lOckd2', past)
+  const half = oldRoot(temp, 'files-hALf02', within)
+  const halfOld = oldRoot(temp, 'files-hALf03', past)
+  for (const path of [half, halfOld]) writeFileSync(join(path, 'run.json'), '{"pid": 20')
+  for (const [path, age] of [[half, within.ageMs], [halfOld, past.ageMs]]) utimesSync(path, new Date(Date.now() - age), new Date(Date.now() - age))
   const young = oldRoot(temp, 'files-yOung2', { ageMs: 60_000 })
   const held = oldRoot(temp, 'files-hELd02', { ageMs: HOLD_MAX_MS - 60_000 })
   const old = oldRoot(temp, 'files-oLd002', { ageMs: HOLD_MAX_MS + 60_000 })
   const read = (path, encoding) => {
-    if (path.startsWith(locked)) throw Object.assign(new Error('locked'), { code: 'EACCES' })
+    if (path.startsWith(locked) || path.startsWith(lockedOld)) throw Object.assign(new Error('locked'), { code: 'EACCES' })
     return readFileSync(path, encoding)
   }
   const over = finishedRoots(temp, { read, alive: () => false, own })
-  assert.deepEqual(over.sort(), [other, old].sort(), 'not own (its pid dead too), not locked, half-written, young or within a hold')
+  assert.deepEqual(over.sort(), [other, lockedOld, halfOld, old].sort(), 'not own (its pid dead too); held, half written or none: only past a hold')
   for (const path of [own, locked, half, young, held]) assert.equal(over.includes(path), false, path)
   const stat = () => {
     throw Object.assign(new Error('gone'), { code: 'ENOENT' })
   }
-  assert.deepEqual(finishedRoots(temp, { read, stat, alive: () => false, own }), [other], 'a root without run.json whose age cannot be read: not over')
+  assert.deepEqual(finishedRoots(temp, { read, stat, alive: () => false, own }), [other], 'no run.json to go by and no age: not over')
+  // The real probe (one-at-a-time.mjs pidRuns): this process counts as alive.
+  const live = oldRoot(temp, 'files-aLive3', { pid: process.pid })
+  assert.equal(finishedRoots(temp, { own }).includes(live), false)
 })
