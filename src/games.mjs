@@ -155,11 +155,15 @@ export async function cacheIsStale(folder, cacheDir) {
 /** B197: the start command's words with `{folder}`, `{port}` and the others filled in; an unknown one stays as it is. */
 export const commandFor = (words, values) => words.map(word => word.replace(/\{(\w+)\}/g, (whole, key) => (values[key] === undefined ? whole : String(values[key]))))
 
-export function gameLauncher({ command, board, cacheDir, idleSeconds, graceSeconds, readySeconds = 60, node = process.execPath }) {
+/** F156: how long a game that ended waits for its streams' end ('close') before it counts as ended. */
+const EXIT_GRACE_MS = 2000
+
+/** `spawnChild` (node's `spawn`) for tests. */
+export function gameLauncher({ command, board, cacheDir, idleSeconds, graceSeconds, readySeconds = 60, node = process.execPath, spawnChild = spawn }) {
   return ({ path, port, onExit }) => {
     const name = pathKey(path).split('/').pop() || 'game'
     const [program, ...args] = commandFor(command, { folder: path, port, idle: idleSeconds, grace: graceSeconds, cache: join(cacheDir, name), node, board })
-    const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
+    const child = spawnChild(program, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true })
 
     const ready = new Promise((resolve, reject) => {
       let out = ''
@@ -180,15 +184,21 @@ export function gameLauncher({ command, board, cacheDir, idleSeconds, graceSecon
         said = (said + chunk).slice(-4000)
       })
       let hasEnded = false
+      let grace = null
       const ended = () => {
         if (hasEnded) return
         hasEnded = true
         clearTimeout(late)
+        clearTimeout(grace)
         onExit()
         if (!isReady) reject(new Error(`The game did not start. ${lastLine(said).slice(0, 200)}`.trim()))
       }
       child.once('error', ended)
-      child.once('exit', ended)
+      // F156: the end is read at 'close', when the error stream is read to its end: Node may give 'exit' before that, and the reason
+      // the game's tools gave was cut or empty. Not on the board's one child runner: the game is long-lived and ready from its output
+      // while it runs. A grandchild that keeps the streams open holds nothing: 2 s after 'exit' it ends with what it has.
+      child.once('exit', () => { grace = setTimeout(ended, EXIT_GRACE_MS) })
+      child.once('close', ended)
     })
     return { ready, stop: () => child.kill() }
   }

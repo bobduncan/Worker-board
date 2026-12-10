@@ -5,10 +5,11 @@
 // board's data folder. Without a call (no command line, it failed, the board is paused, the limits are near) the day
 // shows its steps grouped by goal, marked not generated, and the next open tries again.
 
-import { spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+
+import { runHere } from './spawnThread.mjs'
 
 import { fallbackRecap, readRecap, recapDue, recapPrompt, shownRecap } from './work/doneDays.mjs'
 import { readKept, writeAtomic } from './write.mjs'
@@ -23,40 +24,26 @@ export const RECAP_ARGS = ['-p', '--model', 'sonnet', '--tools', '', '--strict-m
 
 /**
  * One call: `{ ok: true, text }` or `{ ok: false, why }`; it never throws. `command` is the program (for the tests a
- * stand-in, with its own first arguments).
+ * stand-in, with its own first arguments); `run` (spawnThread.mjs `runHere`) for tests.
  */
-export async function callClaude({ command, prompt, seconds = RECAP_SECONDS, env = process.env }) {
+export async function callClaude({ command, prompt, seconds = RECAP_SECONDS, env = process.env, run = runHere }) {
   let dir = null
   try {
     dir = await mkdtemp(join(tmpdir(), 'worker-board-recap-'))
     // The chat's own variables would make the call a part of that chat's session.
     const own = Object.fromEntries(Object.entries(env).filter(([name]) => !/^(?:CLAUDE_?CODE|CLAUDECODE|CLAUDE_AGENT_SDK)/i.test(name)))
-    return await new Promise(resolve => {
-      const child = spawn(command[0], [...command.slice(1), ...RECAP_ARGS], { cwd: dir, env: own, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
-      let out = ''
-      let said = ''
-      const late = setTimeout(() => child.kill(), seconds * 1000)
-      child.stdout.on('data', chunk => {
-        out = (out + chunk).slice(-20_000)
-      })
-      child.stderr.on('data', chunk => {
-        said = (said + chunk).slice(-2000)
-      })
-      child.once('error', () => {
-        clearTimeout(late)
-        resolve({ ok: false, why: 'The Claude command line could not be started.' })
-      })
-      child.once('exit', (code, signal) => {
-        clearTimeout(late)
-        const words = `${out}\n${said}`
-        if (/not logged in|please run \/login/i.test(words)) return resolve({ ok: false, why: 'The Claude command line is not signed in.' })
-        if (signal !== null) return resolve({ ok: false, why: `The call took longer than ${seconds} seconds and was stopped.` })
-        if (code !== 0) return resolve({ ok: false, why: `The call ended with code ${code}.` })
-        resolve({ ok: true, text: out })
-      })
-      child.stdin.on('error', () => {})
-      child.stdin.end(prompt)
-    })
+    // F156: on the board's one child runner, which answers at the child's 'close'. This call resolved at 'exit', which Node may give
+    // before the child's output is read: a recap kept as made ({ok:true}) with an empty or cut text. A call cut for its time, its
+    // output or one that did not start answers `error` and is never a recap.
+    const done = await run(command[0], [...command.slice(1), ...RECAP_ARGS], { cwd: dir, env: own, input: String(prompt ?? ''), timeoutMs: seconds * 1000 })
+    const out = String(done.stdout ?? '').slice(-20_000)
+    const said = String(done.stderr ?? '').slice(-2000)
+    if (done.error !== null && done.error !== 'timeout' && done.error !== 'maxBuffer') return { ok: false, why: 'The Claude command line could not be started.' }
+    if (/not logged in|please run \/login/i.test(`${out}\n${said}`)) return { ok: false, why: 'The Claude command line is not signed in.' }
+    if (done.error === 'timeout') return { ok: false, why: `The call took longer than ${seconds} seconds and was stopped.` }
+    if (done.error === 'maxBuffer') return { ok: false, why: 'The call wrote more than the board reads and was stopped.' }
+    if (done.code !== 0) return { ok: false, why: `The call ended with code ${done.code}.` }
+    return { ok: true, text: out }
   } catch (error) {
     return { ok: false, why: `The call could not be made: ${error?.code ?? error?.message}` }
   } finally {
