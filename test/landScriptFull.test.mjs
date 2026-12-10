@@ -1184,6 +1184,47 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  // B1771: the come-back check reads the commit with the light /api/version, then one full /api/state read with a long per-call limit.
+  test('B1771: a board that comes back with the new commit but needs over 10 s to build its state stands: the light read proves the commit, one long state read proves the board', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--slow-state', '12'] })
+    world.config({ comeBackSeconds: 45 })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    const [line] = world.landings()
+    assert.deepEqual([line.result, line.after], ['landed', head])
+    assertCleanedUp(world)
+  })
+
+  test('B1771: a board that answers its version but never builds its state is no board that came back: rolled back, and the rollback\'s restart is read the same way', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--state-hang-once'] })
+    world.config({ comeBackSeconds: 4 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but built no state within 4 s`)
+    const revert = git(world.main, 'rev-parse', 'HEAD')
+    assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
+    assert.equal(world.landings()[0].result, 'rolled-back')
+    assertCleanedUp(world)
+  })
+
+  test('B1771: an older board without the light read is read from /api/state as before, and the log line says so', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({ args: ['--no-version'] }, { args: ['--no-version'] })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    assert.ok(lines(ran.out).includes(`note: the board on ${world.ports[1]} has no light version read (an older board): its commit is read from /api/state as before`), ran.out)
+    assert.equal(world.landings()[0].after, head)
+    assertCleanedUp(world)
+  })
+
   test('a board that was started without its keeper is refused before anything changes in warm mode: it needs -Cold', LONG, async t => {
     const world = await makeWorld(t)
     world.branch('feat')
