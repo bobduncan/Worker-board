@@ -35,7 +35,8 @@ export function runChild(job, tools, reply) {
   const at = tools.clock()
   let child
   try {
-    child = tools.spawn(job.file, job.args, { windowsHide: true, stdio: [typeof job.input === 'string' ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+    // F156 (carry): a job may name its folder and its whole environment (tools/carry.mjs's git); without them, as before.
+    child = tools.spawn(job.file, job.args, { windowsHide: true, stdio: [typeof job.input === 'string' ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(typeof job.cwd === 'string' ? { cwd: job.cwd } : {}), ...(job.env !== null && typeof job.env === 'object' ? { env: job.env } : {}) })
   } catch (error) {
     reply({ code: null, stdout: '', stderr: '', error: String(error?.message ?? error) })
     return tools.clock() - at
@@ -102,7 +103,7 @@ export function runChild(job, tools, reply) {
 /** The real tools of `runChild`. */
 const TOOLS = { spawn, setPriority, clock: () => performance.now() }
 /** A job with its defaults, the same for both ways. */
-const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null } = {}) => ({ file, args: [...args], input, timeoutMs, maxBuffer, priority })
+const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null, cwd = null, env = null } = {}) => ({ file, args: [...args], input, timeoutMs, maxBuffer, priority, cwd, env })
 
 /**
  * `runChild` in this process, with the same answer as the thread's `run`: `runHere(file, args, options)` → `{ code, stdout, stderr,

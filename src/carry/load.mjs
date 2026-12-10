@@ -51,7 +51,8 @@ export async function load(roots, options = {}, deps) {
   }
   const clone = await ensureDataClone({ git, dir: roots.dataDir, remote: roots.remote, branch, fs })
   const moved = clone.made === 'kept' ? await fastForward({ git, dir: roots.dataDir, branch }) : { before: null, after: clone.head }
-  const savedText = await fs.readFile(join(roots.dataDir, 'saved.json'), 'utf8').catch(() => null)
+  // F156 (chat 1): a saved.json that is held or cannot be read stops the load (readIfThere throws); only one that is not there is "no save".
+  const savedText = await readIfThere(fs, join(roots.dataDir, 'saved.json'), 'utf8')
   const saved = savedText === null ? null : JSON.parse(savedText)
   if (saved === null) { log(`Nothing to load: ${branch} holds no save yet`); return { ok: false, refusals: [{ code: 'empty', text: `${branch} holds no save yet`, who: 'the other PC' }], warnings } }
   facts.practiceData = saved.kind === 'practice' && !practice

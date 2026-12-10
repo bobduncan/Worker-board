@@ -300,3 +300,54 @@ test('round 3, review 6: only ENOENT (or ENOTDIR) means absent: blobOfFile and r
   await assert.rejects(readIfThere(fsOf(held), 'x', 'utf8'), /EBUSY/)
   assert.equal(await blobOfFile('x', { readFile: async () => Buffer.from('a\n') }), blobOf(Buffer.from('a\n')))
 })
+
+// F156 (2026-12-10, a gate's carryTwoPc under load): the carry git runner answered at the child's 'exit', which Node may give before
+// the child's output is read: an ls-remote that found the branch answered code 0 with no line, and load refused "origin has no branch
+// yet". It runs on spawnThread.mjs's runChild now, which answers at 'close'; a cut call never reads as a clean empty answer.
+test('F156: the board\'s child runner answers at close: output that comes after the child\'s exit is in the answer', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const { runChild } = await import('../src/spawnThread.mjs')
+  const fake = () => {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = null
+    child.pid = 1
+    child.kill = () => true
+    return child
+  }
+  let child = null
+  let given = null
+  const answer = new Promise(done => runChild({ file: 'git', args: ['ls-remote'], input: null, timeoutMs: 5_000, maxBuffer: 1024, priority: null, cwd: 'C:/here', env: { A: '1' } },
+    { spawn: (file, args, options) => { given = options; child = fake(); return child }, setPriority: () => {}, clock: () => 0 }, done))
+  // As under load: the exit first, the line after it, then close.
+  child.emit('exit', 0)
+  child.stdout.end('0123456789012345678901234567890123456789\trefs/heads/board-data\n')
+  child.stderr.end()
+  await new Promise(done => setImmediate(done))
+  child.emit('close', 0)
+  const done = await answer
+  assert.deepEqual([done.code, done.error, done.stdout.trim().split('\t')[1]], [0, null, 'refs/heads/board-data'])
+  assert.deepEqual([given.cwd, given.env], ['C:/here', { A: '1' }], 'the folder and the environment reach the child')
+})
+
+test('F156: the carry git runner reads a cut call as a cut, never as a clean empty answer; remoteBranch then fails, never "no branch"', async () => {
+  const { gitRunner, remoteBranch } = await import('../src/carry/git.mjs')
+  const calls = []
+  const runOf = answer => async (file, args, options) => { calls.push({ file, args, options }); return answer }
+  const timedOut = gitRunner({ env: { PATH: 'p' }, run: runOf({ code: 0, stdout: '', stderr: '', error: 'timeout' }) })
+  assert.deepEqual(await timedOut('C:/repo', ['ls-remote', '--heads', 'origin'], { timeoutMs: 60_000 }), { code: null, out: '', err: 'git ls-remote took longer than 60 s' })
+  assert.deepEqual([calls[0].file, calls[0].args.slice(0, 3), calls[0].options.cwd, calls[0].options.timeoutMs], ['git', ['--no-optional-locks', '-c', 'gc.auto=0'], 'C:/repo', 60_000])
+  assert.equal(calls[0].options.env.GIT_TERMINAL_PROMPT, '0')
+  await assert.rejects(remoteBranch(timedOut, 'C:/repo', 'origin', 'board-data'), /ls-remote origin failed: git ls-remote took longer than/)
+  const tooMuch = gitRunner({ env: {}, run: runOf({ code: 0, stdout: 'x', stderr: '', error: 'maxBuffer' }) })
+  assert.equal((await tooMuch('C:/repo', ['status'])).code, null)
+  const unstarted = gitRunner({ env: {}, run: runOf({ code: null, stdout: '', stderr: '', error: 'spawn git ENOENT' }) })
+  assert.deepEqual(await unstarted('C:/repo', ['status']), { code: 127, out: '', err: 'spawn git ENOENT' })
+  const fine = gitRunner({ env: {}, run: runOf({ code: 0, stdout: 'abc\n', stderr: '', error: null }) })
+  assert.deepEqual(await fine('C:/repo', ['rev-parse', 'HEAD'], { input: 'in' }), { code: 0, out: 'abc\n', err: '' })
+  assert.equal(calls.at(-1).options.input, 'in')
+  // Chat 1: a held or unreadable saved.json stops the load; only one that is not there is "no save" (readIfThere, round 3 review 6).
+  assert.match(readFileSync(new URL('../src/carry/load.mjs', import.meta.url), 'utf8'), /const savedText = await readIfThere\(fs, join\(roots\.dataDir, 'saved\.json'\), 'utf8'\)/)
+})

@@ -4,10 +4,10 @@
 // git blob id (`blobOf`: the same sha1 git computes, so no git call per file), never by raw bytes. Nothing here forces a push.
 
 import '../gitEnv.mjs' // first (F125)
-import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { access, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { runHere } from '../spawnThread.mjs'
 
 export const LOCAL_MS = 20_000
 export const REMOTE_MS = 60_000
@@ -41,30 +41,30 @@ export async function readIfThere(fs, file, encoding = undefined) {
   }
 }
 
+/** F156: the most a carry git call may write, per stream (ls-files of the whole data folder stays far under it). */
+export const CARRY_MAX_BUFFER = 64 * 1024 * 1024
+
 /**
  * The runner: `git(cwd, args, { timeoutMs, input })` resolves to `{ code, out, err }`; a call past its time is killed and answers
- * code null with "took longer than". `env` is what every call gets over the process's; `spawnImpl` for tests.
+ * code null with "took longer than". `env` is what every call gets over the process's; `run` (spawnThread.mjs `runHere`) for tests.
+ * F156 (2026-12-10, a gate's carryTwoPc under load): this runner answered at the child's 'exit', which Node may give before the
+ * child's output is read, so an ls-remote that found the branch answered code 0 with no line ("origin has no branch yet"). It now
+ * runs on the board's one child runner, which answers at 'close'. A call cut for its time or its output, or one that did not
+ * start, never answers code 0: code null ("took longer than", "wrote more than") or 127 (not started), never read as "nothing".
  */
-export function gitRunner({ env = process.env, spawnImpl = spawn, program = 'git' } = {}) {
+export function gitRunner({ env = process.env, run = runHere, program = 'git' } = {}) {
   const base = { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: env.GIT_ASKPASS ?? '' }
-  return (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => new Promise(resolve => {
-    let child
-    try {
-      child = spawnImpl(program, ['--no-optional-locks', '-c', 'gc.auto=0', ...args], { cwd, env: { ...base, ...extraEnv }, windowsHide: true, stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] })
-    } catch (error) {
-      resolve({ code: 127, out: '', err: error?.message ?? String(error) })
-      return
-    }
-    let out = ''
-    let err = ''
-    let late = false
-    const timer = setTimeout(() => { late = true; child.kill() }, timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => { clearTimeout(timer); resolve({ code: 127, out, err: error?.message ?? String(error) }) })
-    child.on('exit', code => { clearTimeout(timer); resolve({ code: late ? null : code ?? 1, out, err: late ? `git ${args[0]} took longer than ${timeoutMs / 1000} s` : err }) })
-    if (input !== undefined) { child.stdin.end(input) }
-  })
+  return async (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => {
+    const done = await run(program, ['--no-optional-locks', '-c', 'gc.auto=0', ...args], {
+      cwd, env: { ...base, ...extraEnv }, timeoutMs, maxBuffer: CARRY_MAX_BUFFER, input: input === undefined ? null : String(input),
+    })
+    const out = done.stdout ?? ''
+    const err = done.stderr ?? ''
+    if (done.error === null) return { code: done.code ?? 1, out, err }
+    if (done.error === 'timeout') return { code: null, out, err: `git ${args[0]} took longer than ${timeoutMs / 1000} s` }
+    if (done.error === 'maxBuffer') return { code: null, out, err: `git ${args[0]} wrote more than ${CARRY_MAX_BUFFER / 1024 / 1024} MB` }
+    return { code: 127, out, err: String(done.error) }
+  }
 }
 
 /** One line of a call's output, trimmed; '' for none. */
