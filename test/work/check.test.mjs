@@ -416,3 +416,12 @@ test('B818, T8: the worker\'s role, the protocol and DESIGN tell a step already 
   assert.match(await read('DESIGN.md'), /What counts as finished, per kind of work/)
   assert.match(NOTHING_BUILT_LINE, /No change: <the steps that built it/)
 })
+
+// B1833 (chat 1's review, 2): a step with no branch of its own (none, None, a dash, spaces) gets true words, never "branch gone";
+// the branch facts and the worktree look go by the one no-branch rule (src/work/noBranch.mjs).
+test('B1833: a step with Branch none, None or a dash reads "worked with no branch of its own", never "branch gone"', async () => {
+  for (const branch of ['none', 'None', '-', ' NONE ']) {
+    const done = await reportCheck({ id: 'B5', branch, result: SAID + 'The lamps glow.', merged: 'c0ffee1', repos, run: git(world) })
+    assert.deepEqual(done, { passed: true, lines: ['work in board', 'main of board equals origin/main', 'worked with no branch of its own', 'worktree gone', 'result named', 'context and change named'] }, JSON.stringify(branch))
+  }
+})

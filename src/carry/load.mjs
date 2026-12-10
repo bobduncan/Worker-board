@@ -118,7 +118,7 @@ export async function load(roots, options = {}, deps) {
     // config.json (codex, label, sync, %ENV% paths as written), never the parsed config with its defaults.
     // B1707 (chat 1's review): config.json is written back below, so only one that is not there or does not parse falls back to the
     // parsed config; any other error (tried again first) stops the load before this PC's settings are written over.
-    const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^﻿/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
+    const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^\uFEFF/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
     nextConfig = set.settingsFromCarry(JSON.parse(carriedText), { project: roots.project, boardDir: roots.boardDir, current: currentRaw })
   }
 
