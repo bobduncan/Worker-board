@@ -477,7 +477,7 @@ test('F160 review, 4: what is left of a browser is ended through the runner with
   }
   // 4242 is no multiple of 4, so never a Windows pid: the real runner, by mistake, would end nothing.
   const child = { pid: 4242, exitCode: null, signalCode: null, kill: () => calls.push({ file: 'kill' }) }
-  await closeLeft(child, 'C:/nowhere/profile', run)
+  const cut = await closeLeft(child, 'C:/nowhere/profile', run)
   const limited = calls.filter(call => Number.isFinite(call.timeoutMs) && call.timeoutMs > 0 && call.timeoutMs <= 30_000)
   if (process.platform === 'win32') {
     assert.deepEqual(calls.map(call => call.file), ['taskkill', 'powershell'], 'the tree, then the profile\'s sweep')
@@ -485,6 +485,44 @@ test('F160 review, 4: what is left of a browser is ended through the runner with
   } else assert.deepEqual(calls, [{ file: 'kill' }])
   // A browser that already ended is not killed again: its pid may be another process's now.
   calls.length = 0
-  await closeLeft({ ...child, exitCode: 0 }, 'C:/nowhere/profile', run)
+  const sweepCut = await closeLeft({ ...child, exitCode: 0 }, 'C:/nowhere/profile', run)
   assert.deepEqual(calls.map(call => call.file), process.platform === 'win32' ? ['powershell'] : [])
+  if (process.platform !== 'win32') return
+  // F160 delta check (chat 1): closeLeft answers why it did not finish (null when it did), so a retry can wait on it.
+  assert.equal(cut, 'taskkill got no answer within 20 s')
+  assert.equal(sweepCut, 'the profile\'s sweep got no answer within 30 s')
+  const answering = (kill, sweep) => async file => (file === 'taskkill' ? kill : sweep)
+  const done = code => ({ code, stdout: '', stderr: '', error: null })
+  assert.equal(await closeLeft(child, 'C:/nowhere/profile', answering(done(0), done(0))), null)
+  assert.equal(await closeLeft(child, 'C:/nowhere/profile', answering(done(128), done(0))), null, 'taskkill\'s 128: the process was gone already')
+  assert.equal(await closeLeft(child, 'C:/nowhere/profile', answering(done(1), done(0))), 'taskkill ended with 1')
+  assert.equal(await closeLeft(child, 'C:/nowhere/profile', answering(done(0), { code: null, stdout: '', stderr: '', error: 'spawn powershell ENOENT' })), 'the profile\'s sweep did not run: spawn powershell ENOENT')
+})
+
+test('F160 delta check (chat 1): a stall or a failed start whose clean-up did not finish is not tried again, and says why', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only', timeout: 60_000 }, async t => {
+  const temp = await tempDir(t, 'f160-left-')
+  tempFor(t, temp)
+  const cutRun = async () => ({ code: null, stdout: '', stderr: '', error: 'timeout' })
+  const busy = async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }
+  const shoot = (stand, name, more) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: 5000, startTries: 8, ...more })
+  const [cut, locked] = await Promise.all([standIn(t, answers(() => 'hang')), standIn(t, answers(() => 'hang'))])
+  // A start that never comes up, its taskkill cut by the limit.
+  const notUp = []
+  t.after(() => { for (const child of notUp) if (alive(child)) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }) })
+  const silent = (program, args, options) => {
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
+    notUp.push(child)
+    return child
+  }
+  const stalled = /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\. /
+  await Promise.all([
+    assert.rejects(shoot(cut, 'cut.png', { run: cutRun }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: taskkill got no answer within 20 s; no second try ran)')),
+    assert.rejects(shoot(locked, 'locked.png', { remove: busy }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: its folder is still there (EBUSY); no second try ran)')),
+    assert.rejects(shootPage({ browser: 'no-browser', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch: silent, startTries: 2, run: cutRun }), /^Error: The browser did not start, and its clean-up did not finish \(taskkill got no answer within 20 s\): no second start ran\.$/m),
+  ])
+  assert.equal(cut.profiles.length, 1, 'one start: the stalled browser may still run')
+  assert.equal(locked.profiles.length, 1, 'one start: its folder is still there')
+  assert.equal(notUp.length, 1, 'one start: the first may still run')
+  // What the cut clean-ups left: the test ends it (t.after) and removes it.
+  for (const name of await readdir(temp)) await rm(join(temp, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })

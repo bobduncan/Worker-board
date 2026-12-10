@@ -13187,6 +13187,10 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   has the same words in brackets after its own message, so two stalls never read as one 60 s.
 - **The clean-up has limits** (review, 4): closeLeft's taskkill (20 s) and its profile sweep (30 s) run through runHere
   (src/spawnThread.mjs), not a spawnSync without a limit, as a stalled shot runs them twice. A browser node has seen end is not killed again.
+- **Only after a clean-up that finished** (chat 1's delta check): closeLeft answers why it did not finish (taskkill not 0 or 128, the
+  sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
+  otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
+  not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
 - **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1). The
   review's small points (the quoted user-data-dir in the sweep, a browser that ignores the close frame, the DevTools error answer and the
   whole-tree pins, test 2's time under load) go to the clean-up step.
@@ -13194,4 +13198,6 @@ Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a 
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
 screenshot or between calls) and a layout past the limit, each with its message and its count of starts; a page whose load never comes,
-once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit (review 4).
+once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit and its
+answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY) and a failed start whose taskkill is cut, each with one
+start (the delta check).
