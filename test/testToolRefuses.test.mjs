@@ -5,17 +5,16 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
-import os from 'node:os'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { leftOutBy, nodeOptionWords } from '../tools/test.mjs'
+import { testDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TOOL = join(ROOT, 'tools', 'test.mjs')
 
-const scratch = mkdtempSync(join(os.tmpdir(), 'b1736-'))
-process.on('exit', () => rmSync(scratch, { recursive: true, force: true }))
+const scratch = await testDir('b1736-') // F142: removed when the file ends
 mkdirSync(join(scratch, 'test'))
 // a good test and a bad one in one file: left out, the bad one makes the run green
 writeFileSync(join(scratch, 'test', 'mixed.test.mjs'), "import { test } from 'node:test'\nimport assert from 'node:assert/strict'\ntest('keep good', () => {})\ntest('other bad', () => assert.equal(1, 2))\n")
