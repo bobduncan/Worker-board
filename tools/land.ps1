@@ -48,7 +48,7 @@
 #     fast-forwarded from its `local` remote.
 #  5. The boards restart, the trial board FIRST (a canary): warm (the default: POST /api/restart, the keeper starts the new code
 #     with the same page token) or -Cold (a new keeper first, then each old keeper before its child). A board that does not
-#     answer is started with `node start-board.mjs`. Success = every board answers /api/state with version.commit equal to its
+#     answer is started with `node start-board.mjs`. Success = every board answers /api/version (GET, no state build; /api/state for an older board, then one full /api/state read in every case) with version.commit equal to its
 #     folder's head within 90 s. A canary that does not come back rolls the landing back before the live board is touched.
 #  6. Otherwise it rolls back: ONE revert commit on main whose tree is the old head's (never a reset: the remote keeps its
 #     history), the trial copy and both boards restarted on the LOCAL revert first, whatever the remote says, and the revert pushed
@@ -405,19 +405,63 @@ function Write-BoardsLine {
 }
 
 # ---- boards -----------------------------------------------------------------------------------------------------------
+# B1771: the files a board could not read at its start, each `{ file, code, since }`, as "file, code" lines ($null when the board does not say).
+# The comma keeps a list of one file a list: a function's output of one item is unrolled to the item, and `.Count` of a string throws under StrictMode.
+function Get-UnreadList($Unread) {
+  if ($null -eq $Unread) { return , @() }
+  return , @(@($Unread) | ForEach-Object { "$($_.file), $($_.code)" })
+}
+
+# B1771: the one parser of a board's version answer, the light read's and the state's: `$Version` is `{ commit, since, canRestart }`, `$Unread`
+# the files it could not read, `$HasUnread` whether the answer says so ($null `unread` from a board that does not, one before B1721).
+function ConvertTo-BoardVersion([string]$Token, $Version, $Unread, [bool]$HasUnread, [string]$Via) {
+  $canRestart = $null
+  $said = $Version.PSObject.Properties['canRestart']
+  if ($null -ne $said) { $canRestart = $said.Value }
+  $list = $null
+  if ($HasUnread) { $list = Get-UnreadList $Unread }
+  return @{ token = $Token; commit = [string]$Version.commit; since = $Version.since; canRestart = $canRestart; unread = $list; via = $Via }
+}
+
+# B1771: the come-back check read the page and the WHOLE /api/state with 10 s. A fresh main board under load serves calls but can't build
+# its first state that fast, so no poll answered within the come-back time and a board that was fine was rolled back (2026-11-14, 11-20,
+# 12-05: three of ~240 landings). The board's commit, since, canRestart and unread are what the process knows of itself: GET /api/version
+# reads them with no state build. `via` says which read answered: 'version', or 'state' for an older board without that route (a 404;
+# before the restart the boards run the old code, and a rollback may restart older code), read as before. One reader for every caller.
 function Get-BoardVersion([int]$Port) {
   try {
     $page = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/" -TimeoutSec 5).Content
     $token = [regex]::Match($page, 'name="board-token" content="([^"]+)"').Groups[1].Value
-    $state = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $token } -TimeoutSec 10
-    $canRestart = $null
-    $said = $state.version.PSObject.Properties['canRestart']
-    if ($null -ne $said) { $canRestart = $said.Value }
+    $headers = @{ 'X-Board-Token' = $token }
+    $light = $null
+    try {
+      $light = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/version" -Headers $headers -TimeoutSec 10
+    } catch {
+      $status = $null
+      if ($null -ne $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      if ($status -ne 404) { return $null }
+    }
+    if ($null -ne $light) { return ConvertTo-BoardVersion $token $light.version $light.unread ($null -ne $light.PSObject.Properties['unread']) 'version' }
+    $state = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers $headers -TimeoutSec 10
     # B1721: the files the board could not read at its start (`board.unread`, each `{ file, code, since }`): a board that can't read its
-    # messages sends and writes nothing, so it is no board that came back. $null from a board that does not say (one before B1721).
+    # messages sends and writes nothing, so it is no board that came back.
+    $hasUnread = ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread'])
     $unread = $null
-    if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $unread = @($state.board.unread | ForEach-Object { "$($_.file), $($_.code)" }) }
-    return @{ token = $token; commit = [string]$state.version.commit; since = $state.version.since; canRestart = $canRestart; unread = $unread }
+    if ($hasUnread) { $unread = $state.board.unread }
+    return ConvertTo-BoardVersion $token $state.version $unread $hasUnread 'state'
+  } catch { return $null }
+}
+
+# B1771: the whole state, once, for a board whose commit the light read proved: a board that answers its version but never builds its state
+# is no board that came back. A per-call limit long enough for a slow first build ($stateReadSeconds); a read that starts before the come-back
+# deadline runs its own limit, at least 10 s as a poll did before (a read at 88 s ends at 98 s at the latest), and none starts after it.
+# Gives back the state, or $null when it did not answer in time.
+$stateReadSeconds = 60
+function Read-BoardState([int]$Port, [string]$Token, [datetime]$Deadline) {
+  $left = [int][math]::Floor(($Deadline - (Get-Date)).TotalSeconds)
+  if ($left -lt 1) { return $null }
+  try {
+    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, [math]::Max(10, $left)))
   } catch { return $null }
 }
 
@@ -431,14 +475,40 @@ function Test-Commit([string]$Reported, [string]$Full) {
 # and writes nothing, so a go-live on it is no good one, and its rollback is waited for the same way. Within the same come-back time.
 # $script:unreadWhy says why the last wait failed on the read, for the line that names the board ($null when it was the commit).
 $script:unreadWhy = $null
+$script:stateWhy = $false
 function Wait-BoardCommit($Board, [string]$Want) {
   $deadline = (Get-Date).AddSeconds($comeBackSeconds)
   $script:unreadWhy = $null
+  $script:stateWhy = $false
+  $oldSaid = $false
   while ($true) {
     $version = Get-BoardVersion $Board.port
     if ($null -ne $version -and (Test-Commit $version.commit $Want)) {
-      if ($null -eq $version.unread -or $version.unread.Count -eq 0) { $script:unreadWhy = $null; return $version }
-      $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
+      if ($version.via -eq 'state' -and -not $oldSaid) {
+        $oldSaid = $true
+        Say "note: the board on $($Board.port) has no light version read (an older board): its commit is read from /api/state as before"
+      }
+      # Each poll that reads the commit sets its own reason: a later clean read clears an earlier one (a poll past the deadline keeps the last).
+      if ($null -ne $version.unread -and $version.unread.Count -gt 0) {
+        $script:stateWhy = $false
+        $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
+      } elseif ($version.via -ne 'version') {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
+        return $version
+      } elseif (($deadline - (Get-Date)).TotalSeconds -ge 1) {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
+        # The commit is proven by the light read; one full state read proves the board works (B1771), and its own `board.unread` counts too.
+        $state = Read-BoardState $Board.port $version.token $deadline
+        if ($null -eq $state -or -not (Test-Commit ([string]$state.version.commit) $Want)) {
+          $script:stateWhy = $true
+        } else {
+          $said = $null
+          if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $said = Get-UnreadList $state.board.unread }
+          if ($null -ne $said -and $said.Count -gt 0) { $script:unreadWhy = "it can't read its messages ($($said -join '; '))" } else { return $version }
+        }
+      }
     }
     if ((Get-Date) -ge $deadline) { return $null }
     Start-Sleep -Milliseconds $pollMs
@@ -448,6 +518,7 @@ function Wait-BoardCommit($Board, [string]$Want) {
 # B1721: the line for a board that did not come back: with the commit, or, when it came with it, why it still was no good one.
 function Get-NotBackWhy($Board, [string]$Want) {
   if ($null -ne $script:unreadWhy) { return "$($Board.port) came back with $(Short $Want) but $($script:unreadWhy) within $comeBackSeconds s" }
+  if ($script:stateWhy) { return "$($Board.port) came back with $(Short $Want) but built no state within $comeBackSeconds s" }
   return "$($Board.port) did not come back with $(Short $Want) within $comeBackSeconds s"
 }
 

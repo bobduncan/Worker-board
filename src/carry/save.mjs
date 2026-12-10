@@ -10,7 +10,7 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAnonymouslyReadable, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
@@ -110,7 +110,7 @@ export async function save(roots, options = {}, deps) {
   const noWorktree = []
   for (const step of held) {
     if (step.branch === null || step.branch === 'none') continue
-    const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch)
+    const worktree = await worktreeOf(git, [roots.gameRepo, roots.boardDir], step.branch, fs)
     if (worktree === null) { noWorktree.push({ id: step.id, chat: step.chat, branch: step.branch }); warnings.push(`${step.id}: its branch ${step.branch} is checked out in no worktree here: uncommitted work there cannot be checked`); continue }
     // F156 (chat 1's review): a failed status stops the save (trackedChanges throws); it is never read as "nothing changed".
     const changed = await trackedChanges(git, worktree)
@@ -311,7 +311,9 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
     out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) not on origin/main${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
   }
   // The board repo's origin (public, board code only); a board checkout without one pushes no board-step branch, with a warning.
-  const boardOrigin = (await git(roots.boardDir, ['remote', 'get-url', 'origin'])).code === 0
+  // F156 (delta review): only git's own "No such remote" (code 2) is no origin; a cut or other failed call throws (line).
+  const askedOrigin = await git(roots.boardDir, ['remote', 'get-url', 'origin'])
+  const boardOrigin = askedOrigin.code === 2 && /no such remote/i.test(String(askedOrigin.err)) ? false : line(askedOrigin) !== ''
   for (const item of items.values()) {
     if (valueOf(item, 'Kind') !== 'step' || !open(item)) continue
     const branch = valueOf(item, 'Branch')
@@ -326,15 +328,23 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
   return out
 }
 
-/** The worktree of `repos` that is on `branch`, or null (`git worktree list --porcelain`). */
-async function worktreeOf(git, repos, branch) {
+/**
+ * The worktree of `repos` that is on `branch`, or null (`git worktree list --porcelain`). F156 (delta review): a cut or failed listing
+ * throws (lines), never "in no worktree"; a prunable block (its folder deleted) or a folder that is not there is skipped, so the step
+ * gets the "in no worktree here" warning instead of a git call in a folder that is gone.
+ */
+async function worktreeOf(git, repos, branch, fs) {
   for (const repo of repos) {
-    const listed = await git(repo, ['worktree', 'list', '--porcelain'])
-    if (listed.code !== 0) continue
-    let folder = null
-    for (const row of String(listed.out).split(/\r?\n/)) {
-      if (row.startsWith('worktree ')) folder = row.slice('worktree '.length)
-      else if (row === `branch refs/heads/${branch}` && folder !== null) return folder
+    const blocks = []
+    for (const row of lines(await git(repo, ['worktree', 'list', '--porcelain']))) {
+      if (row.startsWith('worktree ')) blocks.push({ folder: row.slice('worktree '.length), branch: null, prunable: false })
+      else if (blocks.length === 0) continue
+      else if (row.startsWith('branch ')) blocks.at(-1).branch = row.slice('branch '.length)
+      else if (row === 'prunable' || row.startsWith('prunable ')) blocks.at(-1).prunable = true
+    }
+    for (const one of blocks) {
+      if (one.branch !== `refs/heads/${branch}` || one.prunable) continue
+      if (await fs.stat(one.folder).then(() => true, () => false)) return one.folder
     }
   }
   return null

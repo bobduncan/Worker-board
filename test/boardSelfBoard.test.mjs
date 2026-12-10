@@ -29,9 +29,10 @@ const freePort = () => new Promise(done => {
 })
 
 /** Starts the copy with a channel to this test, as its keeper does (so it can start itself anew and sees a disconnect). */
-function run(started, board) {
+function run(started, board, env = {}) {
   const child = spawn(process.execPath, [join(board, 'server.mjs')], {
-    cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc'), WORKER_BOARD_CHILD: '1' },
+    // F156: `env` adds a test's own settings (the leave hold of order 2).
+    cwd: board, env: { ...process.env, ...env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_HOME: join(dirname(board), 'pc'), WORKER_BOARD_CHILD: '1' },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true,
   })
   started.push(child)
@@ -185,9 +186,13 @@ describe('the board\'s own part', { concurrency: 2 }, () => {
     assert.equal(await exited(first), START_ANEW, 'one restart: the board left once, for the new version')
 
     // Order 2: the self-update first. A newer server commit lands in the folder; the board decides to leave by itself; land.ps1's POST then is refused.
-    const second = await run(started, board)
+    // F156: the board stays `leaving` only a refresh and a second; under load the polls below were slower than that and the board
+    // left unseen. A hold file keeps it leaving until the late POST was refused (the board ends with 1 after 60 s if never let go).
+    const leaveHold = join(dir, 'leave-hold')
+    const second = await run(started, board, { WORKER_BOARD_LEAVE_HOLD: leaveHold })
     const token2 = await tokenOf()
     assert.equal((await stateOf(token2)).board.restart.state, 'none')
+    await writeFile(leaveHold, 'held by the test\n')
     await writeFile(join(board, 'src', 'zz-newer.mjs'), 'export const newer = true\n')
     await git(board, 'add', 'src/zz-newer.mjs')
     await git(board, 'commit', '-q', '-m', 'newer server')
@@ -201,6 +206,8 @@ describe('the board\'s own part', { concurrency: 2 }, () => {
     const late = await restart(token2)
     assert.equal(late.status, 409, 'the landing\'s POST after the self-update is refused')
     assert.match(await late.text(), /restarts already/)
-    assert.equal(await exited(second), START_ANEW)
+    // F156: let the board go; it ends for the new version (1, not START_ANEW, says the hold was never let go).
+    await rm(leaveHold, { force: true })
+    assert.equal(await exited(second), START_ANEW, 'the board did not leave for the new version (F156: 1 says the leave hold was never let go)')
   })
 })

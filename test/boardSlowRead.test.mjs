@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
 import { readTextForWait } from './readForWait.mjs'
+import { WAIT_WORDS } from '../src/callTrace.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -42,6 +43,19 @@ async function traceOf(board, request) {
     await pause(200)
   }
 }
+
+/** F156 (B): the waits a trace marks as the disk's: `flush` and `rename`, only when its slowFile (or fsWhy) says why `disk`. */
+const DISK_WAITS = ['flush', 'rename']
+const isDiskHeld = line => line?.slowFile?.why === 'disk' || line?.fsWhy === 'disk'
+/**
+ * F156 (B): the ms of a trace line's disk waits, 0 when the trace does not say the disk held a file. Per part the larger of its
+ * flush and rename (each is the time one of its kind was under way, and the two may overlap: never taken out twice), then summed.
+ */
+const diskMsOf = line => (!isDiskHeld(line) ? 0 : Object.values(line?.waits ?? {})
+  .map(part => Math.max(0, ...DISK_WAITS.map(wait => (Number.isFinite(part?.[wait]) ? part[wait] : 0)))).reduce((sum, ms) => sum + ms, 0))
+/** F156 (B): every part of a trace line's waits in words, with its ms ("action: flush (flush) 5051 ms, rest (cause not known) 12 ms"). */
+const waitsSaid = line => Object.entries(line?.waits ?? {}).map(([part, waits]) => `${part}: ${Object.entries(waits ?? {})
+  .map(([wait, ms]) => `${wait} (${WAIT_WORDS[wait] ?? 'not a known wait'}) ${ms} ms`).join(', ')}`).join('; ') || 'no waits'
 
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -162,11 +176,14 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // A real hang still fails on the wall clock at 15 s. The wall time and the trace line are in every message.
   const noteLine = await traceOf(board, noteId)
   const note = (() => { try { return JSON.parse(noteLine) } catch { return null } })()
-  const say = `wall time ${noted.ms} ms; its trace: ${noteLine}`
+  // F156 (B): a gate's note waited 5051 ms, all of it the flush of the store's files to a disk that held them (slowFile flush, why
+  // disk): no read. So the board's time less only the waits its trace marks as the disk's must stay under 2 s; nothing else is taken out.
+  const diskMs = diskMsOf(note)
+  const say = `wall time ${noted.ms} ms; board time ${note?.total} ms, of it the disk's ${diskMs} ms; its waits: ${waitsSaid(note)}; its trace: ${noteLine}`
   assert.ok(noted.ms < HANG_MS, `a work note hung: ${say}`)
   assert.ok(note !== null, `no trace line of the note: ${say}`)
   assert.equal(note.stateWhy, 'kept', `the note did not answer from the kept state: ${say}`)
-  assert.ok(Number.isFinite(note.total) && note.total < QUICK_MS, `a work note waited ${note.total} ms on the board for a whole read: ${say}`)
+  assert.ok(Number.isFinite(note.total) && note.total - diskMs < QUICK_MS, `a work note waited ${note.total - diskMs} ms on the board (not the disk's) for a whole read: ${say}`)
 
   // Two work calls answered after their mods gave up (sent 15 s and 20 s before): the board counts both, and board-slow
   // finds them as one.

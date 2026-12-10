@@ -721,7 +721,9 @@ test('last check, 6c, real git: a git that could not start or was cut off answer
   const noFolder = await gitCall(['--version'], { cwd: join(board, 'no-such-folder') })
   assert.equal(noFolder.code, -1, JSON.stringify(noFolder))
   assert.match(noFolder.err, /gave no answer/)
-  const cut = await gitCall(['--version'], { cwd: board, timeout: 1 })
+  // F156: a git that cannot end by itself (execFile leaves its stdin open, so `hash-object --stdin` waits for it): only the 1 ms
+  // limit ends it. `--version` raced the timer, and on a loaded PC git sometimes won with { code: 0, out: '' }.
+  const cut = await gitCall(['hash-object', '--stdin'], { cwd: board, timeout: 1 })
   assert.equal(cut.code, -1, JSON.stringify(cut))
   assert.match(cut.err, /gave no answer \(ended after 1 ms\)/)
   // The runner: a go on H0, the builder pushed a clean merge of main; the first merge-base gives no answer.

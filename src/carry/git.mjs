@@ -302,10 +302,13 @@ export async function localBranches(git, repo) {
   return out
 }
 
-/** How many commits `branch` has that `base` has not (0 when none or unknown). */
+/** How many commits `branch` has that `base` has not (0 when none, or when `base` is not there); a cut or failed count throws. */
 export async function aheadOf(git, repo, branch, base) {
   const counted = await git(repo, ['rev-list', '--count', `${base}..${branch}`])
-  return counted.code === 0 ? Number(line(counted)) || 0 : 0
+  if (counted.code === 0) return Number(line(counted)) || 0
+  // F156 (delta review): only a base that is not there counts 0; a cut or failed count throws (line), never "nothing to push".
+  if (await commitOf(git, repo, base) === null) return 0
+  return Number(line(counted)) || 0
 }
 
 /** Whether a push of `branch` to origin would be a fast-forward: origin's copy is absent or an ancestor of the local commit. */

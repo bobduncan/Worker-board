@@ -1872,7 +1872,7 @@ Decided on 2026-10-12:
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
 | History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646; such a line is no worked time, B1651). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
-| Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
+| Server | `127.0.0.1:4310`, serves the page, `GET /api/state` (B1771: and the light `GET /api/version`, the go-live's come-back read), and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
 
@@ -9859,7 +9859,7 @@ person's go (the script grants no right; a landing is never done by hand). **Run
 tool's `run_in_background`) and wait for its notice: the gate takes about ten minutes and a chat's foreground call dies after two to
 ten, which cuts the landing in half (no `finally` runs). What a cut one leaves is swept by the next run, below. B1721: a board
 counts as back only once it answers with the commit AND has read its messages (`board.unread` empty in /api/state; "A start that
-can't read its messages", point 9), for the landing and its rollback alike.
+can't read its messages", point 9), for the landing and its rollback alike; B1771: it is read from the light `GET /api/version`, then one full state read ("Restart and verify", below).
 
     powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"]
 
@@ -9990,8 +9990,16 @@ can't read its messages", point 9), for the landing and its rollback alike.
   the stop and the start of its own self-update (2026-11-05 22:03: 4310 was found "not answering" and started while it came
   back by itself): it gets the come-back time (90 s) to answer first, and one that then runs the new commit counts as
   restarted; only a board that stays silent is started with `node start-board.mjs`.
-  A board counts as landed when it answers `/api/state` with `version.commit` equal to its folder's head (short or full, by
-  prefix) within 90 s.
+  A board counts as landed when it answers with `version.commit` equal to its folder's head (short or full, by prefix) within 90 s.
+  B1771: the commit is read with the light `GET /api/version` (`{ version: { commit, since, canRestart }, unread }`: what the running
+  process knows of itself, from the one function `versionOwn` that `/api/state`'s `version` takes them from too; no state build, the
+  page's token only), because a fresh main board under load serves calls but can't build its first state in the 10 s a poll waited
+  (three rollbacks of a good board in ~240 landings: 2026-11-14, 11-20, 12-05). Once the commit matches and nothing is unread, ONE full
+  `/api/state` read must answer too, with a per-call limit of 60 s, never past the 90 s come-back deadline (`Read-BoardState`): a board
+  that answers its version but never builds its state is rolled back ("came back with <commit> but built no state within 90 s"). An
+  older board (a 404 on `/api/version`: before the restart the boards run the old code, and a rollback may restart older code) is read
+  from `/api/state` with 10 s as before, and the log says "has no light version read". `Get-BoardVersion` stays the one reader of every
+  caller (`via`: `version` or `state`).
 - **Rollback**: a board that does not come back gets ONE revert commit on main whose tree is the old head's
   (`git commit-tree <before>^{tree} -p <after>`), fast-forwarded here, the trial copy and both boards restarted on the LOCAL revert
   first, and the revert pushed LAST (no force: the remote keeps the landing in its history). A push that fails leaves the boards
@@ -10701,7 +10709,10 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
   the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
   code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
-  is "not set"; `@{u}` code 128 is "no upstream"). The anonymous-read check fails closed: code 0 public, 128 private, anything else
+  is "not set"; `@{u}` code 128 is "no upstream"; `symbolic-ref -q HEAD` code 1 is "on no branch"; `remote get-url` code 2 "No such
+  remote" is "no origin"; a `rev-list --count` counts 0 only when its base is not there). The worktree listing skips a prunable or
+  deleted worktree (the step is "in no worktree here"). Load reads the carried config before any write, and a failed identity look
+  after a finished load is a warning. The anonymous-read check fails closed: code 0 public, 128 private, anything else
   stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
