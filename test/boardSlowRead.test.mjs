@@ -30,6 +30,17 @@ const READ_MS = 5_000
 const QUICK_MS = 2_000
 const pause = ms => new Promise(done => setTimeout(done, ms))
 
+/** F156 (c): the copy's trace line of the work call `request` (data/call-trace.jsonl), waited for up to 5 s; its text, or why there is none. */
+async function traceOf(board, request) {
+  for (const end = Date.now() + 5_000; ;) {
+    const text = await readTextForWait(join(board, 'data', 'call-trace.jsonl')).catch(error => `(no trace file: ${error.message})`)
+    const line = text.split('\n').find(one => one.includes(`"request":"${request}"`))
+    if (line) return line
+    if (Date.now() >= end) return `(no trace line for ${request})`
+    await pause(200)
+  }
+}
+
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
     const { port } = server.address()
@@ -140,9 +151,13 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // (busy, then idle: the idle after a busy resets the state and starts a whole read of 5 s; the note comes while it runs.)
   assert.equal((await report('Lead', 'busy')).status, 200)
   assert.equal((await report('Lead', 'idle')).status, 200)
-  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }))
+  const noteId = `digger-id-${Date.now()}-9`
+  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }, noteId))
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
-  assert.ok(noted.ms < QUICK_MS, `a work note waited ${noted.ms} ms for a whole read`)
+  // F156 (c): three gate runs failed here at one whole read plus up to 0.7 s (4984, 5482, 5653 ms): the note waited for the read it
+  // should answer without. The copy's trace of the note (its stateWhy, the queue wait, the call's timing marks) goes into the
+  // failure, so the next one names the part that waited. The 2 s rule itself is the product's (B760, B1030).
+  if (noted.ms >= QUICK_MS) assert.fail(`a work note waited ${noted.ms} ms for a whole read; its trace: ${await traceOf(board, noteId)}`)
 
   // Two work calls answered after their mods gave up (sent 15 s and 20 s before): the board counts both, and board-slow
   // finds them as one.
