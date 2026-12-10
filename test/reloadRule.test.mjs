@@ -12,7 +12,7 @@ import { heldWordsOf, pendingInstructionsOf } from '../src/carry/guards.mjs'
 import { gapsOf, lastByChat, today } from '../src/history.mjs'
 import { foldOutbox } from '../src/outboxFold.mjs'
 import { mergedOutbox } from '../src/stability.mjs'
-import { FAILED_LINES_KEPT, fileStore, historyOf } from '../src/store.mjs'
+import { FAILED_LINES_KEPT, KEPT_WRITE_MS, fileStore, historyOf } from '../src/store.mjs'
 import { isStoppedWhy } from '../src/stopped.mjs'
 import { loopGate, loopOwner } from '../src/supervisor/loop.mjs'
 import { appendLines } from '../src/write.mjs'
@@ -944,3 +944,45 @@ test('every line the store writes says who wrote it; the words in memory never c
   await store.reload()
   assert.equal(store.outbox().some(one => Object.hasOwn(one, 'w')), false)
 })
+
+// B1720 (chat 1's review of B1703, remark 4): endHandover appends a partial line ("closed") while a kept write of the same envelope, not
+// on file yet, is still held. Both appends run in libuv's pool, so either can land first. Each says who wrote it and when (`w`, B1717), so
+// the fold puts them in the order they were made, whichever landed first: the envelope is closed after a restart in both orders.
+for (const [landing, order] of Object.entries({ 'the closing line lands first, the kept full line after': [1, 0], 'the kept full line lands first, the closing line after': [0, 1] })) {
+  test(`B1720: an envelope closed while its kept write is held: ${landing}, a restart reads it closed and a take hands out nothing`, async t => {
+    const dir = await folder(t)
+    const held = []
+    const timers = []
+    const A = await fileStore(dir, 1000, {
+      append: async (file, text) => {
+        const one = gate()
+        held.push(one)
+        await one.wait
+        await appendLines(file, text)
+      },
+      time: { now: () => 1000, after: (ms, run) => { const timer = { ms, run }; timers.push(timer); return () => { timer.run = () => {} } } },
+    })
+    // The envelope is given while the outbox is slow: kept, its full line (waiting) is written and not yet on file.
+    const keeping = A.sayKept([word('e', { command: 'handover' })])
+    await turns()
+    assert.equal(held.length, 1, 'the kept write is held')
+    for (const timer of timers.filter(one => one.ms === KEPT_WRITE_MS)) timer.run()
+    await keeping
+    assert.equal(A.isWritten({ id: 'e' }), false, 'not on file yet')
+    // The net: the pass closes it. Its closing line is the second write, held too.
+    const ending = A.endHandover('e', { why: 'did not answer its hand-over', netAt: 1900 }, 2000)
+    await turns()
+    assert.equal(held.length, 2, 'the closing line is held beside the kept write')
+    for (const at of order) {
+      held[at].open()
+      await turns()
+    }
+    assert.equal(await ending, true)
+    // A restart: a new store reads the file, as the board's start does.
+    const B = await fileStore(dir, 3000)
+    const [envelope] = B.outbox()
+    assert.deepEqual([envelope.state, envelope.why, envelope.netAt], ['dropped', 'did not answer its hand-over', 1900])
+    assert.deepEqual(await B.take('A', 3000, KEEP), [], 'a take hands out nothing')
+    assert.deepEqual(foldOutbox(await readFile(join(dir, 'outbox.jsonl'), 'utf8')).map(one => one.state), ['dropped'], 'the file folds the same')
+  })
+}
