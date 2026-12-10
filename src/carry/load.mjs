@@ -51,7 +51,8 @@ export async function load(roots, options = {}, deps) {
   }
   const clone = await ensureDataClone({ git, dir: roots.dataDir, remote: roots.remote, branch, fs })
   const moved = clone.made === 'kept' ? await fastForward({ git, dir: roots.dataDir, branch }) : { before: null, after: clone.head }
-  const savedText = await fs.readFile(join(roots.dataDir, 'saved.json'), 'utf8').catch(() => null)
+  // F156 (chat 1): a saved.json that is held or cannot be read stops the load (readIfThere throws); only one that is not there is "no save".
+  const savedText = await readIfThere(fs, join(roots.dataDir, 'saved.json'), 'utf8')
   const saved = savedText === null ? null : JSON.parse(savedText)
   if (saved === null) { log(`Nothing to load: ${branch} holds no save yet`); return { ok: false, refusals: [{ code: 'empty', text: `${branch} holds no save yet`, who: 'the other PC' }], warnings } }
   facts.practiceData = saved.kind === 'practice' && !practice
@@ -73,7 +74,7 @@ export async function load(roots, options = {}, deps) {
     return { ok: true, refusals: [], warnings, pictures: got }
   }
 
-  // ---- the set and what this PC changed since its last sync
+  // ---- the set and what this PC changed since its last sync. F156: a cut or failed ls-files throws (lines), never an empty save.
   const paths = lines(await git(roots.dataDir, ['ls-files', '--', ...SET_ROOTS.map(root => root.replace(/\/$/, ''))])).map(slashes)
   const plan = []
   for (const to of paths) {
@@ -106,6 +107,20 @@ export async function load(roots, options = {}, deps) {
   const guarded = loadGuards(facts, { park })
   warnings.push(...guarded.warnings)
   if (guarded.refusals.length > 0) return refused(guarded, log, warnings)
+
+  // ---- settings, read before any write. F156 (chat 1's review): a held or unreadable carried config stops the load (readIfThere);
+  // only one that is not there is skipped. F156 (delta review): read here, before the backup and the writes, so a held one stops the
+  // load with nothing replaced (it was read after the writes: a half-done load with no backup stamp shown).
+  const carriedText = await readIfThere(fs, join(roots.dataDir, 'settings', 'config.json'), 'utf8')
+  let nextConfig = null
+  if (carriedText !== null) {
+    // A first load has no config.json here (roots.config null): nothing of this PC's to keep. Review 4: what this PC keeps is its RAW
+    // config.json (codex, label, sync, %ENV% paths as written), never the parsed config with its defaults.
+    // B1707 (chat 1's review): config.json is written back below, so only one that is not there or does not parse falls back to the
+    // parsed config; any other error (tried again first) stops the load before this PC's settings are written over.
+    const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^﻿/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
+    nextConfig = set.settingsFromCarry(JSON.parse(carriedText), { project: roots.project, boardDir: roots.boardDir, current: currentRaw })
+  }
 
   // ---- backup, outside the game repo
   const stamp = stampOf(now)
@@ -145,17 +160,8 @@ export async function load(roots, options = {}, deps) {
     }
     written.push(one.to)
   }
-  // ---- settings
-  const carriedText = await fs.readFile(join(roots.dataDir, 'settings', 'config.json'), 'utf8').catch(() => null)
-  if (carriedText !== null) {
-    // A first load has no config.json here (roots.config null): nothing of this PC's to keep. Review 4: what this PC keeps is its RAW
-    // config.json (codex, label, sync, %ENV% paths as written), never the parsed config with its defaults.
-    // B1707 (chat 1's review): config.json is written back below, so only one that is not there or does not parse falls back to the
-    // parsed config; any other error (tried again first) stops the load before this PC's settings are written over.
-    const currentRaw = roots.config === null ? {} : await again(() => fs.readFile(join(roots.boardDir, 'config.json'), 'utf8')).then(text => JSON.parse(text.replace(/^\uFEFF/, '')) ?? {}).catch(error => { if (error?.code === 'ENOENT' || error instanceof SyntaxError) return roots.config ?? {}; throw error })
-    const next = set.settingsFromCarry(JSON.parse(carriedText), { project: roots.project, boardDir: roots.boardDir, current: currentRaw })
-    if (!dryRun) { await writeAtomic(join(roots.boardDir, 'config.json'), `${JSON.stringify(next, null, 2)}\n`); journal(join(roots.boardDir, 'config.json')) }
-  }
+  // ---- settings (read and made above, before any write)
+  if (nextConfig !== null && !dryRun) { await writeAtomic(join(roots.boardDir, 'config.json'), `${JSON.stringify(nextConfig, null, 2)}\n`); journal(join(roots.boardDir, 'config.json')) }
   // (The project's settings file is an item of the plan above, review c.)
   // ---- a practice load starts paused
   if (practice && !dryRun) {
@@ -207,7 +213,9 @@ export async function load(roots, options = {}, deps) {
   for (const one of heldWords) log(`Held word for ${one.chat}${one.step ? ` (${one.step})` : ''}, retype it: ${String(one.words).split('\n')[0].slice(0, 160)}`)
   for (const one of added) log(`User settings: added ${one}`)
   for (const one of await deps.lacks()) log(`This PC lacks: ${one}`)
-  if (!await hasIdentity(git, roots.boardDir)) log('This PC lacks: a git identity (user.name and user.email)')
+  // F156 (delta review): the load is done here; a failed identity look is a warning, never a failed load.
+  const identity = await hasIdentity(git, roots.boardDir).catch(error => { warnings.push(`the git identity could not be checked: ${error.message}`); log(`Warning: the git identity could not be checked: ${error.message}`); return true })
+  if (!identity) log('This PC lacks: a git identity (user.name and user.email)')
   return { ok: true, refusals: [], warnings, written, replaced: replaced.map(one => one.to), stamp: backedUp && !dryRun ? stamp : null, timed, pictures: got, heldWords, boardSteps: saved.boardSteps ?? [], added, commit: moved.after, saved }
 }
 
@@ -224,14 +232,16 @@ async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
 /** `--undo <stamp>`: the backup's files back where they were. */
 async function undo({ roots, stamp, fs, log, journal, backupRoot }) {
   const dir = join(backupRoot, stamp)
-  const manifest = await fs.readFile(join(dir, 'backup.json'), 'utf8').then(text => JSON.parse(text)).catch(() => null)
+  // F156 (chat 1's review): a held or unreadable backup stops the undo (readIfThere); only one that is not there is "no backup".
+  const manifestText = await readIfThere(fs, join(dir, 'backup.json'), 'utf8')
+  const manifest = manifestText === null ? null : JSON.parse(manifestText)
   if (manifest === null) { log(`No backup ${stamp} under ${backupRoot}`); return { ok: false, refusals: [{ code: 'no-backup', text: `no backup ${stamp}`, who: 'you' }], warnings: [] } }
   let restored = 0
   for (const one of manifest.files ?? []) {
     // Review c: a file the load created (the project's settings file) is taken away again.
     if (one.created === true) { await fs.rm(one.target, { force: true }); journal(one.target); restored += 1; continue }
     const kept = join(dir, ...one.to.split('/'))
-    const bytes = await fs.readFile(kept).catch(() => null)
+    const bytes = await readIfThere(fs, kept)
     if (bytes === null) continue
     await fs.mkdir(dirname(one.target), { recursive: true })
     await writeAtomic(one.target, bytes)

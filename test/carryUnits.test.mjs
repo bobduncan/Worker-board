@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -299,4 +299,324 @@ test('round 3, review 6: only ENOENT (or ENOTDIR) means absent: blobOfFile and r
   assert.equal(await readIfThere(fsOf(gone), 'x'), null)
   await assert.rejects(readIfThere(fsOf(held), 'x', 'utf8'), /EBUSY/)
   assert.equal(await blobOfFile('x', { readFile: async () => Buffer.from('a\n') }), blobOf(Buffer.from('a\n')))
+})
+
+// F156 (2026-12-10, a gate's carryTwoPc under load): the carry git runner answered at the child's 'exit', which Node may give before
+// the child's output is read: an ls-remote that found the branch answered code 0 with no line, and load refused "origin has no branch
+// yet". It runs on spawnThread.mjs's runChild now, which answers at 'close'; a cut call never reads as a clean empty answer.
+test('F156: the board\'s child runner answers at close: output that comes after the child\'s exit is in the answer', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const { runChild } = await import('../src/spawnThread.mjs')
+  const fake = () => {
+    const child = new EventEmitter()
+    child.stdout = new PassThrough()
+    child.stderr = new PassThrough()
+    child.stdin = null
+    child.pid = 1
+    child.kill = () => true
+    return child
+  }
+  let child = null
+  let given = null
+  const answer = new Promise(done => runChild({ file: 'git', args: ['ls-remote'], input: null, timeoutMs: 5_000, maxBuffer: 1024, priority: null, cwd: 'C:/here', env: { A: '1' } },
+    { spawn: (file, args, options) => { given = options; child = fake(); return child }, setPriority: () => {}, clock: () => 0 }, done))
+  // As under load: the exit first, the line after it, then close.
+  child.emit('exit', 0)
+  child.stdout.end('0123456789012345678901234567890123456789\trefs/heads/board-data\n')
+  child.stderr.end()
+  await new Promise(done => setImmediate(done))
+  child.emit('close', 0)
+  const done = await answer
+  assert.deepEqual([done.code, done.error, done.stdout.trim().split('\t')[1]], [0, null, 'refs/heads/board-data'])
+  assert.deepEqual([given.cwd, given.env], ['C:/here', { A: '1' }], 'the folder and the environment reach the child')
+})
+
+test('F156: the carry git runner reads a cut call as a cut, never as a clean empty answer; remoteBranch then fails, never "no branch"', async () => {
+  const { gitRunner, remoteBranch } = await import('../src/carry/git.mjs')
+  const calls = []
+  const runOf = answer => async (file, args, options) => { calls.push({ file, args, options }); return answer }
+  const timedOut = gitRunner({ env: { PATH: 'p' }, run: runOf({ code: 0, stdout: '', stderr: '', error: 'timeout' }) })
+  assert.deepEqual(await timedOut('C:/repo', ['ls-remote', '--heads', 'origin'], { timeoutMs: 60_000 }), { code: null, out: '', err: 'git ls-remote took longer than 60 s', args: ['ls-remote', '--heads', 'origin'] })
+  assert.deepEqual([calls[0].file, calls[0].args.slice(0, 3), calls[0].options.cwd, calls[0].options.timeoutMs], ['git', ['--no-optional-locks', '-c', 'gc.auto=0'], 'C:/repo', 60_000])
+  assert.equal(calls[0].options.env.GIT_TERMINAL_PROMPT, '0')
+  await assert.rejects(remoteBranch(timedOut, 'C:/repo', 'origin', 'board-data'), /ls-remote origin failed: git ls-remote took longer than/)
+  const tooMuch = gitRunner({ env: {}, run: runOf({ code: 0, stdout: 'x', stderr: '', error: 'maxBuffer' }) })
+  assert.equal((await tooMuch('C:/repo', ['status'])).code, null)
+  const unstarted = gitRunner({ env: {}, run: runOf({ code: null, stdout: '', stderr: '', error: 'spawn git ENOENT' }) })
+  assert.deepEqual(await unstarted('C:/repo', ['status']), { code: 127, out: '', err: 'spawn git ENOENT', args: ['status'] })
+  const fine = gitRunner({ env: {}, run: runOf({ code: 0, stdout: 'abc\n', stderr: '', error: null }) })
+  assert.deepEqual(await fine('C:/repo', ['rev-parse', 'HEAD'], { input: 'in' }), { code: 0, out: 'abc\n', err: '', args: ['rev-parse', 'HEAD'] })
+  assert.equal(calls.at(-1).options.input, 'in')
+})
+
+// F156 (chat 1's review of f8ca5167): carry's output readers throw for any code but 0, so a cut call stops a load or save; never an
+// empty set read as "nothing". Load and save run here on a temp folder with a fake git (each verb answers as the case sets it) and
+// the real fs, through the seams the two-PC test uses (git, fs, recordFile, boardAnswers, keepers).
+const SHA = 'a'.repeat(40)
+const held = () => Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' })
+async function carryWorld({ answers = {}, answer = () => undefined, heldFile = null, practice = false, targetOf = () => null } = {}) {
+  const fsp = await import('node:fs/promises')
+  const root = mkdtempSync(join(tmpdir(), 'carry-cut-'))
+  const project = join(root, 'project')
+  const boardDir = join(root, 'board')
+  const dataDir = join(root, 'data')
+  const workDir = join(project, '.claude', 'work')
+  for (const dir of [join(dataDir, '.git', 'info'), workDir, join(boardDir, 'data'), join(root, 'memory')]) mkdirSync(dir, { recursive: true })
+  writeFileSync(join(dataDir, '.git', 'info', 'exclude'), '')
+  writeFileSync(join(dataDir, 'saved.json'), JSON.stringify({ kind: practice ? 'practice' : 'final', layout: 'project' }))
+  const branch = practice ? 'workerboard-practice' : 'workerboard-data'
+  const calls = []
+  const git = async (cwd, args) => {
+    calls.push(args)
+    // As real git: a call in a folder that is not there does not start.
+    if (!existsSync(cwd)) return { code: 127, out: '', err: 'spawn git ENOENT', args }
+    const own = answer(cwd, args)
+    if (own !== undefined) return { err: '', ...own, args }
+    const verb = args[0] === 'symbolic-ref' ? 'branch' : args[0] === 'rev-parse' && args.includes('@{u}') ? 'upstream' : args[0]
+    const given = answers[verb]
+    if (given !== undefined) return { err: '', ...given, args }
+    if (verb === 'ls-remote') return { code: 0, out: `${SHA}\trefs/heads/${branch}\n`, err: '', args }
+    if (verb === 'branch') return { code: 0, out: `${branch}\n`, err: '', args }
+    if (verb === 'upstream') return { code: 128, out: '', err: 'fatal: no upstream configured', args }
+    if (verb === 'rev-parse') return { code: 0, out: `${SHA}\n`, err: '', args }
+    if (verb === 'config') return { code: 0, out: args.length === 2 ? 'Tester\n' : '', err: '', args }
+    return { code: 0, out: '', err: '', args }
+  }
+  const fs = {
+    ...fsp,
+    readFile: async (file, ...rest) => { if (heldFile !== null && String(file).replace(/\\/g, '/').endsWith(heldFile)) throw held(); return fsp.readFile(file, ...rest) },
+  }
+  const recordFile = join(boardDir, 'data', 'carry.json')
+  const roots = {
+    boardDir, project, config: { project, gameRepo: project, work: '.claude/work', port: 4310 }, gameRepo: project, workDir, dataDir, isExplicitData: false,
+    remote: join(root, 'remote.git'), picturesFolder: null, keepSetFile: null, memoryDir: join(root, 'memory'), userSettingsFile: join(root, 'settings.json'),
+  }
+  const set = {
+    targetOf, carrySet: async () => ({ files: [], skipped: [] }), carriedSettings: () => ({ port: 4310 }), carriedUserSettings: () => ({}),
+    settingsFromCarry: carried => carried,
+  }
+  const deps = {
+    git, set, pictures: {}, fs, recordFile, boardAnswers: async () => [], keepers: async () => [], lockAgeMs: async () => null,
+    lacks: async () => [], secrets: async () => [], driveFree: async () => null,
+  }
+  const logs = []
+  const options = { practice, log: text => logs.push(text), now: 1794830000000 }
+  return { root, roots, deps, options, logs, calls, recordFile, dataDir, boardDir, done: () => rmSync(root, { recursive: true, force: true }) }
+}
+
+test('F156: a load whose ls-files is cut (code null or a failure) stops, and writes no record; the same load with a clean ls-files records its sync', async () => {
+  for (const cut of [{ code: null, out: '', err: 'git ls-files took longer than 20 s' }, { code: 128, out: '', err: 'fatal: index file corrupt' }]) {
+    const world = await carryWorld({ answers: { 'ls-files': cut } })
+    try {
+      await assert.rejects(load(world.roots, world.options, world.deps), /git ls-files failed/)
+      assert.equal(existsSync(world.recordFile), false, 'no record: the next save still sees it is behind origin')
+    } finally { world.done() }
+  }
+  const control = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  try {
+    const done = await load(control.roots, control.options, control.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(JSON.parse(readFileSync(control.recordFile, 'utf8')).synced['workerboard-data'], SHA, 'the harness reaches the record')
+  } finally { control.done() }
+})
+
+test('F156: a save whose diff --cached is cut stops before its record (never "nothing new to commit"); a clean empty diff saves', async () => {
+  const world = await carryWorld({ practice: true, answers: { diff: { code: null, out: '', err: 'git diff took longer than 20 s' } } })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /git diff failed: git diff took longer than 20 s/)
+    assert.equal(existsSync(world.recordFile), false)
+  } finally { world.done() }
+  const control = await carryWorld({ practice: true })
+  try {
+    const done = await save(control.roots, control.options, control.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(existsSync(control.recordFile), true, 'the harness reaches the record')
+  } finally { control.done() }
+})
+
+test('F156: a save whose guard status fails stops (never "no changes"), and so does one whose data-home ls-files is cut', async () => {
+  for (const answers of [{ status: { code: 128, out: '', err: 'fatal: not a git repository' } }, { status: { code: null, out: '', err: 'git status took longer than 20 s' } }]) {
+    const world = await carryWorld({ practice: true, answers })
+    try {
+      await assert.rejects(save(world.roots, world.options, world.deps), /git status in .* failed/)
+      assert.equal(existsSync(world.recordFile), false)
+    } finally { world.done() }
+  }
+  const world = await carryWorld({ practice: true, answers: { 'ls-files': { code: null, out: '', err: 'git ls-files took longer than 20 s' } } })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /git ls-files failed/)
+  } finally { world.done() }
+})
+
+test('F156: the anonymous-read check fails closed: code 0 is public, git\'s refusal (128) private, a cut or unstarted call throws', async () => {
+  const { isAnonymouslyReadable } = await import('../src/carry/git.mjs')
+  const answering = answer => async () => answer
+  const url = 'https://example.test/data.git'
+  assert.equal(await isAnonymouslyReadable(answering({ code: 0, out: '', err: '' }), 'C:/b', url), true)
+  assert.equal(await isAnonymouslyReadable(answering({ code: 128, out: '', err: 'fatal: could not read Username' }), 'C:/b', url), false)
+  await assert.rejects(isAnonymouslyReadable(answering({ code: null, out: '', err: 'git ls-remote took longer than 60 s' }), 'C:/b', url), /could not tell whether .* took longer than 60 s/)
+  await assert.rejects(isAnonymouslyReadable(answering({ code: 127, out: '', err: 'spawn git ENOENT' }), 'C:/b', url), /could not tell whether/)
+  assert.equal(await isAnonymouslyReadable(answering({ code: null, out: '', err: '' }), 'C:/b', 'C:/local/remote.git'), false, 'a local path is never asked')
+})
+
+test('F156: a held saved.json, carried config or undo backup stops the load (EBUSY through the fs seam), never "no save" or "no backup"', async () => {
+  for (const heldFile of ['data/saved.json', 'data/settings/config.json']) {
+    const world = await carryWorld({ heldFile, answers: { 'ls-files': { code: 0, out: '' } } })
+    try {
+      if (heldFile.endsWith('config.json')) { mkdirSync(join(world.dataDir, 'settings')); writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}') }
+      await assert.rejects(load(world.roots, world.options, world.deps), /EBUSY/, heldFile)
+      assert.equal(existsSync(world.recordFile), false, `${heldFile}: no record`)
+    } finally { world.done() }
+  }
+  for (const heldFile of ['backup.json', 'kept/home/a.md']) {
+    const world = await carryWorld({ heldFile: `carry-backup/S1/${heldFile}` })
+    try {
+      const dir = join(world.boardDir, 'data', 'carry-backup', 'S1')
+      mkdirSync(join(dir, 'kept', 'home'), { recursive: true })
+      writeFileSync(join(dir, 'kept', 'home', 'a.md'), 'kept\n')
+      writeFileSync(join(dir, 'backup.json'), JSON.stringify({ at: 1, files: [{ to: 'kept/home/a.md', target: join(world.root, 'a.md') }] }))
+      await assert.rejects(load(world.roots, { ...world.options, undo: 'S1' }, world.deps), /EBUSY/, heldFile)
+      assert.equal(existsSync(join(world.root, 'a.md')), false)
+    } finally { world.done() }
+  }
+})
+
+// F156 (delta review of 5c78d21c): the counts, the worktree listing, the board's origin, the carried config's moment and the identity
+// look after a finished load. A final save needs a paused board and no origin branch yet (else "load first").
+async function finalSaveWorld({ answers = {}, ...rest } = {}) {
+  const world = await carryWorld({ ...rest, answers: { 'ls-remote': { code: 0, out: '' }, ...answers } })
+  writeFileSync(join(world.roots.workDir, 'pause.json'), JSON.stringify({ state: 'pausing', since: 1, by: 'you' }))
+  return world
+}
+const stepFile = (world, id, branch) => writeFileSync(join(world.roots.workDir, `${id}.md`), `Id: ${id}\nKind: step\nTitle: a step\nState: in progress\nOwner: Worker 2\nSince: 2026-11-16 10:00\nBranch: ${branch}\n`)
+const CUT = verb => ({ code: null, out: '', err: `git ${verb} took longer than 20 s` })
+const isVerify = (args, ref) => args[0] === 'rev-parse' && args.includes('--verify') && args.at(-1) === ref
+
+test('F156 delta: a cut count of a step branch stops the save (never "nothing to push"); only a base that is not there counts 0', async () => {
+  const branches = { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, 'rev-list': CUT('rev-list') }
+  const world = await finalSaveWorld({ answers: branches })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed: git rev-list took longer than 20 s/)
+    assert.equal(existsSync(world.recordFile), false)
+  } finally { world.done() }
+  const noBase = await finalSaveWorld({ answers: branches, answer: (cwd, args) => (isVerify(args, 'origin/main') ? { code: 1, out: '' } : undefined) })
+  try {
+    const done = await save(noBase.roots, noBase.options, noBase.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+  } finally { noBase.done() }
+})
+
+test('F156 delta: a cut count of commits not on origin stops the save (never no main-ahead refusal)', async () => {
+  const world = await finalSaveWorld({ answers: { upstream: { code: 0, out: 'origin/main\n' }, 'rev-list': CUT('rev-list') } })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed/)
+  } finally { world.done() }
+})
+
+test('F156 delta: a cut worktree listing stops the save; a deleted or prunable worktree is "in no worktree here", never a git call in it', async () => {
+  const world = await carryWorld({ practice: true, answers: { worktree: CUT('worktree') } })
+  try {
+    stepFile(world, 'B1', 'b1')
+    await assert.rejects(save(world.roots, world.options, world.deps), /git worktree failed/)
+  } finally { world.done() }
+  for (const kind of ['gone', 'prunable']) {
+    const listed = root => (kind === 'gone' ? `worktree ${join(root, 'gone')}\nHEAD ${SHA}\nbranch refs/heads/b1\n` : `worktree ${root}\nHEAD ${SHA}\nbranch refs/heads/b1\nprunable gitdir file points to non-existent location\n`)
+    let root = null
+    const one = await carryWorld({ practice: true, answer: (cwd, args) => (args[0] === 'worktree' ? { code: 0, out: listed(root) } : undefined) })
+    root = one.root
+    try {
+      stepFile(one, 'B1', 'b1')
+      const done = await save(one.roots, one.options, one.deps)
+      assert.equal(done.ok, true, `${kind}: ${JSON.stringify(done.refusals)}`)
+      assert.ok(one.logs.some(text => /B1: its branch b1 is checked out in no worktree here/.test(text)), `${kind}: ${one.logs.join('\n')}`)
+    } finally { one.done() }
+  }
+})
+
+test('F156 delta: a step worktree whose status is cut stops the save (never "no uncommitted work")', async () => {
+  let root = null
+  const world = await carryWorld({ practice: true, answer: (cwd, args) => (args[0] === 'worktree' ? { code: 0, out: `worktree ${root}\nHEAD ${SHA}\nbranch refs/heads/b1\n` } : args[0] === 'status' && cwd === root ? CUT('status') : undefined) })
+  root = world.root
+  try {
+    stepFile(world, 'B1', 'b1')
+    await assert.rejects(save(world.roots, world.options, world.deps), /git status in .* failed/)
+  } finally { world.done() }
+})
+
+test('F156 delta: a cut "remote get-url" of the board stops the save; only git\'s "No such remote" (code 2) is no origin', async () => {
+  const answers = { 'for-each-ref': { code: 0, out: `fixb ${SHA}\n` } }
+  const world = await finalSaveWorld({ answers: { ...answers, remote: CUT('remote') } })
+  try {
+    stepFile(world, 'B1', 'fixb')
+    await assert.rejects(save(world.roots, world.options, world.deps), /git remote failed/)
+  } finally { world.done() }
+  const none = await finalSaveWorld({ answers: { ...answers, remote: { code: 2, out: '', err: "error: No such remote 'origin'" } } })
+  try {
+    stepFile(none, 'B1', 'fixb')
+    const done = await save(none.roots, none.options, none.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.ok(none.logs.some(text => /B1: its branch fixb is the board repository's, which has no origin here; not pushed/.test(text)), none.logs.join('\n'))
+  } finally { none.done() }
+})
+
+test('F156 delta: a held carried config stops the load before anything is replaced or backed up', async () => {
+  const world = await carryWorld({ heldFile: 'data/settings/config.json', answers: { 'ls-files': { code: 0, out: 'home/a.md\n' } }, targetOf: to => (to === 'home/a.md' ? join(world.roots.project, 'a.md') : null) })
+  try {
+    mkdirSync(join(world.dataDir, 'home'))
+    writeFileSync(join(world.dataDir, 'home', 'a.md'), 'from the other PC\n')
+    writeFileSync(join(world.roots.project, 'a.md'), 'this PC\n')
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    await assert.rejects(load(world.roots, world.options, world.deps), /EBUSY/)
+    assert.equal(readFileSync(join(world.roots.project, 'a.md'), 'utf8'), 'this PC\n', 'nothing replaced')
+    assert.equal(existsSync(join(world.boardDir, 'data', 'carry-backup')), false, 'no backup begun')
+  } finally { world.done() }
+})
+
+test('F156 delta: an identity look that fails after a finished load is a warning, never a failed load', async () => {
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } }, answer: (cwd, args) => (args[0] === 'config' && args.length === 2 ? CUT('config') : undefined) })
+  try {
+    const done = await load(world.roots, world.options, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.ok(done.warnings.some(text => /the git identity could not be checked: git config failed/.test(text)), JSON.stringify(done.warnings))
+    assert.equal(existsSync(world.recordFile), true)
+  } finally { world.done() }
+})
+
+test('F156 delta: the readers and the "absent" answers: line()/lines() throw for a cut call; code 1 (or 128 for @{u}) is absent, null or 127 throws', async () => {
+  const { line, lines, commitOf, hasIdentity, commitsNotOnOrigin, peekDataClone } = await import('../src/carry/git.mjs')
+  const cut = { code: null, out: 'abc\n', err: 'git rev-parse took longer than 20 s', args: ['rev-parse'] }
+  assert.throws(() => line(cut), /git rev-parse failed: git rev-parse took longer than 20 s/)
+  assert.throws(() => lines(cut), /git rev-parse failed/)
+  assert.throws(() => line({ code: 127, out: 'x', err: 'spawn git ENOENT', args: ['ls-files'] }), /git ls-files failed: spawn git ENOENT/)
+  assert.equal(line({ code: 0, out: 'a\nb\n', err: '' }), 'a')
+  assert.deepEqual(lines({ code: 0, out: 'a\n\n b \n', err: '' }), ['a', 'b'])
+  const answering = answer => async () => answer
+  for (const [code, err] of [[null, 'took longer than 20 s'], [127, 'spawn git ENOENT']]) {
+    const broken = answering({ code, out: '', err })
+    await assert.rejects(commitOf(broken, 'C:/d', 'HEAD'), new RegExp(err))
+    await assert.rejects(hasIdentity(broken, 'C:/d'), new RegExp(err))
+    await assert.rejects(commitsNotOnOrigin(broken, 'C:/d'), new RegExp(err))
+    await assert.rejects(peekDataClone({ git: broken, dir: 'C:/d', branch: 'workerboard-data', fs: { access: async () => {} } }), new RegExp(err))
+  }
+  assert.equal(await commitOf(answering({ code: 1, out: '', err: '' }), 'C:/d', 'HEAD'), null)
+  assert.equal(await hasIdentity(answering({ code: 1, out: '', err: '' }), 'C:/d'), false)
+  assert.deepEqual(await commitsNotOnOrigin(answering({ code: 128, out: '', err: 'fatal: no upstream configured' }), 'C:/d'), { upstream: null, count: 0 })
+  assert.deepEqual(await peekDataClone({ git: answering({ code: 1, out: '', err: '' }), dir: 'C:/d', branch: 'workerboard-data', fs: { access: async () => {} } }), { made: 'peeked', exists: true, onBranch: false, head: null })
+})
+
+test('F156 delta: a dry run with the folder on the other kind\'s branch asks ls-tree only when this branch is there', async () => {
+  const other = { branch: { code: 0, out: 'workerboard-data\n' }, 'ls-tree': CUT('ls-tree') }
+  const absent = await carryWorld({ practice: true, answers: other, answer: (cwd, args) => (isVerify(args, 'refs/heads/workerboard-practice') ? { code: 1, out: '' } : undefined) })
+  try {
+    const done = await save(absent.roots, { ...absent.options, dryRun: true }, absent.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(absent.calls.some(args => args[0] === 'ls-tree'), false, 'no ls-tree of a branch that is not there')
+  } finally { absent.done() }
+  const there = await carryWorld({ practice: true, answers: { ...other, 'ls-tree': { code: 0, out: 'data/.claude/work/B7.md\n' } } })
+  try {
+    const done = await save(there.roots, { ...there.options, dryRun: true }, there.deps)
+    assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['layout']])
+  } finally { there.done() }
 })
