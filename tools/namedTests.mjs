@@ -28,8 +28,8 @@ export const HUB_MOST = 60
  * A test file that reads every test file for a rule (such as tempLeaks: every mkdtemp is removed): it names no changed file, so it is
  * listed whenever the branch adds or changes a file under test/ (chat 1's case of 2026-12-10: B1736's go-live was refused by
  * tempLeaks). Its code walks the test folder: join(ROOT, 'test'), a walk of 'src', 'tools' and 'test', a testFiles( reader, or a
- * readdir or walk of HERE or TEST. On 2026-12-10 this found 7: compareWithMain, gitEnvGuard, goliveFiles, guardFiles, tempLeaks,
- * testApps and testOwner.
+ * readdir or walk of HERE or TEST. On 2026-12-10 this found 8: compareWithMain, gitEnvGuard, goliveFiles, guardFiles, tempLeaks,
+ * testApps, testOwner, and namedTests itself (its made-up files hold the same words: a few more files run, never fewer).
  */
 export const READS_TESTS = /join\(\s*(?:ROOT|HERE|REPO|root)\s*,\s*'test'\s*\)|\[\s*'src',\s*'tools',\s*'test'|\btestFiles\(|\b(?:readdirSync|walk)\(\s*(?:HERE|TEST)\b/
 

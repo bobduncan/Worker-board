@@ -11788,7 +11788,7 @@ real Windows handle, a file or folder in the way, and the review's two refused c
 Of 10 go-lives refused from 2026-12-05 to 2026-12-10, 6 failed on a test file that its builder had not run, though it named a file the
 change touched or (B1736, tempLeaks) read every test file; the builder picks its related tests by hand. `tools/namedTests.mjs` lists them:
 every test file (test/**/*.test.mjs) whose text holds the name of a changed file (its last part, at a word start), each changed test
-file itself, and, when a file under test/ changed, every test whose code walks the test folder (`READS_TESTS`: 7 on 2026-12-10, such
+file itself, and, when a file under test/ changed, every test whose code walks the test folder (`READS_TESTS`: 8 on 2026-12-10, such
 as tempLeaks, testApps and testOwner). Changed means: differs from the
 merge base with origin/main (or main), committed or not, plus new files not committed yet. A changed file named by more than `HUB_MOST`
 (60) test files is a hub: left out and said (33 files on 2026-12-10, such as server.mjs, public/board.js and the store's code), for the
