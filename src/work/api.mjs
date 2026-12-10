@@ -71,7 +71,7 @@ import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './act
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
 import { cutWords, groupOfStep } from '../goalGuard.mjs'
-import { HOLD_MINUTES, HOLD_ROUTE, heldAsksDue, heldFrom, holdHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
+import { HOLD_ROUTE, heldAsksDue, heldFrom, holdEndedHistory, holdHistory, holdLiftedHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
 import { offMsOf } from './handoverBoard.mjs'
 import { HOLDABLE, WITH_WORKER, heldBy, rethinkHolds, rethinkLine, rethinkWords, withHold, withoutHoldOf } from './rethink.mjs'
 import { topicOf } from './rethinkTopic.mjs'
@@ -1831,7 +1831,7 @@ async function releaseHold(found, w, { stillStands = null, since = '' } = {}) {
   put(item, 'Filed', String(w.now))
   const route = stillStands === null ? notRecheckedLine(chat, since || held?.minute || '?') : stillStandsLine(now, stillStands)
   item.sections.set('Route', [...(item.sections.get('Route') ?? []), route])
-  const history = stillStands === null ? `hold ended: ${chat} did not re-check it in ${HOLD_MINUTES} minutes of the board's running time` : `hold lifted: ${chat} says it still stands`
+  const history = stillStands === null ? holdEndedHistory(chat) : holdLiftedHistory(chat)
   const done = await save(ordered(said(item, w, history)), found.text, w)
   return done.ok ? { ok: true, item } : done
 }
@@ -6157,7 +6157,9 @@ async function incident(body, w) {
   const isBack = wasEnded && old?.standing !== true
   if (old?.standing === true) {
     const why = `old case still standing (began ${clock(old.since)}, before ${old.fix === null ? 'it was closed' : `${old.fix} was done`} at ${clock(old.doneAt)})`
-    if (!(loaded.item.sections.get('History') ?? []).some(entry => entry.endsWith(why))) next = said(next, w, why)
+    // B1728 (entry 37): once, by the line's own words, whole (whoever filed the finding wrote it, as its "came back"); before, any line
+    // that ENDED in these words (a close's why, a re-key's) kept the board from writing its own.
+    if (!(loaded.item.sections.get('History') ?? []).some(entry => lineWordsOf(entry).trimEnd() === why)) next = said(next, w, why)
   }
   if (isBack) next = said(put(put(next, 'State', 'came back'), 'Since', stamp(w.now)), w, `came back (seen ${count} times${old === null ? '' : `; old case outlived its ${old.fix === null ? 'close' : 'fix'}`})`)
   next = ordered(next)

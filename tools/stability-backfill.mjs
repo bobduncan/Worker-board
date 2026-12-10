@@ -21,14 +21,15 @@
 //   stable day). Off time is the history's gap lines (complete as far as the history reaches back); pause time is the actions log's
 //   pause-all ... resume-all (only from its first line: an earlier pause is not known and a day before it is measured by its off time).
 // - alarms come from the X files (First seen, else Since): complete from the oldest incident in the store. False = closed with
-//   "No fault" or "obsolete" only; an incident that went gone is real.
+//   "No fault" or "obsolete" only, as whole words; an incident that went gone is real. B1728: a backfilled day is one with no line yet,
+//   so it counts by today's rule and carries its version (src/stability.mjs ALARMS_VERSION); a recorded day keeps its own.
 
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { gapsOf, parseHistory } from '../src/history.mjs'
-import { alarmsOf, dayLineOf, dayOf, dayStartOf, interventionsOf, measuredOf, mergedOutbox, nextDayStartOf } from '../src/stability.mjs'
+import { ALARMS_VERSION, alarmsOf, dayLineOf, dayOf, dayStartOf, interventionsOf, measuredOf, mergedOutbox, nextDayStartOf } from '../src/stability.mjs'
 import { parseItem, sinceMs, valueOf } from '../src/work/item.mjs'
 
 const MINUTE = 60_000
@@ -137,7 +138,7 @@ export async function backfill({ dataDir, storeDir, days = 14, now = Date.now() 
       unsure.push({ at: from, kind: 'woke-outside', what: 'Chats woken from outside and app restarts are not known for this day', why: `no wake attempt is recorded before ${firstWakeAt === null ? 'any' : stamp(firstWakeAt)}` })
     }
     const line = dayLineOf({ day, interventions, unsure, alarms: alarmsOf(incidents, day), now, closed: true, measure: measuredOf({ day, now, closed: true, actions, gaps }) })
-    lines.push({ ...line, idleWithWorkMinutes: null, backfilled: true })
+    lines.push({ ...line, alarmsVersion: ALARMS_VERSION, idleWithWorkMinutes: null, backfilled: true })
   }
 
   const notes = [
