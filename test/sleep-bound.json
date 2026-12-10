@@ -1,6 +1,19 @@
 {
   "entries": [
     {
+      "file": "test/clearAfterStepBoard.test.mjs",
+      "hash": "d03f3f6ffddcf5a3c50b7a22fb6d5767f9fcdda4f6799f88470ff210d64a2fd6",
+      "wallS": 47.3,
+      "cpuS": 9.6,
+      "threads": 0.203,
+      "measured": "2026-12-10",
+      "measuredAt": "2026-12-10T01:54:57.905Z",
+      "band": [
+        48.1,
+        57.2
+      ]
+    },
+    {
       "file": "test/listNotRunning.test.mjs",
       "hash": "c66063e6c3b519260e9f975e13285190b52a6b06b965c5dcb7dae6fced55093e",
       "wallS": 63.3,
@@ -24,6 +37,32 @@
       "band": [
         27.9,
         32.5
+      ]
+    },
+    {
+      "file": "test/reportedBackgroundBoard.test.mjs",
+      "hash": "7a4b2155951df83475027f3f654d481801e477b3a00712555aec00463331550e",
+      "wallS": 61.1,
+      "cpuS": 15.2,
+      "threads": 0.249,
+      "measured": "2026-12-10",
+      "measuredAt": "2026-12-10T01:54:57.905Z",
+      "band": [
+        61.8,
+        66.6
+      ]
+    },
+    {
+      "file": "test/shutdownBoard.test.mjs",
+      "hash": "e548210dcab486befc8151c43f45189d3ccda9e831b84df34f599a44aebffc7f",
+      "wallS": 61.1,
+      "cpuS": 9.2,
+      "threads": 0.151,
+      "measured": "2026-12-10",
+      "measuredAt": "2026-12-10T01:54:57.905Z",
+      "band": [
+        61.5,
+        65.6
       ]
     }
   ]
