@@ -278,7 +278,8 @@ test('the review: the list runs where the board\'s loops run: the server gives i
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../../server.mjs', import.meta.url), 'utf8')
   const index = await readFile(new URL('../../src/supervisor/index.mjs', import.meta.url), 'utf8')
-  assert.match(server, /const ownsLoops = LOOP_LOCK === null \? async \(\) => true : loopGate\(\{\n\s+owner: loopOwner\(\{/)
+  // B1721: a board without the lock has the gate too (its owner always says yes), so an owed start read is a failed gain there as well.
+  assert.match(server, /const ownsLoops = LOOP_LOCK === null \? loopGate\(\{ owner: async \(\) => true, [^\n]*\}\) : loopGate\(\{\n\s+isOwed: [^\n]*\n\s+owner: loopOwner\(\{/)
   assert.match(server, /\n\s+owns: ownsLoops,\n/)
   // F55: the claim file beside the lock comes from claimFile.mjs (a hard link, the retrying removal); the lock itself keeps its unflushed
   // heartbeat (B934); no settle.

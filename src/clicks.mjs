@@ -14,7 +14,7 @@
 
 import { readFile, stat } from 'node:fs/promises'
 
-import { appendLines } from './write.mjs'
+import { again, appendLines } from './write.mjs'
 
 /** A click id: made by the page, kept for that click's retries. */
 export const CLICK_ID = /^[A-Za-z0-9_-]{8,64}$/
@@ -55,14 +55,21 @@ export function clickLedger({ file = null, append = appendLines, read = path => 
   let seen = null
   const trim = () => { while (records.size > KEEP) records.delete(records.keys().next().value) }
   /** Reads the file into the records (the last line of a click wins). */
+  // B1721: a file that is there but can't be read (held, too many open files: tried again first) is no empty record: the read
+  // fails, nothing is known as read (`seen` stays unknown), and the next call reads it again. A click whose word went must never
+  // look new, or its word goes twice.
   const reread = async () => {
     let text = ''
-    seen = await mtime(file)
+    const stamp = await mtime(file)
     try {
-      text = await read(file)
+      text = await again(() => read(file))
     } catch (error) {
-      if (error?.code !== 'ENOENT') console.error(`The clicks record could not be read (${error?.code ?? error?.message ?? 'unknown'}).`)
+      if (error?.code !== 'ENOENT') {
+        seen = undefined
+        throw Object.assign(new Error(`the clicks record could not be read (clicks.jsonl, ${error?.code ?? error?.message ?? 'unknown'})`), { code: error?.code })
+      }
     }
+    seen = stamp
     const fresh = new Map()
     for (const line of text.split(/\r?\n/)) {
       if (line.trim() === '') continue
@@ -84,10 +91,16 @@ export function clickLedger({ file = null, append = appendLines, read = path => 
   // write the file too: it is read anew whenever its modification time changed.
   const load = async () => {
     if (loading === null) loading = reread()
-    await loading
-    if (file !== null && (await mtime(file)) !== seen) {
-      loading = reread()
+    try {
       await loading
+      if (file !== null && (await mtime(file)) !== seen) {
+        loading = reread()
+        await loading
+      }
+    } catch (error) {
+      // B1721: a failed read is not kept: the next call reads again.
+      loading = null
+      throw error
     }
   }
   /** The record of a click if it still stands not sent (not sent, not ended, no word since), else null. */
