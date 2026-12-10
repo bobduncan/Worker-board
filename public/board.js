@@ -21284,7 +21284,10 @@ function advisorRefine(backlog) {
   const status = answered.stepStatus ?? null
   // refine-stop-tone: a held step's line is its hold, quiet, with no Send again (`stepStatus.stop`).
   if (status?.stop !== null && typeof status?.stop === 'object' && typeof status.stop.text === 'string') return { step: answered.id, text: status.stop.text, tone: status.stop.tone, canSend: status.stop.canSend === true }
-  return { step: answered.id, text: status?.line ?? `${answered.id}: answers in`, tone: 'answered' }
+  // B1720: a step on the ready list with its round left open has no `line` (only a new step has one): its status's own words say
+  // where it stands ("B9: held: its refine is not ready"); "answers in" only for a step with no status.
+  const words = typeof status?.words === 'string' && status.words !== '' ? `${answered.id}: ${status.words}` : null
+  return { step: answered.id, text: status?.line ?? words ?? `${answered.id}: answers in`, tone: 'answered' }
 }
 // advisorrefine:end
 

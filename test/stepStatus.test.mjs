@@ -737,3 +737,25 @@ test('15. the none-ready episode: worker A busy while B stays free is the same e
   assert.equal(s4.noWork.episodeSince, NOW - 15 * MIN, 'a new episode')
   assert.notDeepEqual(rule.check(viewOf(s4.noWork), {}).map(one => one.key), told.map(one => one.key))
 })
+
+test('14e. B1720: the Advisor card says where a step on the ready list stands whose round was left open, never "answers in" for it', () => {
+  // The Advisor card (board.js advisorRefine) reads the step's one status: a new step has its `line`; a step back on the ready list
+  // (refined, its round open, the person's answer after it) has none, and read "B9: answers in" when nobody had answered.
+  const back = (id, extra = []) => parseItem([`Id: ${id}`, 'Kind: step', 'Title: Light the pond', 'State: refined', 'Activity: Look', 'Goal: G60', 'Since: 2026-11-10 09:00', ...extra, 'Refined: open', '',
+    '## Refined', '  Refined (round 2, by Advisor, 2026-11-10 20:00):', '  Summary: A lamp at the pond.', '  Size: about 1 h', '',
+    '## History', '- 2026-11-10 09:00 Main: made', '- 2026-11-10 20:00 Advisor: refined, round 2', '- 2026-11-10 20:10 You: Q7 answered', '- 2026-11-10 20:20 server: in line → refined (returned by the go-live line: the gate failed)', ''].join('\n'))
+  const page = {}
+  vm.runInNewContext(`${slice('// advisorrefine:start', '// advisorrefine:end')}\nObject.assign(this, { advisorRefine })`, page)
+  const card = b1030 => plain(page.advisorRefine(plain(stateWith({ b1030 }).backlog)))
+  const own = card(back('B9'))
+  // The real state: the step is in the card's group (answered, open) and its status holds the hand-out's own hold, with no `line`.
+  const status = stateWith({ b1030: back('B9') }).stepStatus.B9
+  assert.deepEqual([status.kind, status.line, status.words], ['held', undefined, 'held: its refine is not ready'])
+  assert.deepEqual(own, { step: 'B9', text: 'B9: held: its refine is not ready', tone: 'answered' })
+  // A line stays the line; a step with no status at all is the only one that reads "answers in".
+  const answered = stepStatus => ({ id: 'B9', status: 'open', refineState: 'answered', ...(stepStatus === undefined ? {} : { stepStatus }) })
+  const bare = stepStatus => plain(page.advisorRefine([{ name: 'Look', steps: [answered(stepStatus)] }]))
+  assert.deepEqual(bare(undefined), { step: 'B9', text: 'B9: answers in', tone: 'answered' })
+  assert.deepEqual(bare({ kind: 'refine', words: 'its words', line: 'B9: its line' }), { step: 'B9', text: 'B9: its line', tone: 'answered' })
+  assert.equal(bare({ kind: 'held', words: 'held: its hold' }).text, 'B9: held: its hold')
+})
