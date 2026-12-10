@@ -13193,13 +13193,22 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
   otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
   not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
-- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1). The
-  review's small points (the quoted user-data-dir in the sweep, a browser that ignores the close frame, the DevTools error answer and the
-  whole-tree pins, test 2's time under load) go to the clean-up step.
+- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
+- **F163, the reviews' small points** (2026-12-10, chat 2; .claude/overview/chat2/f160/smalls.md): the sweep knows the profile quoted too
+  (`user-data-dir="<profile>"`, as Chromium writes its children's command lines); the deadline ends the shot itself (every waiting call
+  and the load answered) instead of waiting for the socket's 'close', which a browser that ignores the close frame never sends (Node's
+  WebSocket stays CLOSING for as long as the connection lasts: the connection ends with the browser, which the finally ends as at every
+  end); /json has the start's bound as a whole (startTries x 250 ms, AbortSignal), not undici's 300 s per fetch; closeLeft's and
+  shootPage's default runner is one name, CLEAN_RUN (runHere); the command's lines come from savedLines (the retried line among them).
+  The tests' probes read node's own exit state (alive), never a bare pid; a process a test starts beside the stand-in carries a mark of
+  that run alone, matched by WMI, and is ended in t.after.
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
 screenshot or between calls) and a layout past the limit, each with its message and its count of starts; a page whose load never comes,
 once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit and its
 answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY) and a failed start whose taskkill is cut, each with one
-start (the delta check).
+start (the delta check). F163: a browser that ignores the close frame (the deadline ends the shot, the browser and its folder still go); a
+DevTools error answer, a screenshot with no data and a layout error answer, none tried again; a stand-in browser's own child gone with it
+(taskkill /T); a /json that never answers ("The browser has no page." within the start's bound); quoted and unquoted leftovers swept
+through the default runner; closeLeft waiting for each call; the command's lines.
