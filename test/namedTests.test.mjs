@@ -2,7 +2,7 @@
 // a file a branch changed, leaving out hub files (named by more than HUB_MOST test files), and the tests that read every test file
 // when a file under test/ changed. The real cases are the 10 go-lives refused between 2026-12-05 and 2026-12-10, replayed on their own
 // commits: the tool lists the file that failed alone in the 5 cases where a test named a changed file that is no hub and in B1736's
-// (tempLeaks reads every test file), and by design not in the 2 where the test named only a hub (server.mjs, public/board.js) nor in
+// (tempLeaks reads every test file), and by design not in the 2 where the test named only a hub (the board's server and page code) nor in
 // the 2 where awayBackCard failed while naming nothing the change touched.
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
@@ -47,13 +47,13 @@ const testsAt = (commit) => {
 
 // landings.jsonl's refused go-lives (before: main at the landing; head: the branch, main merged in) and the file that failed alone.
 const REFUSED = [
-  { step: 'B1705', before: '258216b9d30f7a31cffb4d1d90be00957cb28c07', head: 'cf60239f9769b0354e8f93d96c4e611f3d5a2503', failed: 'test/restartKeepsToken.test.mjs', named: false, hub: 'server.mjs' },
+  { step: 'B1705', before: '258216b9d30f7a31cffb4d1d90be00957cb28c07', head: 'cf60239f9769b0354e8f93d96c4e611f3d5a2503', failed: 'test/restartKeepsToken.test.mjs', named: false, hub: true },
   { step: 'B1718', before: 'c9232aa98f6efabba3c4f5d700fac60826a56c55', head: 'd677bb49eb10ea7bc365dac00cc71fbc5f9d2cae', failed: 'test/appChatsKept.test.mjs', named: true },
   { step: 'B1725', before: '5b38c7b59cb9b165ff64c0509d5e931be313e258', head: 'd8faaf5dac5ea4a5416b326afcaaacec70bf73e2', failed: 'test/readBeforeWrite.test.mjs', named: true },
   { step: 'B1791', before: 'f00c422f454a1d07a50253337489fd90cea1b59e', head: '66e1d87b66a755b9936a4f6886dfe9a9399cd42f', failed: 'test/awayBackCard.test.mjs', named: false },
   { step: 'B1727', before: 'f00c422f454a1d07a50253337489fd90cea1b59e', head: '9a2702385f89ce06bf16a446b21b10bf5812cf44', failed: 'test/work/setRefusedReview.test.mjs', named: true },
   { step: 'B1727 (2nd)', before: 'f00c422f454a1d07a50253337489fd90cea1b59e', head: '636fd7ec1eceaabdc8389e2d1dbe6e5bdfd3ac6b', failed: 'test/awayBackCard.test.mjs', named: false },
-  { step: 'B1670', before: 'de317a93d1d277403d2945a5361f1c76c70f8d25', head: '412ee861e4a082c490f259f8c659e1b8dae01b9a', failed: 'test/redrawKeys.test.mjs', named: false, hub: 'board.js' },
+  { step: 'B1670', before: 'de317a93d1d277403d2945a5361f1c76c70f8d25', head: '412ee861e4a082c490f259f8c659e1b8dae01b9a', failed: 'test/redrawKeys.test.mjs', named: false, hub: true },
   { step: 'B1692', before: '03adb1b33c894da101c32b8586712230c58b6b2d', head: '1c16ac1529a5c9761dfee58531ba44aa6ce4e25f', failed: 'test/firstCheckRoles.test.mjs', named: true },
   { step: 'B1640', before: 'ba9ec2ebf197d541e647239923c58eb71a941ac5', head: 'd6c4e683699cb4310e54b23345284422241bd3f8', failed: 'test/work/check.test.mjs', named: true },
   // Chat 1's live case of 2026-12-10 02:42: tempLeaks names no changed file, it reads every test file (READS_TESTS).
@@ -66,7 +66,8 @@ test('the 10 refused go-lives, replayed: the failing file is listed in the 6 non
     const tests = testsAt(one.head)
     const { files, hubs } = namedTests({ changed, tests })
     assert.equal(files.includes(one.failed), one.named, `${one.step}: ${one.failed} ${one.named ? 'named' : 'not named'}`)
-    if (one.hub) assert.ok(hubs.some(({ file }) => file.endsWith(one.hub)), `${one.step}: ${one.hub} left out as a hub`)
+    // A hub case: a file the failing test names was left out as a hub (the board's server or page code).
+    if (one.hub) assert.ok(hubs.some(({ file }) => tests.get(one.failed).includes(file.split('/').pop())), `${one.step}: a file ${one.failed} names left out as a hub`)
     // What the brief measured: a list of a tenth or so of the suite, never most of it.
     assert.ok(files.length <= tests.size / 4, `${one.step}: ${files.length} of ${tests.size} files`)
   }
@@ -105,13 +106,13 @@ test('a test that reads every test file is listed when the branch adds or change
 })
 
 test('a changed file named by more than HUB_MOST test files is a hub: left out, and said with its count', () => {
-  const many = new Map(Array.from({ length: HUB_MOST + 1 }, (_, i) => [`test/t${i}.test.mjs`, 'server.mjs and kept.ts']))
+  const many = new Map(Array.from({ length: HUB_MOST + 1 }, (_, i) => [`test/t${i}.test.mjs`, 'core.mjs and kept.ts']))
   many.set('test/only.test.mjs', 'kept.ts only')
-  const { files, hubs } = namedTests({ changed: ['server.mjs', 'mods/workers/hooks/kept.ts'], tests: many })
-  assert.deepEqual(hubs, [{ file: 'server.mjs', count: HUB_MOST + 1 }, { file: 'mods/workers/hooks/kept.ts', count: HUB_MOST + 2 }])
+  const { files, hubs } = namedTests({ changed: ['src/core.mjs', 'mods/workers/hooks/kept.ts'], tests: many })
+  assert.deepEqual(hubs, [{ file: 'src/core.mjs', count: HUB_MOST + 1 }, { file: 'mods/workers/hooks/kept.ts', count: HUB_MOST + 2 }])
   assert.deepEqual(files, [])
   const fewer = new Map([...many].slice(1))
-  assert.equal(namedTests({ changed: ['server.mjs'], tests: fewer }).hubs.length, 0, `${HUB_MOST} namers is no hub`)
+  assert.equal(namedTests({ changed: ['src/core.mjs'], tests: fewer }).hubs.length, 0, `${HUB_MOST} namers is no hub`)
 })
 
 test('the command: changes since the base and the files not yet committed, the list one per line; --run passes it to tools/test.mjs', (t) => {
