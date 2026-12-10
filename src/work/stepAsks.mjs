@@ -6,8 +6,8 @@
 
 import { heldAtMinute, isHeld } from './askHold.mjs'
 import { valueOf } from './item.mjs'
-import { isKeptLook, isPutUnder, routedWords } from './keptLook.mjs'
-import { isRoundWritten, minuteOf, wordsOf } from './reportLines.mjs'
+import { isKeptLook, isPutUnder } from './keptLook.mjs'
+import { isRoundWritten, minuteOf, routedToOf, wordsOf } from './reportLines.mjs'
 import { linksOf } from './links.mjs'
 import { answerReading } from './resultCheck.mjs'
 
@@ -95,8 +95,6 @@ export const closedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id
   .filter(ask => valueOf(ask, 'State') !== 'open' && valueOf(ask, 'Via') !== 'refine' && !isHowDecision(ask, step))
   .map(ask => ({ id: valueOf(ask, 'Id'), since: valueOf(ask, 'Since') }))
 
-/** B1666: an ask routed to the goal's recap, in the words every route writes (keptLook.mjs `routedWords`). */
-const KEPT_WORDS = routedWords('recap')
 
 /**
  * B1666 (chat 1's review): the open asks under a step that stopped holding it at some point, `[{ id, since }]` by id, `since` the minute
@@ -116,7 +114,8 @@ export const freedAsksOf = (items, step) => asksOfStep(items, valueOf(step, 'Id'
   .flatMap(ask => {
     const history = (ask.sections?.get('History') ?? []).map(line => String(line).trim())
     const held = heldAtMinute(ask)
-    const kept = history.findLastIndex(line => wordsOf(line) === KEPT_WORDS)
+    // B1728 (entry 32 read a second time): the board's route line, read whole and by the board (reportLines.mjs `routedToOf`).
+    const kept = history.findLastIndex(line => routedToOf(line) === 'recap')
     // Kept at its filing: makeAsk (api.mjs) writes the route's line right after the "asked (...)" line, in the same call and minute.
     const atFiling = kept > 0 && /^asked \(/.test(wordsOf(history[kept - 1])) && minuteOf(history[kept - 1]) === minuteOf(history[kept])
     // Put under this step only as it was kept (api.mjs `routeAsk` writes that line right after the routed one): it never held it.

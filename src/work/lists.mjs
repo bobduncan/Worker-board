@@ -13,6 +13,7 @@ import { heldAtMs, heldFrom, isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { isBoardCallPopup } from './yourWords.mjs'
 import { isRecap } from './recap.mjs'
+import { saysOf } from './reportLines.mjs'
 
 const DAY = 24 * 60 * 60_000
 const byId = (a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })
@@ -399,7 +400,9 @@ export function decidedTodayOf(work, now) {
     if (isDecidedForYou(item)) return isToday(sinceMs(valueOf(item, 'Since')))
     if (valueOf(item, 'Via') !== 'refine' || valueOf(item, 'State') !== 'answered') return false
     const last = (item.sections.get('History') ?? []).at(-1) ?? ''
-    return last.includes(TOOK_ADVICE) && isToday(sinceMs(last.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1]))
+    // B1728 (entry 35): the board's own line (api.mjs `decideFor` and the refine answers: "server: autopilot: took the advice: <answer>"),
+    // by its first words (reportLines.mjs `saysOf`); before, the words anywhere in the last line, also the person's own answer quoting them.
+    return saysOf(last, TOOK_ADVICE, 'server') && isToday(sinceMs(last.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1]))
   }).length
 }
 
