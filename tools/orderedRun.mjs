@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url'
  * without its destination, no file, sleep files without a sleep concurrency of 1 or more, or one without sleep files throws. PURE.
  */
 export function optionsOf(words) {
-  const options = { concurrency: null, timeout: null, reporters: [], files: [], sleep: [], sleepConcurrency: null }
+  const options = { concurrency: null, timeout: null, reporters: [], files: [], sleep: [], sleepConcurrency: null, imports: [] }
   const number = (word, value) => {
     if (!/^\d+$/.test(value)) throw new Error(`${word}: not a whole number`)
     return Number(value)
@@ -35,6 +35,8 @@ export function optionsOf(words) {
     else if (key === '--test-timeout') options.timeout = number(word, value)
     else if (key === '--sleep-concurrency') options.sleepConcurrency = number(word, value)
     else if (key === '--sleep-file' && value !== '') options.sleep.push(value)
+    // F149: a module node runs in each test file's process first (tools/fileTemp.mjs), as node's own --import does: run()'s execArgv.
+    else if (key === '--import' && value !== '' && value !== null) options.imports.push(value)
     else if (key === '--test-reporter') {
       const next = words[i + 1] ?? ''
       if (!next.startsWith('--test-reporter-destination=')) throw new Error(`${word}: no --test-reporter-destination right after it`)
@@ -147,6 +149,9 @@ export async function * mergedRuns(streams, { now = () => performance.now(), poo
   yield { type: 'test:summary', data: { success, counts, duration_ms: ms, file: undefined } }
 }
 
+/** F149: run()'s option for the modules of `--import` words: `{ execArgv }`, none without them (run() as before). PURE. */
+export const execArgvOf = (imports) => (imports.length === 0 ? {} : { execArgv: imports.flatMap((url) => ['--import', url]) })
+
 /** The files a listed reporter is given: every file of both pools, so a sleep file that never started is named and red too. PURE. */
 export const reportedFiles = ({ files, sleep }) => [...files, ...sleep]
 
@@ -173,10 +178,10 @@ if (import.meta.main) {
     process.stderr.write(`tools/orderedRun.mjs: ${error.message}\n`)
     process.exit(1)
   }
-  const { concurrency, timeout, reporters, files, sleep, sleepConcurrency } = options
+  const { concurrency, timeout, reporters, files, sleep, sleepConcurrency, imports } = options
   // Every reporter is loaded before the run starts, so none misses the run's first events. A listed reporter gets every file of both pools.
   const loaded = await Promise.all(reporters.map(async ({ name, destination }) => ({ reporter: await reporterOf(name, reportedFiles(options)), destination })))
-  const pool = (poolFiles, at) => run({ files: poolFiles, ...(at === null ? {} : { concurrency: at }), ...(timeout === null ? {} : { timeout }) })
+  const pool = (poolFiles, at) => run({ files: poolFiles, ...(at === null ? {} : { concurrency: at }), ...(timeout === null ? {} : { timeout }), ...execArgvOf(imports) })
   const stream = sleep.length === 0 ? pool(files, concurrency) : Readable.from(mergedRuns([pool(files, concurrency), pool(sleep, sleepConcurrency)], {
     poolEnds: poolEndsLine,
     told: (error) => process.stderr.write(`tools/orderedRun.mjs: a pool's run failed: ${error?.message ?? error}\n`),
