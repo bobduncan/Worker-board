@@ -208,6 +208,6 @@ describe('the board\'s own part', { concurrency: 2 }, () => {
     assert.match(await late.text(), /restarts already/)
     // F156: let the board go; it ends for the new version (1, not START_ANEW, says the hold was never let go).
     await rm(leaveHold, { force: true })
-    assert.equal(await exited(second), START_ANEW)
+    assert.equal(await exited(second), START_ANEW, 'the board did not leave for the new version (F156: 1 says the leave hold was never let go)')
   })
 })

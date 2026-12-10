@@ -47,9 +47,12 @@ async function traceOf(board, request) {
 /** F156 (B): the waits a trace marks as the disk's: `flush` and `rename`, only when its slowFile (or fsWhy) says why `disk`. */
 const DISK_WAITS = ['flush', 'rename']
 const isDiskHeld = line => line?.slowFile?.why === 'disk' || line?.fsWhy === 'disk'
-/** F156 (B): the ms of a trace line's disk waits (all its parts), 0 when the trace does not say the disk held a file. */
+/**
+ * F156 (B): the ms of a trace line's disk waits, 0 when the trace does not say the disk held a file. Per part the larger of its
+ * flush and rename (each is the time one of its kind was under way, and the two may overlap: never taken out twice), then summed.
+ */
 const diskMsOf = line => (!isDiskHeld(line) ? 0 : Object.values(line?.waits ?? {})
-  .flatMap(part => DISK_WAITS.map(wait => (Number.isFinite(part?.[wait]) ? part[wait] : 0))).reduce((sum, ms) => sum + ms, 0))
+  .map(part => Math.max(0, ...DISK_WAITS.map(wait => (Number.isFinite(part?.[wait]) ? part[wait] : 0)))).reduce((sum, ms) => sum + ms, 0))
 /** F156 (B): every part of a trace line's waits in words, with its ms ("action: flush (flush) 5051 ms, rest (cause not known) 12 ms"). */
 const waitsSaid = line => Object.entries(line?.waits ?? {}).map(([part, waits]) => `${part}: ${Object.entries(waits ?? {})
   .map(([wait, ms]) => `${wait} (${WAIT_WORDS[wait] ?? 'not a known wait'}) ${ms} ms`).join(', ')}`).join('; ') || 'no waits'

@@ -104,7 +104,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       world.branch('feat-a', { 'a.txt': 'a\n' })
       await world.boards()
       world.config({ gateBoard: world.gate('board-slow-pass'), lockBeatSeconds: 1, pollMs: 200 })
-      world.env.GATE_SLOW_MS = '9000'
+      // F156: the gate passes only once the test writes this file (after the second refused and the beat was seen), not on a 9 s
+      // timer, which a loaded PC outran: the first landing ended and removed feat-a before the second ran. 60 s without it fails the gate.
+      const gateHold = join(world.root, 'gate-hold')
+      world.env.GATE_HOLD = gateHold
       const first = world.land('feat-a', '-By', 'chat 3')
       const lock = join(world.data, 'landing.lock')
       const until = async (check, what) => { for (let n = 0; n < 600; n += 1) { const got = check(); if (got) return got; await new Promise(done => setTimeout(done, 100)) } throw new Error(`no ${what}`) }
@@ -123,8 +126,11 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const beaten = await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.at !== taken.at && now.phase === 'gate' && !ended && now } catch { return false } }, 'a beat during the gate')
       assert.equal(beaten.since, taken.since, 'a beat keeps when it was taken')
       assert.equal(ended, false, 'seen while the first landing was still in its gate')
+      // F156: now the gate may pass.
+      writeFileSync(gateHold, 'go\n')
       const done = await first
-      assert.equal(done.status, 0, done.out)
+      // F156: with the gate's log, which names a hold that never came.
+      assert.equal(done.status, 0, `${done.out}\nthe gate's log: ${logs().map(name => readFileSync(join(world.data, 'landings', name), 'utf8').slice(-1500)).join('\n')}`)
       assertCleanedUp(world)
     })
 

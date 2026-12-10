@@ -35,12 +35,15 @@ function newLock() {
  * The environment of a run: this test's lock, a short poll and say, and no HEAVY_RUN_HELD (npm test itself sets it) and no
  * HEAVY_RUN_FIRST (a landing's gate sets it, F14: the runs of this test are ordinary unless a case says otherwise).
  */
+/** F156: how often a waiting run says who it waits for (HEAVY_RUN_SAY_MS of every run here). */
+const SAY_MS = 200
+
 function envFor(lock, extra = {}) {
   // Hotfix (2026-11-27): no fence of the run around this test (a gate inside the live fence gives HEAVY_RUN_PRIORITY, _MASK, _CORES).
   // B1791 (chat 1's review): nor a go-live's cap of a level run (125 minutes): a case about the hold cap goes by the queue's own.
   const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_MAX_MS: _maxMs, ...plain } = process.env
   // One slot unless a test asks for more: the older cases are about one run at a time.
-  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
+  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: String(SAY_MS), HEAVY_RUN_SLOTS: '1', ...extra }
 }
 
 /** Starts the helper as the package scripts do; `done` resolves to its exit code and what it wrote. */
@@ -173,15 +176,21 @@ test('F14: a first-class run (HEAVY_RUN_FIRST=1, a landing\'s gate) goes ahead o
 test('it says who it waits for once in a while, not at every look', async () => {
   const lock = newLock()
   writeFileSync(lock, lockText())
+  // F156: the cap is the span the helper could wait (its spawn to its close), not a fixed sleep a loaded PC outran (~1.6 s, 8 lines).
+  const from = performance.now()
   const waiting = start(lock, 'second', quick)
+  const said = (err) => err.split('\n').filter((line) => line.startsWith('waiting for'))
   await until(() => /waiting for someone in C:\/elsewhere \(since \d\d:\d\d\)/.test(waiting.err), 'the waiting line')
-  await new Promise((resolve) => setTimeout(resolve, 450))
+  // F156: the lock goes once a second line was said, so there are surely two looks with a say between them.
+  await until(() => said(waiting.err).length >= 2, 'the second waiting line')
   rmSync(lock)
   const result = await waiting.done
+  const span = performance.now() - from
   assert.equal(result.code, 0)
   assert.match(result.out, /ran/)
-  const lines = result.err.split('\n').filter((line) => line.startsWith('waiting for'))
-  assert.ok(lines.length >= 1 && lines.length <= 5, `${lines.length} lines in 450 ms with a look every 50 ms`)
+  const lines = said(result.err)
+  const most = Math.floor(span / SAY_MS) + 1
+  assert.ok(lines.length >= 1 && lines.length <= most, `${lines.length} lines in ${Math.round(span)} ms with a say every ${SAY_MS} ms and a look every 50 ms (at most ${most})`)
 })
 
 test('a lock whose process is gone, that is too old or that cannot be read is taken over', async (t) => {

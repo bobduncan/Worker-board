@@ -35,6 +35,8 @@ function run(started, board, env) {
   started.push(child)
   return new Promise((done, fail) => {
     let out = ''
+    // F156: what the board said so far (its log keeps on), for a failure that only its log names (a read hold never let go).
+    child.said = () => out
     const late = setTimeout(() => fail(new Error(`The board did not start: ${out}`)), 90_000)
     const read = chunk => {
       out += chunk
@@ -190,7 +192,7 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     // chat's next arrives: only a next answered from the kept state (`stateWhy` kept) shows apart from one that waited for it.
     // F156: and a hold file (WORKER_BOARD_READ_HOLD) for the moved list below: under load the 1.5 s were over before the next arrived.
     const readHold = join(dir, 'read-hold')
-    await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log, WORKER_BOARD_READ_DELAY_MS: '1500', WORKER_BOARD_READ_HOLD: readHold })
+    const boardChild = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log, WORKER_BOARD_READ_DELAY_MS: '1500', WORKER_BOARD_READ_HOLD: readHold })
     const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
     const work = body => fetch(`http://127.0.0.1:${port}/api/bridge/work`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key }, body: JSON.stringify(body),
@@ -298,7 +300,9 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     assert.deepEqual([fourthTrace.status, fourthTrace.moved, fourthTrace.stateWhy], [200, true, 'kept'], 'the next right after a moved list waited for a read')
     await rm(readHold, { force: true })
     // A stranger is still refused after the move: the chain ends at the chat's new session, not at the stranger's.
-    assert.equal((await work({ action: 'next', chat: 'Units', session: 'units-stranger-2' })).status, 409)
+    // F156: the first read after the hold; a hold never let go fails it, and the board's log says why.
+    const stranger2 = await work({ action: 'next', chat: 'Units', session: 'units-stranger-2' })
+    assert.equal(stranger2.status, 409, `${JSON.stringify(stranger2.body)}; the board's log: ${boardChild.said().slice(-1500)}`)
     // End to end under the chat's name: the take and a checkpoint are the chat's (the store's owner and state), not refused.
     const take = await work({ action: 'take', chat: 'Units', session: 'units-new4', id: 'B13', branch: 'b13', minutes: 30 })
     assert.equal(take.status, 200, JSON.stringify(take.body))
