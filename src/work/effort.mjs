@@ -21,6 +21,7 @@
 import { blockersOpen } from './guards.mjs'
 import { fixFirst, valueOf } from './item.mjs'
 import { AGAIN_AFTER_MS, TRIES, passesBySelf } from './passing.mjs'
+import { moveOf, roundOf } from './reportLines.mjs'
 
 /** The levels, lowest first, as the app names them. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
@@ -267,9 +268,13 @@ export const isMootChanged = word => word?.changed === true && word.state === 'd
  * changes nothing does not move the clock), or with no main chat. The newest, so an earlier refine that changed nothing never starts
  * it early (verifier 3).
  */
-const REFINED_LINE = /^-\s+(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?\s+[^:]+: (?:refined\b(?!\s*→)|.*→ refined\b)/
-function refinedAtOf(item, after) {
-  const times = (item?.sections?.get('History') ?? []).map(line => REFINED_LINE.exec(line)).filter(Boolean)
+// B1715 (entry 21): a refine is its round words (reportLines.mjs `roundOf`: "refined, round <n>" or "refined is ready", with or without a
+// why) or a move to refined (`moveOf`), never "→ refined" in a checkpoint, a plan or a why. Failing would look like: the clock of a changed
+// model or effort starts from a checkpoint's minute (its word goes later than it should); or a real refine not seen (the word goes early).
+const STAMP_PARTS = /^-\s+(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})(?::(\d{2}))?\s/
+const isRefineLine = line => roundOf(line) !== null || moveOf(line)?.to === 'refined'
+export function refinedAtOf(item, after) {
+  const times = (item?.sections?.get('History') ?? []).filter(isRefineLine).map(line => STAMP_PARTS.exec(line)).filter(Boolean)
     .map(([, y, mo, d, h, mi, s]) => new Date(Number(y), Number(mo) - 1, Number(d), Number(h), Number(mi), Number(s ?? 0)).getTime())
     // A line's whole minute: one in the same minute as `after` is the refine that led to it (B1207 review 1), so only later minutes count.
     .filter(at => at > Math.floor(after / 60_000) * 60_000)

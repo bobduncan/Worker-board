@@ -77,6 +77,7 @@ import { rolloutPlan } from './work/modRollout.mjs'
 import { chatsByRole } from './oldMods.mjs'
 import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owedOf } from './work/handover.mjs'
 import { givenBackFrom } from './work/holderTimers.mjs'
+import { doneMoveAt, moveOf } from './work/reportLines.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
 import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
@@ -1311,13 +1312,15 @@ function aheadOf(lane, now) {
 
 /**
  * B301: when each step of the store went done, and who held it: `{ at, by }` by id, from the History line of its last
- * move to done (`- <date time> <who>: review → done`) and its Owner. For the list of the steps finished last.
+ * move to done (`- <date time> <who>: review → done`) and its Owner. For the list of the steps finished last. B1715 (entry 19): the move
+ * as the line's own words (work/reportLines.mjs `doneMoveAt`, the one rule), never " → done" in a checkpoint or a why. Failing would look like: a step
+ * finished later (or earlier) in the list of finished steps than it was.
  */
-function doneTimes(work, prefix) {
+export function doneTimes(work, prefix) {
   const times = new Map()
   for (const item of itemsOf(work)) {
     if (valueOf(item, 'Kind') !== 'step' || valueOf(item, 'State') !== 'done') continue
-    const moved = (item.sections.get('History') ?? []).findLast(line => / → done\b/.test(line))?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s/)?.[1]
+    const moved = (item.sections.get('History') ?? []).map(doneMoveAt).findLast(one => one !== null)
     const at = moved === undefined ? NaN : sinceMs(moved)
     if (!Number.isFinite(at)) continue
     const owner = valueOf(item, 'Owner')
@@ -1544,9 +1547,14 @@ function madeAtMs(item) {
   return sinceMs((item.sections?.get('History') ?? [])[0]?.match(STAMP)?.[1] ?? item.head.get('Since'))
 }
 
-/** Work blocks: when a finished task finished: its last move to done, closed or dropped in its History, else its Since. */
-function finishedAtMs(item) {
-  return sinceMs((item.sections?.get('History') ?? []).findLast(line => / → (?:done|closed|dropped)\b/.test(line))?.match(STAMP)?.[1] ?? item.head.get('Since'))
+/**
+ * Work blocks: when a finished task finished: its last move to done, closed or dropped in its History, else its Since. B1715 (entry
+ * 19): the move as the line's own words (work/reportLines.mjs `moveOf`). Failing would look like: a task finished before a work block's
+ * start counted as open at it (a free-words line after its end), or the other way round.
+ */
+const FINISHED_MOVES = ['done', 'closed', 'dropped']
+export function finishedAtMs(item) {
+  return sinceMs((item.sections?.get('History') ?? []).findLast(line => FINISHED_MOVES.includes(moveOf(line)?.to))?.match(STAMP)?.[1] ?? item.head.get('Since'))
 }
 
 /**
