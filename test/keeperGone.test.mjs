@@ -51,7 +51,7 @@ async function endedWithin(child, ms) {
 const GONE_FIRST = `const end = performance.now() + 20_000
 while (process.connected && performance.now() < end) await new Promise(done => setTimeout(done, 20))
 if (process.connected) {
-  console.error('F157 preload: the keeper's channel did not close within 20 s')
+  console.error('F157 preload: the channel to the keeper did not close within 20 s')
   process.exit(3)
 }
 `
@@ -95,9 +95,9 @@ describe('a board and its keeper', () => {
       name: 'keeper-gone', refreshSeconds: 2, project, port, gamePort: 7364, gameRepo: '', appSessions: app, transcripts: join(dir, 'transcripts'), usageHistory: join(app, 'none.json'),
     }))
     const temp = childTemp(label)
-    const child = spawn(process.execPath, [...(preload === null ? [] : ['--import', pathToFileURL(preload).href]), join(board, 'server.mjs')], {
+    const child = spawn(process.execPath, [join(board, 'server.mjs')], {
       cwd: board,
-      env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CHILD: '1', TEMP: temp, TMP: temp, TMPDIR: temp },
+      env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CHILD: '1', TEMP: temp, TMP: temp, TMPDIR: temp, ...(preload === null ? {} : { NODE_OPTIONS: `--import="${pathToFileURL(preload).href}"` }) },
       stdio: isKept ? ['ignore', 'pipe', 'pipe', 'ipc'] : ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     })
