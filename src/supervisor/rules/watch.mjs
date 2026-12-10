@@ -19,7 +19,7 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { boardCheckOf, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
+import { boardCheckOf, doneMoveAt, givenToOf, moveOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
 import { isBarred } from '../../work/handOut.mjs'
@@ -391,7 +391,7 @@ function skipRepeats(view, ctx) {
   return found
 }
 
-const DONE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: \S+ → done\b/
+// B1715 (chat 1's early core review, 2): when a fix went done is reportLines.mjs `doneMoveAt`, the one rule (this file kept a copy, DONE_LINE).
 const FIX_LINE = /^-\s+\S+ \S+ [^:]+: fix (B\d+)\s*$/
 const CLOSE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: closed: /
 
@@ -413,7 +413,7 @@ function fixedAtOf(view, key) {
   for (const id of new Set([valueOf(incident, 'Fix'), ...named].filter(Boolean))) {
     const fix = view.items.get(id)
     if (fix === undefined || stateOf(fix) !== 'done') continue
-    const done = (fix.sections?.get('History') ?? []).map(line => DONE_LINE.exec(line)?.[1]).filter(Boolean).at(-1) ?? valueOf(fix, 'Since')
+    const done = (fix.sections?.get('History') ?? []).map(doneMoveAt).filter(Boolean).at(-1) ?? valueOf(fix, 'Since')
     const ms = sinceMs(done)
     if (Number.isFinite(ms)) at = Math.max(at, ms + (/:\d\d:\d\d$/.test(done) ? 1000 : MIN) - 1)
   }

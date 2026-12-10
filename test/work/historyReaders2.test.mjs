@@ -18,17 +18,18 @@ import { isReopenedSince } from '../../src/recapCard.mjs'
 import { doneTimes, finishedAtMs } from '../../src/state.mjs'
 import { doneAtOf, inLineSince } from '../../src/work/api.mjs'
 import { REFINE_BACK_WORDS, SENT_BACK, sentBackAt } from '../../src/work/autopilot.mjs'
+import { doneSteps } from '../../src/work/doneDays.mjs'
 import { refinedAtOf } from '../../src/work/effort.mjs'
-import { inLineWords } from '../../src/work/goliveLine.mjs'
+import { inLineWords, leftLineByHistory } from '../../src/work/goliveLine.mjs'
 import { followUpOf, giveCountOf, isNearlyFinished, isPlacedBefore, strandedGives } from '../../src/work/handOut.mjs'
 import { notOfferedAgain } from '../../src/work/handover.mjs'
 import { askedForOf, takenAtOf } from '../../src/work/held.mjs'
-import { givenBackLine } from '../../src/work/holderTimers.mjs'
+import { givenBackLine, lastTakenAt } from '../../src/work/holderTimers.mjs'
 import { sinceMs } from '../../src/work/item.mjs'
 import { parkWords, parkedAfter } from '../../src/work/parked.mjs'
 import { buildersOf } from '../../src/work/qaTask.mjs'
-import { isRoundWritten, isTakeLine, ownWordsOf, roundOf } from '../../src/work/reportLines.mjs'
-import { failedCheckOf, gitCheckPassed, leftAtMs, unblockedOf } from '../../src/work/resultCheck.mjs'
+import { doneMoveAt, isRoundWritten, isTakeLine, ownWordsOf, queuedTakeOf, roundOf } from '../../src/work/reportLines.mjs'
+import { AGAIN_START, backStandOf, boardCheckPending, boardWarningsOf, endsRerun, failedCheckOf, gitCheckAtMs, gitCheckPassed, isOwesRecorded, leftAtMs, unblockedOf } from '../../src/work/resultCheck.mjs'
 import { rethinkFocusOf } from '../../src/work/rethinkFocus.mjs'
 import { carried } from '../../src/work/store.mjs'
 import { MIN, ago, freeLines, line, mapOf, step } from './historyLines.mjs'
@@ -276,4 +277,60 @@ test('the board\'s own check of a report counts only by "server": a person\'s ve
     assert.equal(gitCheckPassed(review(line(50, 'server', 'check failed: x'), line(40, who, 'check passed: merged'))), false, who)
   }
   assert.equal(gitCheckPassed(review(line(50, 'server', 'check failed: x'), line(40, 'server', 'check passed: merged'))), true)
+})
+
+// Chat 1's early core review, 3: each reader of the board's own check lines has its own case (a line by another writer that starts so).
+const inReview = (...history) => step('B1', 'review', { Owner: 'Digger' }, [line(70, 'Digger', 'in progress → review'), ...history])
+for (const who of ['person', 'Lead']) {
+  test(`board-check readers, ${who}: boardCheckPending reads only the board's "check pending"`, () => {
+    assert.equal(boardCheckPending(inReview(line(60, 'server', 'check pending'))), true)
+    assert.equal(boardCheckPending(inReview(line(60, 'server', 'check passed: merged'), line(50, who, 'check pending'))), false)
+  })
+  test(`board-check readers, ${who}: boardWarningsOf reads only the board's "check passed with warnings"`, () => {
+    assert.equal(boardWarningsOf(inReview(line(60, 'server', 'check passed with warnings: merged | warnings: w'))), 'w')
+    assert.equal(boardWarningsOf(inReview(line(60, 'server', 'check passed: merged'), line(50, who, 'check passed with warnings: merged | warnings: w'))), null)
+  })
+  test(`board-check readers, ${who}: gitCheckAtMs reads only the board's "check passed"`, () => {
+    assert.equal(gitCheckAtMs(inReview(line(60, 'server', 'check passed: merged'), line(50, who, 'check passed: merged'))), ago(60))
+  })
+  test(`board-check readers, ${who}: backStandOf reads only the board's check lines`, () => {
+    assert.equal(backStandOf(inReview(line(60, 'server', 'check failed: back: the branch b1 is still there'), line(50, who, 'check pending')))?.kind, 'back')
+  })
+  test(`board-check readers, ${who}: endsRerun counts from the board's newest check line`, () => {
+    assert.equal(endsRerun(inReview(line(60, 'server', 'check failed: back: x'), line(55, 'server', AGAIN_START), line(50, who, 'check pending'))), true)
+  })
+  test(`board-check readers, ${who}: the owed record is only the board's "owes a result check"`, () => {
+    assert.equal(isOwesRecorded(inReview(line(60, 'server', 'owes a result check: 3 agreed points'))), true)
+    assert.equal(isOwesRecorded(inReview(line(60, who, 'owes a result check: 3 agreed points'))), false)
+  })
+}
+
+test('the line\'s leftover check: a move out of the line after the newest move into it, never a go\'s words or a why that quote one', () => {
+  const into = line(60, 'Digger', 'review → in line')
+  assert.equal(leftLineByHistory([into]), false)
+  assert.equal(leftLineByHistory([into, line(30, 'server', 'in line → refined (returned: the gate failed)')]), true)
+  assert.equal(leftLineByHistory([into, line(30, 'server', 'in line → review (landed abc)')]), true)
+  assert.equal(leftLineByHistory([into, line(30, 'Digger', inLineWords('2026-12-09 11:00', 'go for B12: in line → review', 1))]), false, 'a go text')
+  every(freeLines(['in line → review', 'in line → refined'], 30, 'Digger', ['the why of a move']), (free, why) => assert.equal(leftLineByHistory([into, free]), false, why))
+  every(freeLines(['review → in line'], 20, 'Digger', ['the why of a move']), (free, why) => assert.equal(leftLineByHistory([into, line(30, 'server', 'in line → refined (x)'), free]), true, why))
+})
+
+test('one rule for a take from the queue and for a move to done: queuedTakeOf and doneMoveAt, also from states of several words', () => {
+  assert.deepEqual(queuedTakeOf(line(30, 'Digger', 'queued → taken')), { at: line(30, 'x', 'y').slice(2, 18), who: 'Digger' })
+  assert.deepEqual(queuedTakeOf(line(30, 'server', 'queued → taken (for Digger)'))?.who, 'server')
+  assert.equal(queuedTakeOf(line(30, 'Digger', 'queued → taken, then more')), null)
+  assert.equal(queuedTakeOf(line(30, 'Digger', 'refined → taken')), null)
+  every(freeLines(['queued → taken', ': queued → in progress'], 30, 'Digger'), (free, why) => assert.equal(queuedTakeOf(free), null, why))
+  assert.equal(doneMoveAt(line(30, 'Lead', 'in progress → done')), line(30, 'x', 'y').slice(2, 18))
+  assert.equal(doneMoveAt(line(30, 'Lead', 'review → done (its fix B3 passed)')), line(30, 'x', 'y').slice(2, 18))
+  every(freeLines(['review → done', '→ done'], 30, 'Digger', ['the why of a move']), (free, why) => assert.equal(doneMoveAt(free), null, why))
+})
+
+test('the readers of a take from the queue and of a move to done: the holder timers, the finished steps and an incident\'s fix', () => {
+  const taken = step('B1', 'in progress', { Owner: 'Digger' }, [line(60, 'Digger', 'queued → taken')])
+  assert.equal(lastTakenAt(taken), ago(60))
+  every(freeLines(['queued → taken'], 30, 'Digger'), (free, why) => assert.equal(lastTakenAt(step('B1', 'in progress', { Owner: 'Digger' }, [line(60, 'Digger', 'queued → taken'), free])), ago(60), why))
+  const done = (...more) => step('B1', 'done', { Owner: 'Digger' }, [line(60, 'Lead', 'in progress → done'), ...more])
+  assert.deepEqual(doneSteps([done()]).map(one => one.at), [ago(60)])
+  every(freeLines(['review → done', '→ done'], 30, 'Digger', ['the why of a move']), (free, why) => assert.deepEqual(doneSteps([done(free)]).map(one => one.at), [ago(60)], why))
 })

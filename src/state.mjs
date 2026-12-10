@@ -77,7 +77,7 @@ import { rolloutPlan } from './work/modRollout.mjs'
 import { chatsByRole } from './oldMods.mjs'
 import { clearingOf, decide, envelopesOf, holdingOf, laneWords, onSequence, owedOf } from './work/handover.mjs'
 import { givenBackFrom } from './work/holderTimers.mjs'
-import { moveOf } from './work/reportLines.mjs'
+import { doneMoveAt, moveOf } from './work/reportLines.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
 import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
@@ -1313,14 +1313,14 @@ function aheadOf(lane, now) {
 /**
  * B301: when each step of the store went done, and who held it: `{ at, by }` by id, from the History line of its last
  * move to done (`- <date time> <who>: review → done`) and its Owner. For the list of the steps finished last. B1715 (entry 19): the move
- * as the line's own words (work/reportLines.mjs `moveOf`), never " → done" in a checkpoint or a why. Failing would look like: a step
+ * as the line's own words (work/reportLines.mjs `doneMoveAt`, the one rule), never " → done" in a checkpoint or a why. Failing would look like: a step
  * finished later (or earlier) in the list of finished steps than it was.
  */
 export function doneTimes(work, prefix) {
   const times = new Map()
   for (const item of itemsOf(work)) {
     if (valueOf(item, 'Kind') !== 'step' || valueOf(item, 'State') !== 'done') continue
-    const moved = (item.sections.get('History') ?? []).findLast(line => moveOf(line)?.to === 'done')?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s/)?.[1]
+    const moved = (item.sections.get('History') ?? []).map(doneMoveAt).findLast(one => one !== null)
     const at = moved === undefined ? NaN : sinceMs(moved)
     if (!Number.isFinite(at)) continue
     const owner = valueOf(item, 'Owner')

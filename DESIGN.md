@@ -12300,8 +12300,9 @@ in one commit.
   words, and the cut, a check run again and the check lines that the rule `report-check-twice` and the reconciler's flag of a failed
   check read matched "server: check ..." anywhere in a line. B1714 made those strict too: see "Free words in the other readers of a
   step's History" below. B1715 did the rest of the step readers ("Free words in the readers of takes, waits, hand-outs, ends and
-  refines"), so nothing that reads a step's History is left on its old pattern; only the asks' and incidents' readers (entries 32 to 37)
-  wait for a later step.
+  refines"), and its early core review found three more and moved them too (goliveLine.mjs `leftLineByHistory`, the copies of "went
+  done" and "a take" in doneDays.mjs, watch.mjs and holderTimers.mjs). No step reader known on 2026-12-10 is left on a pattern of its own;
+  the asks' and incidents' readers (entries 32 to 37) wait for a later step.
 - **Failing would look like**: a step handed back that shows "Checking", or whose worker gets no "back to you" line, with a
   checkpoint after the failed check; a worker told to stop its own tests on a step it mends; or, the other way round, a real
   report that counts for nothing (no clear owed, no "Last task", a check that is never "Checking"). No rule watches for either.
@@ -12472,6 +12473,17 @@ answer before and after, for every step (logs/b1715/compare-*.txt), and the old 
     without the put-down; `test/work/historyReaders2.test.mjs` gives the same lines to both. Failing: "given back, continues with ..." on a
     step not given back, or missing.
   - 30. store.mjs `carried` (only tools/migrate-backlog.mjs runs it): "migrated from the backlog" exactly, by "server".
+- **Chat 1's early core review** (2026-12-10, .claude/plans/review-b1715-2026-12-10.md; no big fault) added:
+  - goliveLine.mjs `leftLineByHistory` (the line's leftover check, goliveRunner.mjs): the moves into and out of the go-live line by
+    `moveOf`. Before, "in line → review" anywhere in a line counted, also in a go's words or a why: a step could drop out of the line.
+  - One rule for a take from the queue, reportLines.mjs `queuedTakeOf` (a move from queued to taken or in progress, with a cheap look for
+    ": queued → " first, as the hand-out reads every line of every step): handover.mjs `lastTakeAt` and holderTimers.mjs `lastTakenAt` and
+    `givenBackFrom` (its copy TAKE_LINE is gone).
+  - One rule for a move to done, `doneMoveAt` (its time): doneDays.mjs (the finished steps; a "ticked" line of an older store still counts),
+    supervisor/rules/watch.mjs (an incident fix's done time; DONE_LINE gone), state.mjs `doneTimes`, api.mjs `doneAtOf`. The old copies took
+    one word before the arrow, so four steps of 2026-10-17 whose only such line is "in progress → done (the backlog says so)" (B297 to
+    B300) were missing from the finished steps and now count, finished at 17:21 that day: right, that line is their end.
+  - Each reader of the board's own check lines has its own case and mutant in the tests.
 - **Chat 1's line on the patterns called strict, in these files**: refineGate.mjs `WRITTEN` and `ROUND` are gone (it asks `isRoundWritten`
   and `roundOf`, Worker 3's remark on B1714) and `RETURNED` is `moveOf` (words after the new state counted before); resultCheck.mjs's
   board-check readers ("check passed", "check failed", "check pending", "owes a result check": `gitCheckPassed`, `boardWarningsOf`,

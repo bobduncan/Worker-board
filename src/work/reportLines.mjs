@@ -185,6 +185,34 @@ export function isTakeLine(line) {
   return wordsOf(line).trimEnd() === CLAIM_WORDS
 }
 
+/** B1715: a History line's time as the store writes it ("YYYY-MM-DD HH:MM", seconds too), and its writer, for the readers below. */
+const LINE_HEAD = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}):\s/
+
+/**
+ * B1715 (chat 1's early core review, 2 and 4): THE take from the queue, read here once: a move (`moveOf`) from queued to taken or in
+ * progress, by any writer: `{ at, who }` (its time as written, and its writer), or null. Read by handover.mjs `lastTakeAt` and
+ * holderTimers.mjs (`lastTakenAt`, `givenBackFrom`; before, its own copy TAKE_LINE). A cheap look for ": queued → " goes first: the
+ * hand-out asks it of every line of every step (about 4 ms a pass again instead of 20). Never those words in a checkpoint or a why.
+ */
+export function queuedTakeOf(line) {
+  const text = String(line ?? '')
+  if (!text.includes(': queued → ')) return null
+  const move = moveOf(text)
+  if (move?.from !== 'queued' || !['taken', 'in progress'].includes(move.to)) return null
+  const head = LINE_HEAD.exec(text)
+  return head === null ? null : { at: head[1], who: head[2].trim() }
+}
+
+/**
+ * B1715 (chat 1's early core review, 2): THE move to done, read here once: its time as written (seconds too), or null for every other
+ * line. A move (`moveOf`) from any state, also one of several words ("in progress → done"; the old copies took one word only), by any
+ * writer. Read by doneDays.mjs (the finished steps), supervisor/rules/watch.mjs (when an incident's fix went done), state.mjs `doneTimes`
+ * and api.mjs `doneAtOf`. Never "→ done" in a checkpoint or a why.
+ */
+export function doneMoveAt(line) {
+  return moveOf(line)?.to === 'done' ? LINE_HEAD.exec(String(line))?.[1] ?? null : null
+}
+
 /** The board's own line of its check of a report ("- 2026-10-27 21:03 server: check failed: ..."); the result check is another line. */
 const CHECKED = /^-\s+\S+ \S+ server: check (passed|failed)\b/
 

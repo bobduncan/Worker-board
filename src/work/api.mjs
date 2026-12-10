@@ -41,7 +41,7 @@ import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followN
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { CLAIM_WORDS, isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, ownWordsOf, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
+import { CLAIM_WORDS, doneMoveAt, isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, ownWordsOf, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
 import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
@@ -6177,13 +6177,13 @@ const clock = ms => stamp(ms).slice(11)
 
 /**
  * When a step was done: its last History move to done, else its Since while it is done; NaN when it is not done. B1715 (entry 19): the
- * move as the line's own words (reportLines.mjs `moveOf`), never "→ done" in a checkpoint or a why. Failing would look like: a fixed
+ * move as the line's own words (reportLines.mjs `doneMoveAt`, the one rule), never "→ done" in a checkpoint or a why. Failing would look like: a fixed
  * incident's "old case still standing" counted from a later quote (a new case read as the old one), or from its Since.
  */
 export function doneAtOf(step) {
   if (step === undefined || stateOf(step) !== 'done') return Number.NaN
-  const moved = (step.sections?.get('History') ?? []).findLast(entry => moveOf(entry)?.to === 'done')
-  const at = sinceMs(moved?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/)?.[1])
+  const moved = (step.sections?.get('History') ?? []).map(doneMoveAt).findLast(one => one !== null)
+  const at = sinceMs(moved ?? '')
   return Number.isFinite(at) ? at : sinceMs(valueOf(step, 'Since'))
 }
 
