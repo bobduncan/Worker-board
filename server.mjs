@@ -4210,6 +4210,9 @@ async function main(args) {
       // B1721: a board that could not read its start's files takes no write: the real reason, not another board's.
       if (owedNow().length > 0) return `${owedWhy()}: try again in a moment.`
       if (LOOP_LOCK === null || await ownsLoops()) return null
+      // B1862: a no that is not another process's (the owed read just paid, the gain's next check not yet run, or a lock check that
+      // failed): this board's own, never "another board" with its own page's address.
+      if (!ownsLoops.heldByOther()) return 'This board does not run its loops yet: try again in a moment.'
       const port = await loopHolderPort()
       return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${HOST}:${port}/`}.`
     },
