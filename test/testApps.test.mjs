@@ -339,7 +339,6 @@ const NAMES_ONLY = new Map([
   ['test/goliveFiles.test.mjs', 'file lists; it starts copies of tools/test.mjs'],
   ['test/install.test.mjs', 'writes an empty server.mjs into a made-up install; it starts PowerShell'],
   ['test/landing.test.mjs', 'made-up process lists; it starts git'],
-  ['test/liveBoard.mjs', 'F151: looks for a running board of a folder (its server.mjs in a process list); it starts git'],
   ['test/liveBoard.test.mjs', 'F151: an empty server.mjs in a made-up repository; it starts git'],
   ['test/landingCli.test.mjs', 'made-up process lists; it starts the landing tool'],
   ['test/landScriptFull.test.mjs', 'made-up process lists and land.ps1\'s words; its boards start through test/landWorld.mjs (read there)'],

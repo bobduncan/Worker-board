@@ -5,7 +5,7 @@
 //   review, small 5: `npm test` in a fresh clone stays green). A go-live, a worker and a queue job run in a worktree or a temp copy;
 // - a board of the folder runs (src/keeperStart.mjs isBoardOf, the one rule of "this folder's board", read only): refused;
 // - the process look failed or could not be read: refused ("could not look"), never taken as "none runs".
-// The folder is resolved to its real long path first (an 8.3 short path such as C:\Web\LACEEE~1\WORKER~1 is the same folder).
+// The folder is resolved to its real long path first (a folder reached by its 8.3 short path is the same folder).
 import '../src/gitEnv.mjs' // first (F125)
 import { execFileSync } from 'node:child_process'
 import { realpathSync } from 'node:fs'
