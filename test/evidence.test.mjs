@@ -13,7 +13,7 @@ import { basename, dirname, join } from 'node:path'
 import test from 'node:test'
 import { deflateSync } from 'node:zlib'
 
-import { browserArgs, browserEnv, browserFolder, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, shootPage } from '../tools/evidence.mjs'
+import { browserArgs, browserEnv, browserFolder, closeLeft, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, shootPage } from '../tools/evidence.mjs'
 import { tempDir } from './tempDir.mjs'
 
 /** A plain PNG of one colour, made here so the test needs no picture files. */
@@ -325,9 +325,11 @@ test('F149b review 3: a DevTools upgrade that never answers ends within the star
 /**
  * F160: a browser stand-in for shootPage. Each launch writes its DevToolsActivePort and starts a node process that only waits; /json
  * names a page of that launch, and its DevTools socket answers each call by `answer(launch, method)`: a result, 'hang' (no answer) or
- * 'close' (the connection ends). `atLaunch`: at each launch after the first, whether the browser before still ran and its folder was
- * still there.
+ * 'close' (the connection ends) or, for Page.navigate, 'no load' (answered, but no Page.loadEventFired). `atLaunch`: at each launch after
+ * the first, whether the browser before still ran and its folder was still there. A stand-in is killed or counted as running only while
+ * node has seen no end of it (F160 review, 1): its pid, once it ended, may be another process's.
  */
+const alive = child => child.exitCode === null && child.signalCode === null
 const standIn = async (t, answer) => {
   const children = []
   const profiles = []
@@ -370,6 +372,10 @@ const standIn = async (t, answer) => {
         const what = answer(launch, method)
         if (what === 'hang') continue
         if (what === 'close') return void socket.destroy()
+        if (what === 'no load') {
+          send({ id, result: {} })
+          continue
+        }
         send({ id, result: what })
         if (method === 'Page.navigate') send({ method: 'Page.loadEventFired', params: {} })
       }
@@ -379,11 +385,11 @@ const standIn = async (t, answer) => {
   t.after(() => {
     for (const socket of sockets) socket.destroy()
     server.close()
-    for (const child of children) if (runs(child.pid)) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+    for (const child of children) if (alive(child)) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
   })
   const launch = (program, args, options) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
-    if (profiles.length > 0) atLaunch.push({ ran: runs(children.at(-1).pid), folder: existsSync(dirname(profiles.at(-1))) })
+    if (profiles.length > 0) atLaunch.push({ ran: alive(children.at(-1)), folder: existsSync(dirname(profiles.at(-1))) })
     profiles.push(profile)
     mkdirSync(profile, { recursive: true })
     writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
@@ -408,6 +414,7 @@ test('F160: a shot whose screenshot gets no answer within its own limit starts o
   const out = join(temp, 'shot.png')
   const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out, launch: stand.launch, timeoutMs: 5000, startTries: 8 })
   assert.deepEqual(shot.layout, { width: 2, height: 2 })
+  assert.equal(shot.retried, 'a second try ran after the first: No picture: Page.captureScreenshot took too long: no answer within the shot\'s 5 s.', 'the first stall stays in the answer (F160 review, 3)')
   assert.equal(stand.profiles.length, 2, 'one more shot')
   assert.notEqual(dirname(stand.profiles[0]), dirname(stand.profiles[1]), 'in a fresh folder')
   assert.deepEqual(stand.atLaunch, [{ ran: false, folder: false }], 'the first browser was ended and its folder removed before the second started')
@@ -430,7 +437,7 @@ test('F160: a second stall names the call that got no answer; a page that cannot
     standIn(t, (launch, method) => (method === 'Runtime.evaluate' && launch === 1 ? 'hang' : answers(() => picture)(launch, method))),
   ])
   await Promise.all([
-    assert.rejects(shoot(twice), /No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\./),
+    assert.rejects(shoot(twice), /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\. \(a second try ran after the first: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\.\)$/m),
     assert.rejects(shoot(broken), /The page could not be laid out: boom/),
     assert.rejects(shoot(closing), /No picture: The browser closed the connection while Page\.captureScreenshot waited\./),
     assert.rejects(shoot(between), /No picture: The browser closed the connection while Emulation\.setDeviceMetricsOverride waited\./),
@@ -442,4 +449,42 @@ test('F160: a second stall names the call that got no answer; a page that cannot
   assert.equal(between.profiles.length, 1)
   assert.equal(slowPage.profiles.length, 2, 'a layout past the limit is tried once more')
   assert.deepEqual(await readdir(temp), ['slow'], 'no browser folder left')
+})
+
+test('F160 review, 2: a page whose load never comes is a stall too: tried once more, and named Page.load', { timeout: 60_000 }, async t => {
+  const temp = await tempDir(t, 'f160-load-')
+  tempFor(t, temp)
+  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const withhold = when => (launch, method) => (method === 'Page.navigate' && when(launch) ? 'no load' : answers(() => picture)(launch, method))
+  const [once, never] = await Promise.all([standIn(t, withhold(launch => launch === 1)), standIn(t, withhold(() => true))])
+  const [shot] = await Promise.all([
+    shoot(once, 'once.png'),
+    assert.rejects(shoot(never, 'never.png'), /^Error: Page\.load took too long: no answer within the shot's 5 s\. \(a second try ran after the first: Page\.load took too long: no answer within the shot's 5 s\.\)$/m),
+  ])
+  assert.deepEqual(pngSize(await readFile(join(temp, 'once.png'))), { width: 2, height: 2 })
+  assert.match(shot.retried, /^a second try ran after the first: Page\.load took too long/)
+  assert.equal(once.profiles.length, 2, 'a load past the limit is tried once more')
+  assert.deepEqual(once.atLaunch, [{ ran: false, folder: false }])
+  assert.equal(never.profiles.length, 2, 'and only once')
+  assert.deepEqual((await readdir(temp)).sort(), ['once.png'], 'no browser folder left')
+})
+
+test('F160 review, 4: what is left of a browser is ended through the runner with a limit on each call, never one without', async () => {
+  const calls = []
+  const run = async (file, args, options) => {
+    calls.push({ file, first: args[0], timeoutMs: options?.timeoutMs })
+    return { code: null, stdout: '', stderr: '', error: 'timeout' }
+  }
+  // 4242 is no multiple of 4, so never a Windows pid: the real runner, by mistake, would end nothing.
+  const child = { pid: 4242, exitCode: null, signalCode: null, kill: () => calls.push({ file: 'kill' }) }
+  await closeLeft(child, 'C:/nowhere/profile', run)
+  const limited = calls.filter(call => Number.isFinite(call.timeoutMs) && call.timeoutMs > 0 && call.timeoutMs <= 30_000)
+  if (process.platform === 'win32') {
+    assert.deepEqual(calls.map(call => call.file), ['taskkill', 'powershell'], 'the tree, then the profile\'s sweep')
+    assert.equal(limited.length, 2, `each call has a limit of at most 30 s: ${JSON.stringify(calls)}`)
+  } else assert.deepEqual(calls, [{ file: 'kill' }])
+  // A browser that already ended is not killed again: its pid may be another process's now.
+  calls.length = 0
+  await closeLeft({ ...child, exitCode: 0 }, 'C:/nowhere/profile', run)
+  assert.deepEqual(calls.map(call => call.file), process.platform === 'win32' ? ['powershell'] : [])
 })

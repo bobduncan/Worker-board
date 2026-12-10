@@ -23,7 +23,7 @@
 // The ticked list alone (work with nothing to see) is no picture any more: such a check files its evidence as
 // "none (nothing on screen)".
 
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,6 +31,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveStored } from '../src/projectPaths.mjs'
+import { runHere } from '../src/spawnThread.mjs'
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const VALUED = ['reference', 'result', 'before', 'after', 'points', 'score', 'target', 'step', 'title', 'out', 'height']
@@ -175,16 +176,26 @@ async function dataUrl(file) {
   return `data:${type};base64,${(await readFile(file)).toString('base64')}`
 }
 
-/** Ends what is left of the browser started with this profile: the first process's tree, then any by its profile. */
-function closeLeft(child, profile) {
+/** F160 (chat 1's review, 4): the limits of closeLeft's two calls; src/cpu.mjs and src/keeperStart.mjs cap their calls the same way. */
+const KILL_LIMIT_MS = 20_000
+const SWEEP_LIMIT_MS = 30_000
+
+/**
+ * Ends what is left of the browser started with this profile: the first process's tree, then any by its profile. A browser node has
+ * seen end is not killed again (its pid may be another process's by then).
+ * F160 (chat 1's review, 4): both calls go through `run` (runHere, src/spawnThread.mjs) with a limit, never a spawnSync without one: a
+ * stalled shot runs this twice, and a hung taskkill or WMI held the event loop with no bound. A limit ends only the call's first process,
+ * which is all there is: taskkill and this PowerShell start no children of their own.
+ */
+export async function closeLeft(child, profile, run = runHere) {
   if (child.exitCode === null && child.signalCode === null) {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
+    if (process.platform === 'win32') await run('taskkill', ['/F', '/T', '/PID', String(child.pid)], { timeoutMs: KILL_LIMIT_MS })
     else child.kill('SIGKILL')
   }
   if (process.platform !== 'win32') return
   // Never this PowerShell itself, whose own command line holds the profile's path too.
   const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('user-data-dir=${profile.replace(/'/g, "''")}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
-  spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { stdio: 'ignore', windowsHide: true })
+  await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { timeoutMs: SWEEP_LIMIT_MS })
 }
 
 /**
@@ -225,13 +236,23 @@ const shotError = (message, stalled) => Object.assign(new Error(message), { stal
  * F160: a shot whose own limit ran out before an answer (under a gate's load about one in 400 got no screenshot answer: 2026-12-10
  * 11:31 and 16:03) starts over once, through the same start (shootOnce); by then its browser has ended and its folder is gone, as at
  * every end. A page that cannot be laid out, a browser that closed the connection or one that did not start is not tried again.
+ * Chat 1's review, 3: the first stall stays: a picture after it answers `retried` (one line: a second try ran, and why), and an end of
+ * the second try names the first in its message, so two stalls never read as one.
  */
 export async function shootPage(options) {
+  let first
   try {
     return await shootOnce(options)
   } catch (error) {
     if (error.stalled !== true) throw error
-    return await shootOnce(options)
+    first = error
+  }
+  const retried = `a second try ran after the first: ${first.message}`
+  try {
+    return { ...(await shootOnce(options)), retried }
+  } catch (error) {
+    error.message = `${error.message} (${retried})`
+    throw error
   }
 }
 
@@ -257,7 +278,7 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
       if (attempt === 2) {
         // F149b: a start that failed is tried once more, in a fresh folder; the first browser and its folder end first.
-        closeLeft(child, folder.profile)
+        await closeLeft(child, folder.profile)
         await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
         folder = await browserFolder('board-evidence-')
         child = await start()
@@ -328,7 +349,7 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     clearTimeout(deadline)
     socket?.close()
     for (let i = 0; i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
-    closeLeft(child, folder.profile)
+    await closeLeft(child, folder.profile)
     await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
   }
 }
@@ -354,6 +375,7 @@ async function main() {
   }
   const done = await renderEvidence({ ...args, points: args.points === undefined ? [] : await readPoints(args.points), out })
   console.log(`saved ${done.out} (${done.layout.width}x${done.layout.height})`)
+  if (done.retried !== undefined) console.log(done.retried)
 }
 
 /** Whether this file is the command that was run: the same file, whatever path or letter case named it. */

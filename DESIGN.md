@@ -13175,8 +13175,16 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   a fresh folder with a fresh browser. The first browser has ended (its tree, and any process of its profile) and its folder is gone
   by then: the end every shot has. A page that cannot be laid out, a browser that closed the connection or one that did not start is
   not tried again. Every check of the picture stays.
-- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
-Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket): a screenshot that never
-answers starts over once with the first browser ended and its folder gone before the second launch; a second stall, a layout error, a
-browser that closes the connection (during the screenshot or between calls) and a layout past the limit, each with its message and
-its count of starts.
+- **The first stall stays** (chat 1's review, .claude/plans/review-f160-2026-12-10.md, 3): a picture after a second try answers
+  `retried`, "a second try ran after the first: <its error>" (tools/evidence.mjs prints it under "saved"); a second try that ends too
+  has the same words in brackets after its own message, so two stalls never read as one 60 s.
+- **The clean-up has limits** (review, 4): closeLeft's taskkill (20 s) and its profile sweep (30 s) run through runHere
+  (src/spawnThread.mjs), not a spawnSync without a limit, as a stalled shot runs them twice. A browser node has seen end is not killed again.
+- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1). The
+  review's small points (the quoted user-data-dir in the sweep, a browser that ignores the close frame, the DevTools error answer and the
+  whole-tree pins, test 2's time under load) go to the clean-up step.
+Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
+only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
+folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
+screenshot or between calls) and a layout past the limit, each with its message and its count of starts; a page whose load never comes,
+once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit (review 4).
