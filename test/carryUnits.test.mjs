@@ -544,20 +544,29 @@ test('F156 delta: a step worktree whose status is cut stops the save (never "no 
   } finally { world.done() }
 })
 
-test('F156 delta: a cut "remote get-url" of the board stops the save; only git\'s "No such remote" (code 2) is no origin', async () => {
+test('F156 round 3: the board\'s origin is `config --get remote.origin.url`: code 1 is no origin in any language, a cut call stops the save, a url is an origin', async () => {
   const answers = { 'for-each-ref': { code: 0, out: `fixb ${SHA}\n` } }
-  const world = await finalSaveWorld({ answers: { ...answers, remote: CUT('remote') } })
+  const originIs = given => (cwd, args) => (args[0] === 'config' && args[1] === '--get' && args[2] === 'remote.origin.url' ? given : undefined)
+  const world = await finalSaveWorld({ answers, answer: originIs(CUT('config')) })
   try {
     stepFile(world, 'B1', 'fixb')
-    await assert.rejects(save(world.roots, world.options, world.deps), /git remote failed/)
+    await assert.rejects(save(world.roots, world.options, world.deps), /git config failed: git config took longer than 20 s/)
   } finally { world.done() }
-  const none = await finalSaveWorld({ answers: { ...answers, remote: { code: 2, out: '', err: "error: No such remote 'origin'" } } })
+  const none = await finalSaveWorld({ answers, answer: originIs({ code: 1, out: '', err: '' }) })
   try {
     stepFile(none, 'B1', 'fixb')
     const done = await save(none.roots, none.options, none.deps)
     assert.equal(done.ok, true, JSON.stringify(done.refusals))
     assert.ok(none.logs.some(text => /B1: its branch fixb is the board repository's, which has no origin here; not pushed/.test(text)), none.logs.join('\n'))
   } finally { none.done() }
+  const there = await finalSaveWorld({ answers, answer: originIs({ code: 0, out: 'C:/board.git\n' }) })
+  try {
+    stepFile(there, 'B1', 'fixb')
+    const done = await save(there.roots, there.options, there.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(there.logs.some(text => /has no origin here/.test(text)), false, there.logs.join('\n'))
+    assert.ok(done.pushes.some(one => one.branch === 'fixb' && one.rule === 'already there'), JSON.stringify(done.pushes))
+  } finally { there.done() }
 })
 
 test('F156 delta: a held carried config stops the load before anything is replaced or backed up', async () => {
@@ -619,4 +628,40 @@ test('F156 delta: a dry run with the folder on the other kind\'s branch asks ls-
     const done = await save(there.roots, { ...there.options, dryRun: true }, there.deps)
     assert.deepEqual([done.ok, done.refusals.map(one => one.code)], [false, ['layout']])
   } finally { there.done() }
+})
+
+// F156 round 3 (delta review round 2): the worktree look's stat errors, a BOM config.json, rev-list's own failure with the base there.
+test('F156 round 3: a worktree folder whose stat fails for another reason than "not there" (EPERM) stops the save, never "in no worktree here"', async () => {
+  let wt = null
+  const world = await carryWorld({ practice: true, answer: (cwd, args) => (args[0] === 'worktree' ? { code: 0, out: `worktree ${wt}\nHEAD ${SHA}\nbranch refs/heads/b1\n` } : undefined) })
+  wt = join(world.root, 'wt')
+  mkdirSync(wt)
+  const stat = world.deps.fs.stat
+  world.deps.fs.stat = async (path, ...rest) => { if (path === wt) throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' }); return stat(path, ...rest) }
+  try {
+    stepFile(world, 'B1', 'b1')
+    await assert.rejects(save(world.roots, world.options, world.deps), /EPERM/)
+    assert.equal(world.logs.some(text => /in no worktree here/.test(text)), false)
+  } finally { world.done() }
+})
+
+test('F156 round 3: this PC\'s config.json with a BOM is read as its own (its keys kept), never as the parsed defaults', async () => {
+  const world = await carryWorld({ answers: { 'ls-files': { code: 0, out: '' } } })
+  world.deps.set.settingsFromCarry = (carried, { current }) => ({ ...carried, label: current.label ?? 'from the defaults' })
+  try {
+    mkdirSync(join(world.dataDir, 'settings'))
+    writeFileSync(join(world.dataDir, 'settings', 'config.json'), '{"port":4310}')
+    writeFileSync(join(world.boardDir, 'config.json'), '\uFEFF{"label":"this PC"}')
+    const done = await load(world.roots, world.options, world.deps)
+    assert.equal(done.ok, true, JSON.stringify(done.refusals))
+    assert.equal(JSON.parse(readFileSync(join(world.boardDir, 'config.json'), 'utf8')).label, 'this PC')
+  } finally { world.done() }
+})
+
+test('F156 round 3: a rev-list that git itself refuses (code 128) while origin/main is there stops the save, never "nothing to push"', async () => {
+  const world = await finalSaveWorld({ answers: { 'for-each-ref': { code: 0, out: `b1 ${SHA}\n` }, 'rev-list': { code: 128, out: '', err: 'fatal: bad revision' } } })
+  try {
+    await assert.rejects(save(world.roots, world.options, world.deps), /git rev-list failed: fatal: bad revision/)
+    assert.equal(existsSync(world.recordFile), false)
+  } finally { world.done() }
 })

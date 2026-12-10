@@ -10,7 +10,7 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAbsent, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
@@ -311,9 +311,10 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
     out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) not on origin/main${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
   }
   // The board repo's origin (public, board code only); a board checkout without one pushes no board-step branch, with a warning.
-  // F156 (delta review): only git's own "No such remote" (code 2) is no origin; a cut or other failed call throws (line).
-  const askedOrigin = await git(roots.boardDir, ['remote', 'get-url', 'origin'])
-  const boardOrigin = askedOrigin.code === 2 && /no such remote/i.test(String(askedOrigin.err)) ? false : line(askedOrigin) !== ''
+  // F156 round 3: `git config --get remote.origin.url` answers code 1 for a key that is not set (no origin), whatever git's language;
+  // a cut or other failed call throws (line).
+  const askedOrigin = await git(roots.boardDir, ['config', '--get', 'remote.origin.url'])
+  const boardOrigin = askedOrigin.code === 1 ? false : line(askedOrigin) !== ''
   for (const item of items.values()) {
     if (valueOf(item, 'Kind') !== 'step' || !open(item)) continue
     const branch = valueOf(item, 'Branch')
@@ -344,7 +345,9 @@ async function worktreeOf(git, repos, branch, fs) {
     }
     for (const one of blocks) {
       if (one.branch !== `refs/heads/${branch}` || one.prunable) continue
-      if (await fs.stat(one.folder).then(() => true, () => false)) return one.folder
+      // F156 round 3: only "not there" (isAbsent: ENOENT, ENOTDIR) is a folder gone; EPERM, EBUSY and the rest throw, so a dirty step
+      // never becomes the "in no worktree here" warning.
+      if (await fs.stat(one.folder).then(() => true, error => { if (isAbsent(error)) return false; throw error })) return one.folder
     }
   }
   return null
