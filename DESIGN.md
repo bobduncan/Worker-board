@@ -11078,7 +11078,9 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   - **A run that can leave cases out** names no file as `none`: one with `--test-name-pattern`, `--test-skip-pattern`, `--test-only` or
     `--experimental-test-tag-filter` on node's command line (`leavesCasesOut` in the reporter, the one rule; `--test-shard` leaves out whole
     files, and those never start). A filter in NODE_OPTIONS does not count: it could make a go-live green with hardly any test, so
-    there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them).
+    there the files it empties are named. None of land.ps1's command lines has a filter (a test reads them). B1736: and the test tool refuses to start with such a
+    filter in NODE_OPTIONS (any `--test-`/`--experimental-test-` option, quotes and `_` read as node does) or with NODE_TEST_CONTEXT set (node would skip every file, code 0):
+    it ends with 2 and names the cause, before anything starts. `--stopped=` only reads and is never refused; an option on its own command line works as before.
   - **One key per file** (the core review): its real path, read once, else the path as given. node gives a file by the path it was started
     with, and its tests by the real one, so in a folder that is reached through a link each good file was `none`. The lines keep the path that
     node gave the file.
