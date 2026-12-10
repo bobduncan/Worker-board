@@ -5,10 +5,12 @@
 //   Anything else is as before, byte for byte (the person's boards, land.ps1's restarts, watch-boards).
 // - A test board runs no CPU limiter (WORKER_BOARD_CPU=off, given by tools/test.mjs): no PowerShell listing every few seconds per board.
 //   The limiter's own board tests set it back on.
+// - Clean-up (B1866): a case ends the whole tree it started (taskkill /T), waits until its processes are gone, then removes its folder with
+//   long retries, also when it fails: a process still holding its folder under a loaded run left it in Temp.
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request } from 'node:http'
 import { cpus, tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -16,7 +18,17 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { keeperCommandLine, keeperFence, parseCreated, powershell, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
-import { removeDir } from './tempDir.mjs'
+
+/** B1866: ends `pid` and everything it started, and waits (up to 20 s) until `pid` is gone: a process alive holds its working folder. */
+async function killTree(pid) {
+  if (pid === null || pid === undefined) return
+  spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+  const alive = () => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
+  for (const until = Date.now() + 20_000; alive() && Date.now() < until;) await new Promise(done => setTimeout(done, 100))
+}
+
+/** B1866: removes a case's folder; a process that was just ended may hold a file a moment longer than tempDir.mjs's 5 tries of 100 ms. */
+const removeDir = dir => rm(dir, { recursive: true, force: true, maxRetries: 40, retryDelay: 250 })
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures', 'mods']
@@ -94,7 +106,7 @@ test('S6, the real case: a process made through WMI in a fence runs at its prior
   const dir = await mkdtemp(join(tmpdir(), 's6-wmi-'))
   let pid = null
   t.after(async () => {
-    if (pid !== null) spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
+    await killTree(pid)
     await removeDir(dir)
   })
   // One core, the highest of the fence this test runs in (never the person's), or of the PC.
@@ -162,8 +174,10 @@ function startBoard(board, port, cpu, token, home) {
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
   const gone = new Promise(done => child.once('exit', done))
+  const pid = child.pid
   child.kill('SIGKILL')
   await gone
+  await killTree(pid) // what the board started (its limiter's PowerShell) goes too, and is gone before the folder is removed
 }
 
 test('S6, the real case: a test board with WORKER_BOARD_CPU=off runs no CPU limiter (its /api/cpu says so); with on it runs one', { timeout: 300_000 }, async t => {
