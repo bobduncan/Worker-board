@@ -338,6 +338,10 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   project folder names its step in the label (`yield:b<id>-mutant1`, `yield:check-b<id>`): the stale-checkpoint rule knows your
   queued run by its folder or its label, so without the step in either it counts you as quiet (B1593, X268).
 - Board steps: merge main before your first queue run, and put all tests and mutants of the step in ONE queue run.
+- Board steps, before you send a head for a go: run the named tests, the test files that name a file you changed, hubs left out
+  (`node tools/namedTests.mjs --run`, in that one queue run or as `yield:named-b<id> -- node tools/namedTests.mjs --run`). Your
+  self-check carries the point `named tests run, through the queue: <N> files, fail 0` (F154: 5 of 9 refused go-lives failed on such
+  a file that their builder had not run).
 - A mutant copy is a git repository (a detached worktree, or a copy with its own git), and its tests must pass unchanged before the first mutant. Otherwise the run doesn't count, however many mutants look caught.
 - The queue stops a run at 120 minutes: split work of over 100 minutes into more runs.
 - Never set GIT_DIR or another GIT_* variable that names a repository; give each git command its folder with `git -C <folder>` or `--git-dir`. Never run `git config` in a task folder of a real repository: its worktrees share one config, and removing the folder does not undo it. Use `git -c name=value` on each command, or a made-up repository of its own.
