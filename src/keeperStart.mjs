@@ -99,26 +99,47 @@ export function parseCreated(text) {
 
 /** Runs a PowerShell script hidden, behind psText.mjs's UTF-8 rule (B1712); resolves to its output, rejects when it fails or takes longer than `timeoutMs`. */
 export function powershell(script, timeoutMs = WMI_START_MS, { raise = raiseChild } = {}) {
+  let child
+  try {
+    child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
+  } catch (error) {
+    return Promise.reject(error)
+  }
+  raise(child.pid)
+  return readToEnd(child, timeoutMs, 'PowerShell').then(({ code, out, err }) => {
+    if (code === 0) return out
+    throw new Error(code === null ? `PowerShell took longer than ${timeoutMs / 1000} s` : `PowerShell ended with ${code}: ${err.trim().split('\n')[0] ?? ''}`)
+  })
+}
+
+/**
+ * F157: a program read to its end: `{ code, out, err }` once it has ended AND its output is read through ('close', not 'exit': on
+ * Windows a program's last lines can come after its exit, and a cut process or port list read as "no board running"). Every
+ * lasting start of these runners is made by WMI (startKeeper: its process is WmiPrvSE's, it holds no handle of ours), so no
+ * process outlives a runner holding its pipe; a timeout still ends the wait from its own timer: it kills the program and
+ * rejects "<what> took longer than N s" at once, never waiting for 'close' (a grandchild that holds the pipe keeps it open).
+ */
+export function readToEnd(child, timeoutMs, what) {
   return new Promise((resolve, reject) => {
-    let child
-    try {
-      child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      reject(error)
-      return
-    }
-    raise(child.pid)
     let out = ''
     let err = ''
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => { clearTimeout(timer); reject(error) })
-    child.on('exit', code => {
+    let code = null
+    let isSettled = false
+    const settle = (finish, value) => {
+      if (isSettled) return
+      isSettled = true
       clearTimeout(timer)
-      if (code === 0) resolve(out)
-      else reject(new Error(code === null ? `PowerShell took longer than ${timeoutMs / 1000} s` : `PowerShell ended with ${code}: ${err.trim().split('\n')[0] ?? ''}`))
-    })
+      finish(value)
+    }
+    const timer = setTimeout(() => {
+      child.kill()
+      settle(reject, new Error(`${what} took longer than ${timeoutMs / 1000} s`))
+    }, timeoutMs)
+    child.stdout?.setEncoding('utf8').on('data', chunk => { out += chunk })
+    child.stderr?.setEncoding('utf8').on('data', chunk => { err += chunk })
+    child.on('error', error => settle(reject, error))
+    child.on('exit', ended => { code = ended })
+    child.on('close', ended => settle(resolve, { code: code ?? ended, out, err }))
   })
 }
 
@@ -287,20 +308,16 @@ export function portHolderOf(text, port) {
 
 /** Runs `netstat -ano -p tcp`; resolves to its output, rejects when it fails or takes longer than `timeoutMs`. */
 export function netstat(timeoutMs = LIST_MS, { raise = raiseChild } = {}) {
-  return new Promise((resolve, reject) => {
-    let child
-    try {
-      child = spawn('netstat', ['-ano', '-p', 'tcp'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
-    } catch (error) {
-      reject(error)
-      return
-    }
-    raise(child.pid)
-    let out = ''
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.on('error', error => { clearTimeout(timer); reject(error) })
-    child.on('exit', code => { clearTimeout(timer); if (code === 0) resolve(out); else reject(new Error(`netstat ended with ${code}`)) })
+  let child
+  try {
+    child = spawn('netstat', ['-ano', '-p', 'tcp'], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  } catch (error) {
+    return Promise.reject(error)
+  }
+  raise(child.pid)
+  return readToEnd(child, timeoutMs, 'netstat').then(({ code, out }) => {
+    if (code === 0) return out
+    throw new Error(`netstat ended with ${code}`)
   })
 }
 
