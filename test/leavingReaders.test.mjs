@@ -45,7 +45,7 @@ test('peersOf: a leaving worker, or one whose removal is open, is never a peer o
 })
 
 test('ready-while-free: a leaving worker free beside a new ready step is no finding; beside its own kept step it is', () => {
-  const items = new Map([['B5', step('B5', 'refined')], ['B1601', step('B1601', 'refined', 'Owner: Worker 9\nReturned: refused: the gate fails\n')]])
+  const items = new Map([['B5', step('B5', 'refined')], ['B1601', step('B1601', 'refined', 'Returned: refused: the gate fails\n\n## History\n- 2026-11-30 14:00 Worker 9: in progress → in line\n')]])
   const view = ready => buildView({
     state: { chats: [lane('Lead', { isMain: true, onSequence: false }), lane('Worker 9', { leaving: { chat: 'Worker 9', lastStep: 'B1601' } })], today: [], limits: {}, pause: null, chatPrefix: '', readyList: { ready, held: [] }, gaps: [], wakes: {} },
     items, outbox: [], settings: {}, now: NOW,
@@ -56,7 +56,7 @@ test('ready-while-free: a leaving worker free beside a new ready step is no find
 })
 
 test('stability\'s minute: a leaving worker could take only its own step', () => {
-  const items = new Map([['B5', step('B5', 'refined')], ['B1601', step('B1601', 'refined', 'Owner: Worker 9\nReturned: refused: the gate fails\n')]])
+  const items = new Map([['B5', step('B5', 'refined')], ['B1601', step('B1601', 'refined', 'Returned: refused: the gate fails\n\n## History\n- 2026-11-30 14:00 Worker 9: in progress → in line\n')]])
   const w9 = lane('Worker 9', { leaving: { chat: 'Worker 9', lastStep: 'B1601' } })
   assert.deepEqual(minuteOf({ chats: [w9], readyList: { ready: [entry('B5'), entry('B1601')] } }, items, '', NOW).free, [{ chat: 'Worker 9', could: ['B1601'] }])
 })

@@ -131,3 +131,15 @@ test('rename moves the mark; Undo and leave-end end it; a broken leaving.json is
     await cleanUp(one.dir)
   }
 })
+
+test('a broken leaving.json: no pin, no claim of a step nobody owns; a step already queued for the chat it still takes', async () => {
+  const one = await garden(step('B1701', 'refined'), step('B1703', 'in progress'), step('B1704', 'queued', { Owner: 'Worker 1' }))
+  try {
+    await writeFile(join(one.dir, 'leaving.json'), '{broken')
+    assert.equal((await one.person({ action: 'pin', id: 'B1701', for: 'Worker 1' })).status, 409)
+    assert.equal((await one.as('Worker 1')({ action: 'take', id: 'B1703', minutes: 30 })).status, 409)
+    assert.equal((await one.as('Worker 1')({ action: 'take', id: 'B1704', minutes: 30 })).ok, true)
+  } finally {
+    await cleanUp(one.dir)
+  }
+})

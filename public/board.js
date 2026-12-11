@@ -4353,8 +4353,10 @@ function drawLane(lane, state) {
 
   row.append(who, what, progress, isQuietOff ? el('div', 'eta is-muted') : drawEta(lane, state.readAt), queue, menu)
   card.append(row)
-  // B1619: a worker that leaves after its last step: one plain line with Undo.
+  // B1619: a worker that leaves after its last step: one plain line with Undo. A "Finish its task, then remove" the board refused, or one on
+  // its way, says so on the row (chat 1's review, finding 9).
   if ((lane.leaving ?? null) !== null) card.append(drawLeavingLine(lane))
+  else if (sending.has(`leave:${lane.name}`) || problems.has(`leave:${lane.name}`)) card.append(el('div', 'leaving-line', sending.has(`leave:${lane.name}`) ? 'Finish its task, then remove: sending…' : `Finish its task, then remove: ${problems.get(`leave:${lane.name}`)}`))
   if (isWarned) {
     card.classList.add('has-warning')
     card.append(drawRemoveWarning(lane, removal, main))
@@ -5132,9 +5134,11 @@ function drawLeavingLine(lane) {
   const leaving = lane.leaving
   const box = el('div', 'leaving-line')
   const words = leaving.lastStep === null ? 'Leaves now' : `Last task: ${leaving.lastStep}`
-  const waits = leaving.due ? 'done: the board removes it now' : leaving.waits
+  // Chat 1's review, finding 8: "removes it now" only when the board files it now; else what it waits for (the leave pass's own why).
+  const waits = leaving.filing === true ? 'done: the board removes it now' : leaving.waits
   box.append(el('span', 'leaving-words', `${words} · ${waits}`))
-  if (lane.removal?.isOpen === true) box.append(el('span', 'leaving-words', ' · being removed'))
+  // Chat 1's review, finding 10: Undo stays while the remove word still waits; once a hand or the main chat holds it, it is being removed.
+  if (lane.removal?.isOpen === true && lane.removal.state !== 'waiting') box.append(el('span', 'leaving-words', ' · being removed'))
   else {
     const undo = el('button', 'leaving-undo', 'Undo')
     undo.type = 'button'
@@ -5316,9 +5320,10 @@ $('lanes').addEventListener('click', async event => {
   const button = event.target.closest('[data-leave-after], [data-leave-undo]')
   if (button === null || board === null) return
   const name = button.dataset.leaveAfter ?? button.dataset.leaveUndo
-  if (button.dataset.leaveAfter !== undefined) warned.delete(name)
   button.disabled = true
   await sendWork(button.dataset.leaveAfter !== undefined ? { action: 'leave-after', chat: name, origin: 'button' } : { action: 'leave-undo', chat: name }, `leave:${name}`)
+  // The warning stays open until the board took the mark: a refusal shows on the row, and the person can still Remove anyway.
+  if (button.dataset.leaveAfter !== undefined && !problems.has(`leave:${name}`)) warned.delete(name)
   drawLanes(board)
 })
 

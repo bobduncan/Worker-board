@@ -25,6 +25,9 @@ const entry = (id, more = {}) => ({ id, rank: 2, keptFor: null, keptUntil: null,
 const mark = (chat, lastStep, more = {}) => ({ chat, lastStep, at: T(14, 19), by: 'person', origin: 'limit', appSession: null, filed: null, ...more })
 const leaving = (...marks) => ({ marks, broken: null })
 
+/** A step the go-live line gave back, as lineReturned writes it: no Owner, its Returned field, the builder's move into the line. */
+const returned = (id, builder, more = {}) => step(id, 'refined', { Returned: 'refused: the gate fails', ...more }, { History: [`- 2026-11-30 14:00 ${builder}: in progress → in line`, '- 2026-11-30 14:20 server: in line → refined (returned by the go-live line)'] })
+
 /** B1601 in review, its failed result check made fix B1650 (a fix ROUND); B1651 a Send back fix of it (not a round). */
 const reviewed = () => [
   step('B1601', 'review', { Owner: 'Worker 9' }, { History: ['- 2026-11-30 14:40 server: result check failed: 2 of 3 points pass; fix B1650 for Worker 9'] }),
@@ -84,7 +87,7 @@ test('lastStepAt: the step it holds, else in the go-live line; none for an idle 
 })
 
 test('keptForLeaving: its returned step is kept for it unless it can\'t be woken; a follow-up naming it is lifted; a stale keep goes', () => {
-  const items = mapOf([step('B1601', 'refined', { Owner: 'Worker 9', Returned: 'refused: the gate fails' }), step('B1700', 'refined')])
+  const items = mapOf([returned('B1601', 'Worker 9'), step('B1700', 'refined')])
   const lanes = [lane('Worker 9'), lane('Worker 1')]
   const ready = [entry('B1601', { rank: -2 }), entry('B1700', { keptFor: 'Worker 9', prefers: 'Worker 9' })]
   const kept = keptForLeaving(ready, { leaving: leaving(mark('Worker 9', 'B1601')), lanes, items })
@@ -177,7 +180,7 @@ test('fileDue: files once due and at rest, not in the start window, not under a 
   const w9 = lane('Worker 9')
   const rest = { since: T(14, 0) }
   const at = { items, now: NOW, startedAt: NOW - 10 * MIN, rest }
-  assert.deepEqual(fileDue(m, w9, at), { file: true, restSince: T(14, 0) })
+  assert.deepEqual(fileDue(m, w9, at), { file: true, restSince: T(14, 0), why: 'B1601 is done' })
   assert.equal(fileDue(m, w9, { ...at, startedAt: NOW - MIN }).file, false)
   assert.equal(fileDue(m, w9, { ...at, holding: true }).file, false)
   assert.equal(fileDue(m, { ...w9, removal: { isOpen: true } }, at).file, false)
@@ -194,9 +197,14 @@ test('hasLeft and isVoided: only positive evidence ends a mark', () => {
   assert.equal(hasLeft(m, lane('Worker 9', { removedAt: NOW }), []), true)
   assert.equal(hasLeft(m, undefined, [{ command: 'remove', about: 'Worker 9', state: 'delivered', at: NOW }]), true)
   assert.equal(hasLeft(m, undefined, [{ command: 'remove', about: 'Worker 9', state: 'delivered', at: NOW, why: 'carried out by code: Worker 9 is not on the board' }]), false)
+  // The lane's OWN app chat id (its report, listed), never the title's.
+  const other = lane('Worker 9', { appSession: 'local_title', own: { by: 'report', appSession: 'local_b', isListed: true, isShown: true } })
   const owned = mapOf([step('B1601', 'in progress', { Owner: 'Worker 9' })])
-  assert.equal(isVoided(m, lane('Worker 9', { appSession: 'local_b' }), owned), false, 'its step still open: the name owns it')
-  assert.equal(isVoided(m, lane('Worker 9', { appSession: 'local_b' }), mapOf([step('B1601', 'done', { Owner: 'Worker 3' })])), true)
+  assert.equal(isVoided(m, other, owned), false, 'its step still open: the name owns it')
+  assert.equal(isVoided(m, other, mapOf([step('B1601', 'done', { Owner: 'Worker 9' })])), true, 'its last step ended: a new chat of the name')
+  assert.equal(isVoided(m, other, mapOf([step('B1601', 'done', { Owner: 'Worker 3' })])), true)
+  assert.equal(isVoided(m, lane('Worker 9', { appSession: 'local_b' }), mapOf([step('B1601', 'done', { Owner: 'Worker 9' })])), false, 'the title\'s id is no proof')
+  assert.equal(isVoided(m, { ...other, own: { ...other.own, appSession: 'local_a' } }, mapOf([step('B1601', 'done', { Owner: 'Worker 9' })])), false, 'the same chat')
 })
 
 test('countsOf: a leaving worker is not counted free', () => {
@@ -206,7 +214,7 @@ test('countsOf: a leaving worker is not counted free', () => {
 })
 
 test('decide: a step kept for a leaving worker (its returned step) is not given to another free worker while it can be woken', () => {
-  const items = mapOf([step('B1601', 'refined', { Owner: 'Worker 9', Returned: 'refused: the gate fails' })])
+  const items = mapOf([returned('B1601', 'Worker 9')])
   const worker = lane('Worker 1', { mod: '0.40.0' })
   const w9 = lane('Worker 9', { report: { state: 'busy', since: NOW - MIN, at: NOW - 2000 } })
   const facts = { worker, items, prefix: '', now: NOW, event: { kind: 'turn-ended', since: NOW - MIN }, leaving: leaving(mark('Worker 9', 'B1601')), lanes: [worker, w9], ready: [entry('B1601', { rank: -2 })] }
@@ -217,7 +225,7 @@ test('decide: a step kept for a leaving worker (its returned step) is not given 
 test('reconcile: a broken leaving.json holds the hand-out; a leaving worker off is started for its own kept step at the limit', async () => {
   const { reconcile } = await import('../../src/work/reconcile.mjs')
   const { DEFAULT_FLOW } = await import('../../src/work/flow.mjs')
-  const items = mapOf([step('B1601', 'refined', { Owner: 'Worker 9', Returned: 'refused: the gate fails', Activity: 'Board' })])
+  const items = mapOf([returned('B1601', 'Worker 9', { Activity: 'Board' })])
   const lanes = [lane('Worker 1', { report: { state: 'busy', since: NOW - MIN, at: NOW - 2000 } }), lane('Worker 9', { state: 'off', isRunning: false })]
   const base = { store: { items, problems: [], pause: null, flow: DEFAULT_FLOW }, lanes, now: NOW, settings: { maxWorkers: 2 } }
   assert.equal(reconcile({ ...base, store: { ...base.store, leaving: { marks: [], broken: 'leaving.json is no JSON' } } }).handOutHeld, true)

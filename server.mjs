@@ -138,7 +138,8 @@ import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isF
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
 import { BOARD_KEY, SLOW_START_WHY, WAKE_JOB, WORDS_LINE, claim as claimWake, isSlowStart, outcomeOf as wakeOutcomeOf, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, verdictMsOf, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
 import { wakeIdsOf } from './src/ownChat.mjs'
-import { fileDue, hasLeft, isVoided, markOf } from './src/work/leaving.mjs'
+import { markOf, ownAppIdOf } from './src/work/leaving.mjs'
+import { leavePass, leaveUndo } from './src/work/leavePass.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
@@ -166,7 +167,7 @@ import { followRenames } from './src/work/rename.mjs'
 import { standardHold } from './src/work/standardHold.mjs'
 import { itemsOf, storeKeeper } from './src/work/read.mjs'
 import { requestKeeper } from './src/work/requests.mjs'
-import { readAutopilotClearedFile, readItemFile, readObsoleteFile, readStore } from './src/work/store.mjs'
+import { readAutopilotClearedFile, readItemFile, readLeavingFile, readObsoleteFile, readStore } from './src/work/store.mjs'
 import { obsoleteView, openItemsOf } from './src/work/obsolete.mjs'
 import { evidenceLanes, obsoleteEvidence } from './src/work/obsoleteEvidence.mjs'
 import { giveBackHeld, stoppedChats, takeFor } from './src/work/outboxSweep.mjs'
@@ -3487,57 +3488,48 @@ async function main(args) {
    * B1619 (chat 1's review, finding 91): the lane's own app chat id for its mark, only when the board heard it from the chat's own report
    * and the app lists it (ownChat.mjs `wakeIdsOf`); else null (the mark goes by its name alone).
    */
-  const ownAppIdOf = async name => {
-    const lane = ((await readState()).chats ?? []).find(one => one.name === name && !one.isLeftover && !one.isMain)
-    const ids = lane === undefined ? null : wakeIdsOf(lane)
-    return lane?.own?.by === 'report' && ids?.isListed === true && typeof ids.appSession === 'string' ? ids.appSession : null
+  const ownAppIdNow = async name => ownAppIdOf(((await readState()).chats ?? []).find(one => one.name === name && !one.isLeftover && !one.isMain))
+  /** B1619 (chat 1's review, findings 92 and 114): the leave's filing and Undo run one after the other, never across each other. */
+  let leaveTurn = Promise.resolve()
+  const inLeaveTurn = work => {
+    const run = leaveTurn.then(work, work)
+    leaveTurn = run.catch(() => {})
+    return run
+  }
+  /** B1619: ends the leave mark of `name` (a new worker takes the name), with a board.log line; nothing when there is none. */
+  const endMarkOfName = async (name, why) => {
+    if (workDir === null || isShowOnly || workWriters === null) return
+    const read = await readLeavingFile(workDir)
+    if (read.record.broken !== null || markOf(read.record, name, (await readState()).chatPrefix ?? '') === null) return
+    const done = await workAction({ action: 'leave-end', chat: name, why }, 'server')
+    if (done.ok && done.result.changed !== false) console.log(`B1619: ${name} is no longer marked to leave (${why}).`)
   }
   /**
-   * B1619 (chat 1's review, finding 95): the person's Undo of a leave. A remove word still waiting for the worker is closed first (the
-   * worker stays); one a hand or the main chat holds is refused ("being removed now") and the mark stays. Then the work API ends the mark.
+   * B1619 (chat 1's review, findings 95, 10 and 114): the person's Undo of a leave. Every leave word about it that waits, or failed and
+   * waits for its retry, is closed first (the worker stays); one a hand or the main chat holds is refused ("being removed now") and the
+   * mark stays; the mark ends only when every close went through.
    */
-  const leaveUndoNow = async body => {
+  const leaveUndoNow = body => inLeaveTurn(async () => {
     const chat = typeof body?.chat === 'string' ? body.chat.slice(0, 80) : ''
     if (chat === '') return { ok: false, status: 400, why: 'Name the worker.' }
-    const open = store.outbox().filter(one => one.command === 'remove' && one.about === chat && ['waiting', 'taken'].includes(one.state))
-    if (open.some(one => one.state === 'taken')) return { ok: false, status: 409, why: `${chat} is being removed now: its remove is under way.` }
-    for (const one of open) await store.close(one.id, 'dropped', `kept by Undo: ${chat} stays`, clock())
-    if (open.length > 0) readState.reset()
-    return workAction({ action: 'leave-undo', chat }, 'person')
-  }
+    return leaveUndo({ chat, outbox: store.outbox(), close: (id, why) => store.close(id, 'dropped', why, clock()), undo: () => workAction({ action: 'leave-undo', chat }, 'person'), changed: () => readState.reset() })
+  })
   /**
-   * B1619: the leave of the workers the person marked "Finish its task, then remove", once per look of the board that runs the loops. A
-   * mark whose worker has left, or whose name is now another chat's, ends (work API `leave-end`); a due one gets today's remove word,
-   * filed through `sayNow` (the one byCode rule, and its "an earlier ask is still open" refusal as the guard), with the rest it found the
-   * worker in (leaving.mjs `fileDue`, hands.mjs `atRest`).
+   * B1619: the leave of the workers the person marked "Finish its task, then remove", once per look of the board that runs the loops
+   * (src/work/leavePass.mjs, with this board's own sayNow, work API, loop lock and clock).
    */
-  const leaveNow = async state => {
+  const leaveNow = state => inLeaveTurn(async () => {
     if (workDir === null || isShowOnly || workWriters === null || sayNow === null) return
+    const file = await readLeavingFile(workDir)
+    if (file.record.broken !== null || file.record.marks.length === 0) return
     const read = await readStore(workDir)
-    if (read.leaving?.broken != null || (read.leaving?.marks ?? []).length === 0) return
-    const prefix = state.chatPrefix ?? ''
-    const main = state.workers?.main ?? null
-    const now = clock()
-    for (const mark of read.leaving.marks) {
-      const lane = (state.chats ?? []).find(one => !one.isLeftover && !one.isMain && markOf([mark], one.name, prefix) !== null)
-      const ended = hasLeft(mark, lane, store.outbox(), prefix) ? 'it has left' : isVoided(mark, lane, read.items, prefix) ? `${mark.chat} is now another chat` : null
-      if (ended !== null) {
-        const done = await workAction({ action: 'leave-end', chat: mark.chat, why: ended }, 'server')
-        if (done.ok) console.log(`B1619: ${mark.chat} is no longer marked to leave (${ended}).`)
-        continue
-      }
-      if (lane === undefined || main === null) continue
-      const due = fileDue(mark, lane, { items: read.items, sent: store.outbox(), now, startedAt, holding: isHolding(state.pause) || state.limitFull === true, rest: atRest(lane, now, unknownAfterMs()), prefix })
-      if (!due.file) continue
-      // Two boards: only the one that runs the loops files it, checked again right before the word.
-      if (!(await ownsLoops())) return
-      const said = await sayNow({ to: main, command: 'remove', chat: lane.name, sure: true, leave: { lastStep: mark.lastStep, origin: mark.origin }, ...(Number.isFinite(due.restSince) ? { restSince: due.restSince } : {}) }, { isOnce: true })
-      if (said?.ok === true && typeof said.message?.id === 'string') {
-        await workAction({ action: 'leave-filed', chat: mark.chat, word: said.message.id }, 'server')
-        console.log(`B1619: the remove word for ${lane.name} is filed (${said.message.id}): it finished its last step ${mark.lastStep}.`)
-      }
-    }
-  }
+    // A lane as fresh as this look's own state: its rest is judged on it.
+    await leavePass({
+      read, state, sent: () => store.outbox(), now: clock(), startedAt, unknownAfterMs: unknownAfterMs(), ownsLoops,
+      say: body => sayNow(body, { isOnce: true }), work: body => workAction(body, 'server'), close: (id, why) => store.close(id, 'dropped', why, clock()),
+      recaps: state.recapWaits ?? null, log: line => console.log(line),
+    })
+  })
   // B361: the settings panel's "Approve rebuilds by itself" and the other settings, one change at a time.
   const SETTINGS_WHY_NOT = 'This board shows the history of another board: change its settings on that board.'
   const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT, slotsHere: heavyMode !== null })
@@ -4657,6 +4649,14 @@ async function main(args) {
       if (clickOf !== null) message = { ...message, click: clickOf.click, inputHash: clickOf.hash }
       // B769: Stop task and Remove worker go by code for a worker whose mod can (told at its next tool call), and a
       // remove also for one whose chat does not run (a hand closes it); else the main chat does them, as before.
+      // B1619 (chat 1's review, finding 7): every remove word carries the rest the board itself sees the worker in now (hands.mjs `atRest`),
+      // never one from the request: a hand then removes a worker already at rest (stopStep), the person's Remove and the leave alike.
+      if (message.command === 'remove') {
+        const lane = (state.chats ?? []).find(one => one.name === message.about && !one.isLeftover && !one.isMain)
+        const rest = lane === undefined ? null : atRest(lane, clock(), unknownAfterMs())
+        const { restSince: _, ...rest0 } = message
+        message = rest === null ? rest0 : { ...rest0, restSince: rest.since }
+      }
       if (message.command === 'stop' || message.command === 'remove') {
         const runs = modOf.get(message.about)
         const isNew = runs !== undefined && clock() - runs.at < 2 * 60_000 && modAtLeast(runs.version, STOP_MOD)
@@ -4853,7 +4853,7 @@ async function main(args) {
       if (body?.action === 'obsolete-check') return obsoleteStart()
       // B1619: Undo of "Finish its task, then remove" closes a remove word the board filed for it first; the mark with the lane's own chat.
       if (body?.action === 'leave-undo') return leaveUndoNow(body)
-      if (body?.action === 'leave-after') return workAction({ ...body, appSession: await ownAppIdOf(body.chat) }, 'person')
+      if (body?.action === 'leave-after') return workAction({ ...body, appSession: await ownAppIdNow(body.chat) }, 'person')
       // B360, the review: an Overturn of a goal's recap opens the goal first; the recap closes only once it is open.
       if (body?.action === 'overturn') {
         const opened = await openOverturnedGoal(body)
@@ -5098,6 +5098,9 @@ async function main(args) {
       // The Product owner (2026-10-31): its start, wake and resume go first: the person waits for its talk.
       const { jobs, back } = handJobs({ caller: checked.chat, taken, lanes, now: clock(), spawn, usage, canSend, first: state.productOwner?.name ?? null })
       for (const job of jobs) if (job.spawn !== undefined) spawnTasks.set(job.id, { tasks: job.spawn.tasks, n: nextWorker(names, prefix).n, login: loginNow() })
+      // B1619 (chat 1's review, finding 6): a new worker takes a name: a leave mark that still stands for that name is ended first, so the
+      // new chat is never barred nor filed for removal by its old one.
+      if (jobs.some(job => job.spawn !== undefined)) await endMarkOfName(nextWorker(names, prefix).title, 'a new worker takes its name')
       // Signals change 4, B.4: a start or wake word a hand took (the page's start, a closed worker's start, B577's wake of a
       // stopped chat) is a message that wakes a chat: claimed in the wake record too, by the word's id. A word whose chat
       // runs still goes (it is the person's or B577's), unrecorded; one whose chat has a wake on its way was closed above.

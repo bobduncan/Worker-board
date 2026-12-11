@@ -1425,8 +1425,18 @@ The design and chat 1's review: `.claude/plans/review-b1619-design-2026-12-11.md
   is filed again 15 minutes after it ended. The mark ends only on a positive leave: its left card, or a remove word about it
   delivered after the mark (Remove anyway and Main's count too); a lane merely missing keeps it. After its last step has ended, a
   lane of its name on another app chat id is a new worker: its mark ends.
-- *Undo.* The row's line "Last step: B<n> · <what it waits for>" has Undo. Undo closes a remove word still waiting for it first; one
-  a hand or the main chat holds is refused ("being removed now").
+- *Undo.* The row's line "Last task: B<n> · <what it waits for>" has Undo while the remove word, if any, still waits. Undo closes every
+  leave word about it that waits, or failed and waits for its retry, first; one a hand or the main chat holds refuses it ("being removed
+  now"); the mark ends only after every close. The leave pass and Undo run one after the other (server.mjs `inLeaveTurn`).
+- *Chat 1's early core review (2026-12-11, `.claude/plans/review-b1619-2026-12-11.md`).* A returned step counts as its builder's last step
+  (the line clears Owner; `ownsLastStep` reads `lineBuilderOf`). A fix round taken back from it or given back from it (offerBars.mjs
+  `notOfferedAgain`, moved out of handover.mjs) has moved away: the leave comes due ("it has none left"). Never due while the chat holds
+  another step. A step kept for a leaving worker is started before a plain pin, and a plain pin never starts a leaving worker. A mark is
+  void once its last step ended or moved and a lane of its name is another app chat (its OWN id, `ownAppIdOf`); a spawn that reuses the
+  name ends it first. Every remove word (the person's too) carries the rest the board sees the worker in (`restSince`, from `atRest`),
+  never one from the request. The row says why the board has not filed it yet (fileDue's why: it asks you, background work, paused, ...);
+  a leave due and unfiled for 30 minutes is a Late under Needs your attention. Only the person's answer left is resultCheck.mjs
+  `onlyPersonLeft` (an answer to an ask that is filed, an Accept, a recap). The leave pass and Undo live in `src/work/leavePass.mjs`.
 - *Not in it.* The direct Remove of a free worker, how Remove closes a chat, which worker gets a step otherwise, a new status, Main and
   the other chats that are no workers, any change of the limit by itself.
 
