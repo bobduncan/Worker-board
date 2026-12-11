@@ -82,7 +82,7 @@ test('B1831, the real case of 2026-12-11: a process lowered beside the probe is 
       assert.fail(`not set back to Normal ${what}`)
     }
     await normal('the first time')
-    setPriority(child.pid, constants.priority.PRIORITY_LOWEST)
+    setPriority(child.pid, constants.priority.PRIORITY_LOW)
     await normal('the second time')
     const held = await holder.stop()
     assert.ok(held.lowered >= 2, `lowered ${held.lowered} times`)
