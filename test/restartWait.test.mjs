@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-import { REST_LIMIT_MS, guardLine, guardedRun, leavingNoticeMs, nameList, openWork, restLine, waitedWork } from '../src/boardSelf.mjs'
+import { REST_LIMIT_MS, countedLater, guardLine, namedCut, guardedRun, leavingNoticeMs, nameList, openWork, restLine, waitedWork } from '../src/boardSelf.mjs'
 import { restBeforeEnd, restWork } from '../src/loops.mjs'
 
 /** A made-up clock: `sleep` moves on only when nothing else can. */
@@ -47,8 +47,8 @@ function board() {
 }
 
 /** The wait as the server runs it: ends at `result.end`. */
-async function rest(w, { flush = async () => {}, refresh = 10, pending = () => w.open.names() } = {}) {
-  const found = await w.play(restBeforeEnd({ pending, flush, from: 0, notBefore: leavingNoticeMs(refresh), limitMs: REST_LIMIT_MS, now: w.now, sleep: w.sleep }))
+async function rest(w, { flush = async () => {}, refresh = 10, pending = () => w.open.names(), before } = {}) {
+  const found = await w.play(restBeforeEnd({ pending, flush, before, from: 0, notBefore: leavingNoticeMs(refresh), limitMs: REST_LIMIT_MS, now: w.now, sleep: w.sleep }))
   return { ...found, end: w.now() }
 }
 
@@ -60,6 +60,7 @@ test('nothing open: the board ends when the page\'s notice is over, as before, a
   assert.equal(restLine({ lead: 'Restart', ...done }), 'Restart: nothing was open.')
   assert.equal(leavingNoticeMs(10), 11_000)
   assert.equal(leavingNoticeMs(undefined), 31_000, 'the default refresh is 30 s')
+  assert.equal(leavingNoticeMs(0), 1_000, 'a refresh of 0 still gives the second')
 })
 
 test('a run of 14 s is waited for, and the line says how long', async () => {
@@ -194,7 +195,47 @@ test('a guard run that fails or is not done writes its line, with the check or a
 test('the server hands each kind of open work to the wait: the pass, the checks, the calls and the runs', async () => {
   const server = (await readFile(new URL('../server.mjs', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
   assert.match(server, /isReconciling: \(\) => reconciling !== null, checks: \(\) => \[\.\.\.runningChecks\.keys\(\)\], open: restOpen, now: clock,\n/)
-  assert.match(server, /keptCount: \(\) => store\?\.keptCount\?\.\(\) \?\? 0, writeKept: \(\) => runLater\('kept-words', \(\) => store\.writeKept\(\)\),/)
+  assert.match(server, /keptCount: \(\) => store\.keptCount\(\), writeKept: \(\) => runLater\('kept-words', \(\) => store\.writeKept\(\)\),/)
   assert.match(server, /openCall: name => restOpen\.begin\(name\),/)
   assert.match(server, /const ended = restOpen\.begin\(what\)/)
+  assert.match(server, /pending: pendingWork, before, from: leaving\.at, notBefore: leavingNoticeMs\(config\.refreshSeconds\), limitMs: REST_LIMIT_MS, now: clock,/)
+  assert.match(server, /cut: namedCut\(rest\.cut, store\.keptTo\(\)\)/)
+  assert.match(server, /const runLater = countedLater\(runLaterOf\(loops\), restOpen\)/)
+  assert.match(server, /const lookAtAssets = [^\n]*\n[^\n]*\n\s+if \(isClosing \|\| assetsQueue === null/, 'a closing board starts no asset try')
+})
+
+test('a shutdown\'s before: started as the board decides to leave, once, ended before the first flush, also when the wait is cut', async () => {
+  for (const [ms, open, end] of [[6_000, 0, 11_000], [14_000, 0, 14_000], [5_000, Infinity, 30_000]]) {
+    const w = board()
+    const seen = []
+    let isEnded = false
+    if (open) w.start('a', open)
+    const done = await rest(w, {
+      before: () => { seen.push(['before', w.now()]); return w.sleep(ms).then(() => { isEnded = true }) },
+      flush: async () => { seen.push(['flush', isEnded]) },
+    })
+    assert.deepEqual(seen, [['before', 0], ['flush', true]])
+    assert.equal(done.end, end)
+  }
+})
+
+test('the cut kept words say how many and whom they were for, with no text', () => {
+  assert.deepEqual(namedCut(['a', 'words not on file yet'], ['Main', 'Digger', 'Main']), ['a', '3 words not on file yet (to Main, to Digger)'])
+  assert.deepEqual(namedCut(['words not on file yet'], []), ['words not on file yet'])
+})
+
+test('a run nobody awaits is named until it ends, also when it fails; the kept words\' write is not named', async () => {
+  const open = openWork()
+  const ran = []
+  const later = countedLater((name, run) => { ran.push(run().catch(() => 'failed')) }, open)
+  let release
+  later('golive-line', () => new Promise(done => { release = done }))
+  later('guard', async () => { throw new Error('no') })
+  later('kept-words', () => new Promise(() => {}))
+  assert.deepEqual(open.names(), ['the golive-line run', 'the guard run'])
+  await new Promise(done => setImmediate(done))
+  release()
+  await ran[0]
+  await ran[1]
+  assert.deepEqual(open.names(), [])
 })

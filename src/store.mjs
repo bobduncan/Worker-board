@@ -562,6 +562,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     },
     /** B1726: how many kept words are not on file yet: a restart waits for their write. */
     keptCount: () => kept.size,
+    /** B1726: whom the kept words that are not on file are for, one name each: what a restart's line says of those it cuts. */
+    keptTo: () => [...kept].map(id => unwritten.get(id)?.to).filter(Boolean),
     /**
      * B1668: whether a word is on file. For the ways a word leaves the board without a take: the task stop word (`tell`)
      * and a carry word the courier asks for (server.mjs `wakesDue`).

@@ -60,7 +60,7 @@ import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsF
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
-import { REST_LIMIT_MS, boardView, guardedRun, keptStart, lastStopOf, leavingNoticeMs, openWork, restLine, stopWhy, waitedWork, writeStop } from './src/boardSelf.mjs'
+import { REST_LIMIT_MS, boardView, countedLater, guardedRun, keptStart, lastStopOf, leavingNoticeMs, namedCut, openWork, restLine, stopWhy, waitedWork, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
 import { isShutdownDue, shutdownSign, shutdownView } from './src/shutdown.mjs'
 import { boardAddress, gamePortFor, workerPort, boardsFile, readBoards, recordingBoardPort, launchEntry, registerHome, resolvePort, withEntry } from './src/ports.mjs'
@@ -1125,11 +1125,11 @@ async function main(args) {
    * B1718 (chat 1's review, findings 2, 4, 5): a loop run nobody waits for (fire and forget), started outside every work call's measure
    * (callTrace.mjs `outsideCall`): a call that starts one is never charged for its reads, its queue or its writes. The one way to launch them.
    */
-  const runLater = runLaterOf(loops)
+  /** B1726: the calls being answered, the runs after an answer and the runs above, by name: what a restart waits for. */
+  const restOpen = openWork()
+  const runLater = countedLater(runLaterOf(loops), restOpen)
   /** B404: the checks after a report that run now, by step id; a restart waits for them, the stuck-check pass skips them. */
   const runningChecks = new Map()
-  /** B1726: the calls being answered and the runs after an answer, by name: what a restart waits for beside the above. */
-  const restOpen = openWork()
   /** B404: set once a restart was asked: the board takes no more work and its loops start nothing new. */
   let isClosing = false
   /** B404: the reconciler's pass that runs now, for the restart to wait on. */
@@ -2913,7 +2913,8 @@ async function main(args) {
   let assetsRecovered = false
   /** One look of the queue, where the board's loops run; the first one fails what a stop cut off. */
   const lookAtAssets = () => loops.run('assets', async () => {
-    if (assetsQueue === null || !(await ownsLoops())) return
+    // B1726: a board that leaves starts no try of a provider, which the exit would cut.
+    if (isClosing || assetsQueue === null || !(await ownsLoops())) return
     if (!assetsRecovered) {
       assetsRecovered = true
       await assetsQueue.recover()
@@ -4152,23 +4153,18 @@ async function main(args) {
   /** B1726: what a restart or a shutdown still waits for, by name (boardSelf.mjs `waitedWork`). */
   const pendingWork = waitedWork({
     isReconciling: () => reconciling !== null, checks: () => [...runningChecks.keys()], open: restOpen, now: clock,
-    keptCount: () => store?.keptCount?.() ?? 0, writeKept: () => runLater('kept-words', () => store.writeKept()),
+    keptCount: () => store.keptCount(), writeKept: () => runLater('kept-words', () => store.writeKept()),
   })
   /**
    * B1726: from deciding to leave to the exit: waits for the open work and the page's notice (Gap 2 of the live proof: the
    * page asks every refreshSeconds, so the board answers `leaving` for one refresh and a second at least), then puts on file
-   * what the work changed, and writes one line saying what it waited for and cut. `before` runs once, before the first flush.
+   * what the work changed, and writes one line saying what it waited for and cut. `before` is started at once (`restBeforeEnd`).
    * The caller exits right after.
    */
-  const restBeforeExit = async (lead, before = async () => {}) => {
-    let isBeforeDone = false
+  const restBeforeExit = async (lead, before) => {
     const rest = await restBeforeEnd({
-      pending: pendingWork, from: leaving.at, notBefore: leavingNoticeMs(config.refreshSeconds), limitMs: REST_LIMIT_MS, now: clock,
+      pending: pendingWork, before, from: leaving.at, notBefore: leavingNoticeMs(config.refreshSeconds), limitMs: REST_LIMIT_MS, now: clock,
       flush: async () => {
-        if (!isBeforeDone) {
-          isBeforeDone = true
-          await before()
-        }
         // T13: the last reports are on disk before the new board reads them.
         await reportsSave?.flush()
         // board-fast-answer: the day's work-call figures are on disk before the new board reads them.
@@ -4179,7 +4175,7 @@ async function main(args) {
         await leaveHold()
       },
     })
-    console.log(restLine({ lead, ...rest }))
+    console.log(restLine({ lead, ...rest, cut: namedCut(rest.cut, store.keptTo()) }))
   }
   // Shut down (2026-11-21, src/shutdown.mjs): Pause all first, then the board ends once the pause is safe, after SHUTDOWN_WAIT_MS at
   // the latest, or at once for "Shut down now"; its stop sign (`by: 'command'`) holds it down until the person starts it again.
@@ -4214,7 +4210,8 @@ async function main(args) {
     }
     shutdown = { at: shutdown?.at ?? clock(), isNow: body?.now === true || shutdown?.isNow === true }
     if (shutdownTimer === null) shutdownTimer = setInterval(() => void shutdownLook(), 5_000)
-    void shutdownLook()
+    // B1726: after the answer, so the look does not wait for this call itself and say so.
+    setImmediate(() => void shutdownLook())
     return { ok: true, result: shutdownView(shutdown) }
   }
   const server = createBoard({

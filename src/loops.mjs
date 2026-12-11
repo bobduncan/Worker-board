@@ -326,16 +326,23 @@ export async function restWork({ pending, from, notBefore, limitMs, now, waited 
 
 /**
  * B1726: the end of a planned restart or a shutdown, up to the exit: waits for the open work (`restWork`), then `flush()`es
- * what the work changed, and waits again when something started during that and time is left. Answers `{ ms, waited, cut }`.
+ * what the work changed, and waits again when something started during that and time is left. `before()` (a shutdown ends
+ * Away) is started at once, as the board decides to leave, runs once and has ended before the first flush. Answers `{ ms, waited, cut }`.
  * The caller ends the process right after, without another wait, so nothing starts between the last look and the end.
  */
-export async function restBeforeEnd({ pending, flush, from, notBefore, limitMs, now, sleep, pollMs }) {
+export async function restBeforeEnd({ pending, flush, before = null, from, notBefore, limitMs, now, sleep, pollMs }) {
+  const started = before?.()
+  let isStartedAwaited = false
   const waited = new Set()
   let ms = 0
   for (;;) {
     const rest = await restWork({ pending, from, notBefore, limitMs, now, sleep, pollMs, waited })
     // What was open for the longest: a look that finds nothing open keeps the time of the one before.
     ms = Math.max(ms, rest.ms)
+    if (!isStartedAwaited) {
+      isStartedAwaited = true
+      await started
+    }
     await flush()
     const open = pending()
     for (const name of open) waited.add(name)

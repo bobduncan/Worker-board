@@ -116,6 +116,17 @@ function partOf(from, to) {
   return SERVER.slice(start, end)
 }
 
+test('B1726: keptCount and keptTo say the kept words that are not on file, until they are', async t => {
+  const one = await outboxOf(t)
+  assert.equal(one.store.keptCount(), 0)
+  await one.block()
+  await one.store.sayKept([one.word('kept')])
+  assert.deepEqual([one.store.keptCount(), one.store.keptTo()], [1, [one.word('kept').to]])
+  await one.free()
+  assert.equal(await one.store.writeKept(), 1)
+  assert.deepEqual([one.store.keptCount(), one.store.keptTo()], [0, []])
+})
+
 test('say and sayAll: a failed write leaves none of its words, and the words sent again arrive once', async t => {
   const one = await outboxOf(t)
   await one.store.say(one.word('before'))

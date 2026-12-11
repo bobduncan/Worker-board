@@ -54,6 +54,25 @@ export function openWork() {
   }
 }
 
+/** B1726: the one name of the kept words that are not on file yet, as long as the wait runs (`namedCut` says more of those cut). */
+const KEPT_NAME = 'words not on file yet'
+
+/** B1726: the cut names with the kept words' count and the chats they were for (`to`): never their text, never a session id. */
+export function namedCut(cut, to) {
+  return cut.map(name => (name === KEPT_NAME && to.length > 0 ? `${to.length} ${KEPT_NAME} (to ${[...new Set(to)].join(', to ')})` : name))
+}
+
+/**
+ * B1726: `runLater` whose runs a restart waits for, by name (`open`, `openWork`), until they end. The kept words' write is
+ * not named: `waitedWork` counts the words themselves.
+ */
+export function countedLater(launch, open) {
+  return (name, run) => {
+    const ended = name === 'kept-words' ? () => {} : open.begin(`the ${name} run`)
+    launch(name, () => Promise.resolve().then(run).finally(ended))
+  }
+}
+
 /**
  * B1726: the names of what a restart or a shutdown still waits for, asked anew at each look: the reconciler's pass, the
  * running checks (`checks()`: step ids), calls and runs after an answer (`open`, `openWork`), and kept words that are not
@@ -67,7 +86,7 @@ export function waitedWork({ isReconciling, checks, open, keptCount, writeKept, 
     for (const id of checks()) names.push(`the check of ${id}`)
     names.push(...open.names())
     if (keptCount() > 0) {
-      names.push('words not on file yet')
+      names.push(KEPT_NAME)
       if (now() - triedAt >= 1000) {
         triedAt = now()
         writeKept()

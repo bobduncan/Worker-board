@@ -1505,7 +1505,7 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   answered, not within 30 seconds of the last `save-log` (a chat being cleared after its step, and its fresh
   conversation's first calls), no Pause all standing, and (signals change 5) the person not busy on the page, for at
   most 3 minutes ("A restart costs nothing", C). The start is the one the click makes (`restartNow`: the
-  settings file and the new version are checked first, B404's 10-second settle follows), so a start the board refuses
+  settings file and the new version are checked first, then B1726's wait of up to 30 s follows), so a start the board refuses
   is not tried again for 10 minutes. The note on top says what the board waits for in a quiet cool tone
   (`version.selfUpdate`); after 10 minutes without a safe moment it turns into the yellow "Click to start it" of
   before, the fallback, and a safe moment after that still starts the new version. Not in it: the chats (a running chat
@@ -2638,7 +2638,9 @@ step on "check pending" for good.
   also when their page or chat is gone; never a read, the restart's own call or a call the closing board refuses), and
   kept words not on file (B1668, written again at most once a second). Then the reports, work calls, trace and wakes are
   flushed; what starts during a flush is waited for too while time is left. A shutdown gives Away's end its own 10 s.
-  A crash or a killed board still loses what is open, and a restart still loses what the 30 s cut.
+  A crash or a killed board still loses what is open, and a restart still loses what the 30 s cut. Runs nobody awaits
+  (`runLater`) count too. The self-update's own list (`blockersOf`) differs on purpose: it says when a restart may begin
+  and counts the chats' calls, reports and whoami included; this one says what must end before the exit.
 - **The lines in the board's log** (`data/board.log`), for finding real cases:
   - `Restart: nothing was open.` / `Restart: waited <s> s for <names>; nothing cut.` / `...; cut: <names>.` (at most ten
     names, then `and <n> more`); `Shut down:` the same.
@@ -3041,8 +3043,8 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    nowhere in the file, and no loop names it as a write (its caller, such as the look, shows as hung after 10 minutes). A
    restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
 7. **Limits.** If every append takes over 60 seconds, the kept words are written again and again at that pace, and can't
-   be taken until one is faster; the loop shows it as a failure. A board that restarts before a kept word is written has
-   lost it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
+   be taken until one is faster; the loop shows it as a failure. A planned restart or shutdown waits up to 30 s for a kept word
+   (B1726); a crash, a kill or the cut after that wait loses it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
    word's own first line (a `say` whose write Windows holds up) read as waiting after a restart until B1717: both lines
@@ -9064,10 +9066,9 @@ numbers looking fresh), wrote "has not answered since" with its own clock only a
    answer (the cached state's own time would be old). `now` is the server's clock; `lastTickAt` is alive.json's time (written
    by the look loop's tick), never before this start, `null` where nothing ticks (the demo, a board that only shows);
    `waiting` is the self-updater waiting for a safe moment (`version.selfUpdate.state === 'waiting'`, whose line stays where it
-   is), `leaving` is set in `restartNow` where the exit with `START_ANEW` is decided, before the wait of `RESTART_WAIT_MS`. A restart with nothing running would end the board within milliseconds, and the page (asking every
+   is), `leaving` is set in `restartNow` where the exit with `START_ANEW` is decided, before the wait (B1726: "What a restart or a shutdown waits for", `restBeforeEnd` in `src/loops.mjs`). A restart with nothing running would end the board within milliseconds, and the page (asking every
    `refreshSeconds`) would almost never be answered with `leaving`, so `restartNow` keeps answering for the notice (`leavingNoticeMs`) =
-   `(refreshSeconds ?? 30) * 1000 + 1000` before it exits, in parallel with the wait for running work (it exits when both are done, never
-   later than `RESTART_WAIT_MS` plus the notice; `exitAt` in `src/boardSelf.mjs`). Both restart paths (`/api/restart` and the self-updater) go through `restartNow`.
+   `(refreshSeconds ?? 30) * 1000 + 1000` before it exits. Both restart paths (`/api/restart` and the self-updater) go through `restartNow`.
 3. **The stop record**: when the board ends it writes `data/stop.json` `{ at, why }` synchronously (an exit handler), only
    after it listened and only a board that records: `restart` (code `START_ANEW`), `stopped` (code 0: SIGINT, SIGTERM, SIGHUP,
    the keeper's disconnect), `crash` (any other code, an uncaught error); `stopWhy` decides from the code. A board killed hard

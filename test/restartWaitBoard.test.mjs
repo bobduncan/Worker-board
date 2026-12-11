@@ -154,6 +154,16 @@ describe('on running boards, at once', { concurrency: true }, () => {
   })
 })
 
+test('"Shut down now" with the pause already on waits for nothing, not for its own call', { timeout: 300_000 }, async t => {
+  const g = await garden(t)
+  assert.equal((await g.person('/api/work', { action: 'pause-all' })).status, 200)
+  const gone = new Promise(done => g.child.once('exit', done))
+  const done = await g.person('/api/work', { action: 'shutdown', now: true })
+  assert.equal(done.status, 200, done.text)
+  assert.equal(await gone, 0)
+  assert.deepEqual(g.out.split('\n').filter(line => /^Shut down: (nothing was open|waited)/.test(line)).map(line => line.trim()), ['Shut down: nothing was open.'])
+})
+
 /** A board of createBoard's own with the calls it counts. */
 async function counted(t, more) {
   const opened = []
