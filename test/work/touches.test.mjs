@@ -8,7 +8,7 @@ import test from 'node:test'
 
 import { workApi } from '../../src/work/api.mjs'
 import { DEFAULT_FLOW, mayMove } from '../../src/work/flow.mjs'
-import { touchesOf } from '../../src/work/guards.mjs'
+import { overlapIn, touchesOf } from '../../src/work/guards.mjs'
 import { parseItem, valueOf } from '../../src/work/item.mjs'
 import { readStore, share, writeItem } from '../../src/work/store.mjs'
 
@@ -91,5 +91,42 @@ test('B49: the step that waited on the false overlap may go out at the next hand
     assert.equal((await b.as('Main')({ id: 'B41', text: 'src/content/layouts/world2/, src/content/worldMaps.ts', why: 'it only adds world2' })).ok, true)
     const free = await give()
     assert.equal(free.ok, true, free.why)
+  } finally { await rm(b.dir, { recursive: true, force: true }) }
+})
+
+// B1887: the docs every board step edits don't hold a hand-out.
+const touching = (id, state, said) => step(id, state, [`  Touches: ${said}`], state === 'refined' ? ['Refined: ready'] : ['Owner: Units'])
+const held = (taken, ready) => overlapIn(new Map([['B1', touching('B1', 'in progress', taken)], ['B2', touching('B2', 'refined', ready)]]), touching('B2', 'refined', ready))
+
+test('B1887: steps that share only the shared docs do not hold each other', () => {
+  const docs = ['worker-board/DESIGN.md', 'worker-board DESIGN.md', 'DESIGN.md', 'worker-board/roles/partner.md', 'worker-board roles/worker.md', 'roles/partner.md', 'worker-board worker-board/DESIGN.md']
+  for (const doc of docs) assert.equal(held(`worker-board/src/a.mjs, ${doc}`, `worker-board/src/b.mjs, ${doc}`), null, doc)
+  // Only one side names the doc, the other the whole repository; and a step left with only docs.
+  assert.equal(held('worker-board', 'worker-board DESIGN.md'), null)
+  assert.equal(held('worker-board DESIGN.md', 'worker-board'), null)
+  assert.equal(held('DESIGN.md', 'DESIGN.md'), null)
+})
+
+test('B1887: a shared code file still holds, and the words name it', () => {
+  const found = held('worker-board DESIGN.md, server.mjs', 'worker-board DESIGN.md, server.mjs')
+  assert.equal(found?.theirs, 'worker-board server.mjs')
+  assert.equal(found.mine, 'worker-board server.mjs')
+  assert.equal(held('worker-board', 'worker-board/server.mjs')?.id, 'B1')
+})
+
+test('B1887: other docs still hold', () => {
+  for (const doc of ['worker-board/README.md', 'worker-board/ANY-PROJECT-PLAN.md', 'worker-board/docs/DESIGN.md', 'worker-board/roles', 'my-game/DESIGN.md', 'my-game roles/partner.md', 'worker-board/docs/roles/x.md', 'worker-board/roles/sub/x.md', 'worker-board/roles/x.md.bak', 'worker-board/DESIGN.md.orig']) {
+    assert.equal(held(doc, doc)?.id, 'B1', doc)
+  }
+})
+
+test('B1887: the hand-out gives the step, and a Touches line of only DESIGN.md is still accepted', async () => {
+  const b = await board([touching('B1', 'in progress', 'worker-board DESIGN.md, src/a.mjs'), touching('B2', 'refined', 'worker-board DESIGN.md, src/b.mjs')])
+  try {
+    const { items } = await readStore(b.dir)
+    const free = mayMove(DEFAULT_FLOW, items.get('B2'), 'queued', 'server', { store: { items } })
+    assert.equal(free.ok, true, free.why)
+    const done = await b.as('Main')({ id: 'B2', text: 'worker-board DESIGN.md', why: 'docs only' })
+    assert.equal(done.ok, true, done.why)
   } finally { await rm(b.dir, { recursive: true, force: true }) }
 })

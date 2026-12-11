@@ -175,6 +175,14 @@ const coversReading = (a, b) => {
 const covers = (a, b) => readingsOf(a).some(one => readingsOf(b).some(other => coversReading(one, other)))
 const named = touch => (touch.repo === null ? touch.path : `${touch.repo} ${touch.path}`)
 
+/**
+ * B1887: the board's docs that nearly every board step edits, each in its own part. A touch that names one never makes an
+ * overlap (paths inside the worker-board repository, or with no repository named). This is the one list.
+ */
+const SHARED_DOCS = [/^DESIGN\.md$/, /^roles\/[^/]+\.md$/]
+const isSharedDoc = touch => readingsOf(touch).some(one => (one.repo === null || one.repo === 'worker-board') && SHARED_DOCS.some(doc => doc.test(one.path)))
+const heldTouches = item => touchesOf(item).filter(touch => !isSharedDoc(touch))
+
 /** The states in which a step's Touches count against another's: its worker works in them. */
 export const UNDER_WAY = ['taken', 'in progress', 'waiting on you']
 
@@ -183,7 +191,7 @@ export const UNDER_WAY = ['taken', 'in progress', 'waiting on you']
  * "repo path"), or null. Redesign Part 2: `states` the states that count (the hand-out counts a step given, queued, too).
  */
 export function overlapIn(items, item, states = UNDER_WAY) {
-  const mine = touchesOf(item)
+  const mine = heldTouches(item)
   if (mine.length === 0) return null
   // F74 (chat 1's re-check 2): between two READY put-down steps only the older put-down (its stamp, then the lower id) holds the other, never both
   // ways, or neither would be handed out and nothing would say so.
@@ -205,7 +213,7 @@ export function overlapIn(items, item, states = UNDER_WAY) {
     if (isPutDown && ownReady && ownReturned) continue
     if (isReturnedOne && ownReady && ownReturned && byIdOrder(valueOf(other, 'Id'), valueOf(item, 'Id')) > 0) continue
     if (isPutDown && ownReady && ownPutDown !== null && isNewerPutDown(putDownOf(other), other, ownPutDown, item)) continue
-    for (const theirs of touchesOf(other)) {
+    for (const theirs of heldTouches(other)) {
       const own = mine.find(one => covers(one, theirs))
       if (own !== undefined) return { id: valueOf(other, 'Id'), state: isReturnedOne ? 'returned' : isPutDown ? 'put down' : valueOf(other, 'State'), mine: named(own), theirs: named(theirs) }
     }
