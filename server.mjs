@@ -150,7 +150,7 @@ import { awakeRecordOf, lineFileOf } from './src/work/goliveLine.mjs'
 import { goFileOf } from './src/work/goliveGo.mjs'
 import { patientReportCheck } from './src/work/check.mjs'
 import { ownerRule } from './src/testOwner.mjs'
-import { readTestQueue } from './src/testQueue.mjs'
+import { readTestQueue, testQueueKeeper, TEST_READ_EVERY_MS, TEST_READ_JOB } from './src/testQueue.mjs'
 import { deliverWork, mayWake, pullFor, sendOnce, sendWord } from './src/work/deliver.mjs'
 import { listedWhere, parseList, readAccountFolders } from './src/appChats.mjs'
 import { SIDE_CHATS_FILE, SIDE_WORD, sideChatsOf, sideFullMarkOf, sideKeepOf, sideKeptFor, sideKeptOf, sideKeyOf, sideSessionOf, sideWordFor, sideWordOf } from './src/work/sideWord.mjs'
@@ -1052,6 +1052,24 @@ async function main(args) {
   const marks = rebuildMarks({ now: clock, logFile: process.env.WORKER_BOARD_PARTS_LOG || null })
   const stalls = stallLog({ now: clock, blocks: marks.blocks, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'stalls.json') })
   const trackJob = (words, fn) => stalls.track('job', words, fn)
+  // B1643: the worker rows' test status ("Running tests · 4 min", "Waiting for a test slot · 2nd") from one kept read of the PC's test
+  // queue, made on a timer of its own every 15 s (never inside a state build or a work call), named in the stall log as the test queue's
+  // read. A board copy without tools/ (the tests') or the demo reads none: no row shows a test status.
+  let testQueueTool = null
+  const testReads = testQueueKeeper({
+    read: () => {
+      if (testQueueTool === null) throw new Error('the queue tool is not loaded')
+      return readTestQueue({ tool: testQueueTool, now: clock(), landing: lockHolder(join(HERE, 'data', 'landing.lock'), clock()) })
+    },
+    now: clock, begin: stalls.begin, block: marks.job(TEST_READ_JOB).block, log: line => console.log(line),
+  })
+  if (!isDemo && historyFrom === undefined) {
+    import('./tools/one-at-a-time.mjs').then(tool => {
+      testQueueTool = tool
+      testReads.look()
+      setInterval(() => testReads.look(), TEST_READ_EVERY_MS).unref()
+    }).catch(error => console.log(`B1643: the test queue cannot be read (${error?.message ?? error}): the worker rows show no test status.`))
+  }
   // board-fast-answer (B1030 way A, 2026-11-11): every work call's time by day and action (src/workCalls.mjs), with the whole state
   // rebuilds that started during it (`rebuilds`, counted below where the state is rebuilt): the proof that a call no longer waits for one.
   const workCalls = workCallRecord({ now: clock, file: isDemo || historyFrom !== undefined ? null : join(HERE, 'data', 'work-calls.json') })
@@ -3132,6 +3150,8 @@ async function main(args) {
       // Signals change 7 (B914): when each worker's own plan words last changed, as the last read saw them (memory only).
       planSeen,
       noWorkSeen,
+      // B1643: the kept read of the test queue (`{ runs, at }`, or null), for the worker rows' test status; never read here.
+      testQueue: testReads.view(),
       now: built(clock()),
       config: { ...config, project },
     }, mark))().finally(() => {
@@ -4965,7 +4985,7 @@ async function main(args) {
       // B1653 (chat 1's review, 1): a chat that compacts takes with `hold` (Workers mod 0.43.0): it types nothing in now, so nothing is
       // handed out (its words and its envelope wait here) and the answer is the statuses alone, so its own Workers pane stays current.
       if (body?.hold === true) {
-        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock() })
+        const { statuses } = await handedWithStatuses({ hand: async () => null, readState, now: clock(), mod: body?.mod ?? null })
         return { ok: true, result: { messages: [], startedAt, ...(statuses.length === 0 ? {} : { statuses }) } }
       }
       // The review of Pause 2: while the person pauses no chat takes what would start a turn; only the board's own
@@ -5012,6 +5032,8 @@ async function main(args) {
         readState,
         // Signals 7c: the held step's time in the row's words, at this moment.
         now: clock(),
+        // B1643: the test statuses only to a Workers mod that knows them (chatStatus.mjs TEST_STATUS_MOD); an older one gets the chat's own.
+        mod: body?.mod ?? null,
       })
       // Workers mod 0.32.0, point 2: when this board started, so the mod clears no card on a verdict of the board's first two minutes.
       return { ok: true, result: { messages: fit.messages, startedAt, ...(off.length === 0 ? {} : { off }), ...stop, ...(envelope === null ? {} : { handover: envelope }), ...(statuses.length === 0 ? {} : { statuses }) } }

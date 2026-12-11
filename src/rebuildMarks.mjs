@@ -69,6 +69,8 @@ export const SYNC_PART_WORDS = {
 export const HOLD_WORDS = {
   rebuild: { owner: "the state rebuild's", parts: PART_WORDS },
   sync: { owner: "sync's", parts: SYNC_PART_WORDS },
+  // B1643: the board's kept read of the test queue for the worker rows (testQueue.mjs `testQueueKeeper`): "held by the test queue's read 0.4 s".
+  'test queue': { owner: "the test queue's", parts: { read: 'read' } },
 }
 
 /**

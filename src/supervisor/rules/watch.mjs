@@ -45,7 +45,7 @@ import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
 import { isWordsHold, wordsHoldOf } from '../../work/wordsHold.mjs'
-import { isRunOf, isSeenKeyOf } from '../../testQueue.mjs'
+import { isSeenKeyOf, stepRunOf } from '../../testQueue.mjs'
 import { WAIT_ON_MINUTES, waitsOnOf } from '../../work/waitsOn.mjs'
 
 const MIN = 60_000
@@ -1336,9 +1336,10 @@ export function testQueueOf(item, view) {
   const ids = [idOf(item), valueOf(item, 'Checks')]
   const queue = view.testQueue
   if (queue === undefined || queue === null) return { run: null, seenAt: null }
-  // S3, review: a run that goes, then one that waits its turn, before one that waits for an idle PC; the oldest of each.
-  const rank = one => (one.state === 'running' ? 0 : one.idle === true ? 2 : 1)
-  const run = (queue.runs ?? []).filter(one => isRunOf(one, ids)).sort((a, b) => rank(a) - rank(b) || a.since - b.since)[0] ?? null
+  // S3, review: a run that goes, then one that waits its turn, before one that waits for an idle PC. B1643: the one rule the worker rows
+  // use too (testQueue.mjs `stepRunOf`): of the runs in the line the first in it, no longer the oldest (they differ only for a run that
+  // gave way and came back), so a stale-checkpoint line names the run the row shows.
+  const run = stepRunOf(queue.runs ?? [], ids)
   const seen = [...(queue.seen ?? new Map())].filter(([key, at]) => Number.isFinite(at) && isSeenKeyOf(key, ids)).map(([, at]) => at)
   return { run, seenAt: seen.length === 0 ? null : Math.max(...seen) }
 }
