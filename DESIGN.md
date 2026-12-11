@@ -5154,7 +5154,7 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   its tick, that takes over 3 min counts as off time, so board-deaf can stay quiet then; the page's amber "has not done its
   work since" line shows it from 3 min, the look's failing line only after 10 min); the lanes read as before from then on,
   so a hung board is not hidden) and `board-slow` (B736, the rule X89's sweep wanted: two work calls within 2 min that the board answered after the
-  chat's Workers mod had given up, 10 s, read from each call's request id; one finding naming the longest wait; B934: its
+  chat's Workers mod had given up, 10 s, read from each call's request id; B1767: not a call held in its chat's own process, below; one finding naming the longest wait; B934: its
   evidence cites the newest three stalls of the board's stall log in those 10 min, or says the log names none).
   **The stall log** (B934, X93: after B917 the board stalled 6 to 13 s around the workers' hand-overs and nothing named
   what it did; `src/stalls.mjs`, `src/stallWords.mjs`): a timer every 500 ms measures how late the event loop runs it; a
@@ -9379,19 +9379,34 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   state when a write came since the last read (`dirty`: folders.mjs `cached` `readAt` -Infinity), while the frequent actions that read
   none of them answer from the kept state whatever was written (src/keptState.mjs `KEPT_SAFE_ACTIONS`: step, report, block, unblock,
   pull, health, asset, incident, incident-fix, save-log, whoami, list; a note unless it is of a goal; a turn-ended unless it carries a
-  For you block, whose items are filed as asks; pause-state while the store's pause is running or none, below; next since B1749, below). Not take (the verifier's finding): its answer carries the recap rows' words
+  For you block, whose items are filed as asks; pause-state but the main chat's while resuming, below; next since B1749, below). Not take (the verifier's finding): its answer carries the recap rows' words
   of the step, which a verdict just written must reach, and its own path reads the state anew anyway. The decision is pure (`keptStateWhy`: kept, none, old, unknown, dirty) and
   tested on its own. Known and accepted: the lanes the main chat's resume list reads (pause-state) are chat facts, not store writes, so
   they may be up to 60 s old instead of 5 s; a write still queued ahead of the call in the store's own queue is not yet a reset (the
   old 5 s cache had the same gap).
-- **pause-state answers from the kept state while nothing is paused** (B1139, X93, chat 1's condition and core review, 2026-11-24):
-  the call trace showed pause-state, the mods' frequent running-state poll, waiting all its time (up to 8.7 s) in its context for a
-  rebuild after a write, though it reads the pause from the store itself and only the lanes from the state. `keptStateFor` now reads
-  `pause.json` first (server.mjs, the store's own file): while its state is `running`, or there is no file, the lanes drive nothing
-  pause-state answers, so it is kept-safe (keptState.mjs `readsStoreFacts`, its `pause` argument). While pausing or resuming the
-  resume list is built from the lanes, so it reads fresh after a write as before; a `pause.json` that is there but cannot be read now
-  (Windows holds it) counts as no running pause and reads fresh too (principle 3: know, don't guess). Live after the landing (11-25
-  00:15 to 00:22): 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s (before: 7 of 429 over 5 s).
+- **pause-state answers from the kept state, but for main's resume list** (B1139, X93, chat 1's condition and core review, 2026-11-24;
+  B1767, 2026-12-11). The rule: pause-state reads the pause from `pause.json` at every call (`keptStateFor` reads it first, server.mjs;
+  the work API reads the store itself) and from the state only the lanes, and only for the main chat's resume list while resuming
+  (keptState.mjs `buildsResumeList`, the one rule, which work/pause.mjs `pauseAnswer` builds the list by). So after a write it reads
+  the state fresh only for the main chat while resuming, or while a `pause.json` that is there cannot be read now (Windows holds it: it
+  may be resuming; principle 3: know, don't guess) (keptState.mjs `pauseReadsLanes`); every other pause-state answers from the kept state.
+  B1139 had made the running-state polls kept (the call trace showed pause-state waiting up to 8.7 s for a rebuild after a write; live
+  after its landing, 11-25 00:15 to 00:22: 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s, before: 7 of 429 over
+  5 s), and still read every chat's fresh while pausing or resuming.
+  B1767 (X93 after Resume all, 2026-12-05 10:43 and 12-03 18:51): with every chat starting at once and writes landing, each chat's
+  pause-state still waited for whole builds (Main 19.5 s, Workers 1 and 2 about 4.8 s; on 12-03 18 such calls, 1 to 6.3 s in their
+  context). But only the main chat's answer reads lanes, its resume list while resuming (work/pause.mjs `pauseAnswer`); a hold,
+  `mustStop` and the state come from the store. So only the main chat's pause-state while resuming, or while `pause.json` can't be
+  read, reads fresh after a write (the rule above); every other chat's, and main's while running or
+  pausing, answers from the kept state (chat 1's condition: the pause itself is read from `pause.json` at every call, so main's very next
+  pause-state after Pause all says pausing). Main's waits for at most one build begun after it arrived, also when a write lands during
+  it (folders.mjs `cached` hands a build's answer to every caller that waited for it; no change to it); a build under way that a write
+  made stale before it arrived is waited out first. Its trace's `rebuilds 2` counted the builds others began during its action too
+  (B1631's measure, kept as it is); the trace now says `stateBuilds` beside it, the builds begun from the call's arrival to its context.
+  Pinned by `test/resumePauseStateBoard.test.mjs` (a board copy: main's pause-state right after Pause all says pausing from the kept
+  state; then six workers and main polling during a resume while writes land: the workers kept and quick, main dirty with one build
+  begun while it waited, `stateBuilds` 1, its resume list naming the worker that started meanwhile), `test/cachedOneBuild.test.mjs` and
+  `test/fastAnswer.test.mjs`.
 - **next answers from the kept state, also after a write** (B1749, X93's eighth return, 2026-12-02): the call trace of 2 December
   showed 49 of the day's 73 slow work calls were a `next` whose context waited 3 to 9 s for a whole rebuild (`stateWhy` dirty); 96 of
   the day's 128 `next` calls came after a write somewhere. `next` is now kept-safe (keptState.mjs `KEPT_SAFE_ACTIONS`). What its answer
@@ -9661,6 +9676,22 @@ the decision.
   typed into a chat holds it whole (only the record itself does: `work list X<n>` and the answer to a change of it);
   the named actions take 700 fewer (watch.mjs `SLOW_WORDS_CHARS`): past that the last are named by action and part alone (B1718: and their wait), and only
   when those do not fit either the rest is counted.
+- **A call held in its chat's own process is not the board's** (B1767, X93 after Resume all, 2026-12-05): Worker 5's first `next` waited
+  27 s and Worker 6's 5.5 s, all of it before the board took them, while the board took Main's calls within 11 ms and its loop held at
+  most 0.2 s: the chats' own processes held them as they started (each its mod's first call), and board-slow counted them as the
+  board's (62% "before the board took it" in X93's cause). One test, callTrace.mjs `heldInChat`: held when its own part (from the
+  board taking it to its answer) is at most 1 s and under its time before the board, while the board took another chat's call (chat 1's
+  condition: never the same chat's, by the session in the request id) within 100 ms of that call's send and the loop held under 1 s meanwhile (`QUICK_TAKE_MS`, `FREE_LOOP_MS`, `HELD_OWN_MS`); at count 1 in its
+  request id it is the chat's first call after its start. A blocked loop, or no quick arrival meanwhile (the board took nothing), is
+  still the board's, and so is a repeat of a call (the same request id again: its time before the board holds its earlier tries; chat
+  1's review). Its readers: server.mjs hands the verdict (`trace.held()`) to the hearing log, which counts no held call late
+  (hearing.mjs `answered`, so board-slow never does); every trace line says `held` (first, chat or null); `slowCause` goes by a line's
+  own verdict (judged from the lines of its time only for a line written before B1767) and counts held calls apart (`held: { calls, first }`, out of the calls, parts and
+  shares: never dropped, listed apart with counts), and board-slow's cause names them ("2 more slow calls held in the chat's own process (2 its first call after its start),
+  not the board's"; callTrace.mjs `heldCallWords`); with only held calls among those the board finished it says none of those waited in
+  the board, and claims nothing of calls with no trace line (a popup's, one never answered). A stall of the stall log is timed from the handler's begin, so a held call is
+  never one. On the saved lines: 5 December's three slow calls leave Main's pause-state; 3 December's eight have none held. Failing
+  would look like a held first call that sounds board-slow, or a blocked loop that doesn't. Pinned by `test/heldInChat.test.mjs`.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from
   `buildState`: a step made ready since is given, one given to another chat since is not given twice, a report since owes its clear,
   a peer whose turn began since is no free peer, a pause started since holds, the four reasons for a whole read),

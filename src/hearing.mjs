@@ -21,7 +21,7 @@ export function sentAtOf(request) {
 
 /**
  * The board's log of hearing: `heard(at)` at every report a chat's mod brings (a take, a report), `answered(request, at)`
- * after every work call, and `view(now)`: `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }] }`.
+ * after every work call (B1767: `{ held }`, a call held in its chat, is skipped), and `view(now)`: `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }] }`.
  * A stretch is deaf when no chat was heard for longer than `quietMs` (the chats report every 5 seconds): from the board's
  * start to the first report, or between two reports; `open` while it lasts. Kept for a day, in memory only.
  */
@@ -41,7 +41,10 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
       last = Math.max(last ?? -Infinity, at)
       forget(at)
     },
-    answered(request, at) {
+    answered(request, at, { held = null } = {}) {
+      // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
+      // answer of the board's, so board-slow never counts it.
+      if (held === 'first' || held === 'chat') return
       const sent = sentAtOf(request)
       if (sent === null || !Number.isFinite(at) || at - sent <= lateMs) return
       late.push({ at, ms: at - sent })
