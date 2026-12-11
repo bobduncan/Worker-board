@@ -12050,6 +12050,11 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   30-minute lead) start, and the slots drain. With a limit of one it is the one-slot queue: same order, give-way and settle room, so
   no new ring of waits. A holder counts every slot file, also one beyond the number. gateWaits uses the same limit: a yield run beside
   others gives way when a gate waits, also with a slot free.
+- **No slot idles behind a measurement** (F165, chat 1, 2026-12-11: slot 2 stood empty an hour while four yield runs waited behind a
+  measurement). A yield run held back only by measurements of this copy may take a free slot as a backfill, beside a run that is no
+  backfill and with no gate in the line, and gives way once only backfills hold a slot; the measurement still runs alone, after the
+  backfill's whole tree, and the backfill keeps its place right behind it. The rule and its conditions: the F165 paragraph at the top of
+  tools/one-at-a-time.mjs (`mayBackfill`, `aloneWaits`); test/queueBackfill.test.mjs.
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
   for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the

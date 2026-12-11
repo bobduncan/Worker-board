@@ -98,6 +98,18 @@
 //   A path that cannot be read otherwise, or this file's own that is not found: an import when `import.meta.main` is false (an import
 //   never ends the program that imports it, such as the live board), else an error. Never a start that ends with 0 and starts nothing.
 // - F125 (2026-12-01): the command gets no variable that names a git repository (GIT_PLACE): a git in it would work there.
+// - F165 (chat 1, 2026-12-11; at 10:22 f163-round held slot 1, yield:b1884-measure was first in line, and slot 2 stood empty about an
+//   hour while four yield: runs waited behind it): no slot idles behind a measurement, and the measurement still runs alone. A run may
+//   take a free slot ahead of its turn, as a backfill (mayBackfill, its lock says `backfill`), only when it gives way (givesWay), is not
+//   idle or first-class and need not be alone itself; every ticket before it is a measurement of this copy (lanes 2, not first-class: never
+//   behind an old copy's ticket, an unread one or a gate); no gate is in the line; at least one holder is no backfill (the PC is never left
+//   to backfills); and there is room under the slots, backfills counted, with the sameWork rule as ever. mayStart is unchanged: it counts
+//   a backfill as any holder, so a measurement never starts beside one. A backfill gives way through P4's path (its whole tree stopped,
+//   the slot given back, its command started over; a pieces job keeps its pieces) as soon as a run that must be alone waits and only
+//   backfills hold a slot (aloneWaits), in a kept turn too. Chat 1's conditions: (1) the slot goes back only once every process the
+//   stop named has ended (or the run ends, NOT_STOPPED), so the measurement starts after the whole tree; (2) such a give-way counts
+//   toward no turn of its own and starts no settle time, and the run queues again under the moment it first came: right behind the
+//   measurement, before every run that came after it. Old copies see only a held slot.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -651,6 +663,23 @@ export function gateWaits(file, slots = 1) {
   return order.some((one) => one.first && !one.unknown && held >= Math.min(slots, 1 + one.beside))
 }
 
+/**
+ * F165: whether a backfill must give way now: a ticket of a run that must be alone (besideOf 0, read) waits in the queue, and every live
+ * holder of a slot, of any number, is a backfill (its lock says `backfill`). A lock that cannot be read is no backfill; one whose process is
+ * gone counts for nothing.
+ */
+export function aloneWaits(file, slots = 1) {
+  if (!queueOf([`${file}.queue`]).some((one) => !one.unknown && one.beside === 0)) return false
+  let held = 0
+  for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) {
+    const lock = readLock(slotPath(file, n))
+    if (lock === null || (lock.info && !pidRuns(lock.info.pid))) continue
+    if (lock.info?.backfill !== true) return false
+    held += 1
+  }
+  return held > 0
+}
+
 /** P4: whether a gate is in the line at all: a first-class ticket waits, or a first-class run of this copy holds a slot (its lock says so). */
 export function gateInLine(file, slots = 1) {
   if (queueOf([`${file}.queue`]).some((one) => one.first && !one.unknown)) return true
@@ -730,8 +759,11 @@ function ticketsSeen(folders, watched, beatMs, now = Date.now()) {
  */
 export function orderEntry(name, info) {
   if (!info) return { name, first: true, fair: true, settles: false, unknown: true, beside: 0 }
-  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0, beside: besideOf(info) }
+  // F165: `measure`, only on a measurement of this copy (lanes 2, not first-class): the one ticket a backfill may go ahead of (mayBackfill).
+  return { name, first: info?.first === true, fair: info?.order === ORDER_MARK, settles: Number.isInteger(info?.gaveWay) && info.gaveWay > 0, beside: besideOf(info), ...(isMeasure(info) ? { measure: true } : {}) }
 }
+/** F165: whether a lock or a ticket is a measurement of this copy: lanes 2, not first-class, a MEASURE_LABEL label. */
+const isMeasure = (info) => info?.lanes === LANES_MARK && info.first !== true && MEASURE_LABEL.test(plainLabel(info.label))
 
 /** When a ticket came, from its name (`<ms, 15 digits>-<pid>.json`). */
 const cameOf = (name) => Number(String(name).slice(0, 15))
@@ -790,6 +822,26 @@ export function mayStart(order, ticketName, first, { slots, own = Infinity, hold
     const ahead = ticketsAhead(line, ticketName, first)
     const limit = Math.min(slots, 1 + own, ...holders.map((one) => 1 + besideOf(one)), ...ahead.map((one) => 1 + (one.beside ?? Infinity)))
     return ahead.length < limit - holders.length
+  })
+}
+
+/**
+ * F165 (chat 1, 2026-12-11), the backfill start: whether the run of `ticketName`, which mayStart holds back, may take a free slot ahead of
+ * its turn. Only a run that gives way (`yields`), is not idle, not first-class and need not be alone itself (`own`, its besideOf, over 0);
+ * only when every ticket before it, in every line of linesOf, is a measurement of this copy (orderEntry's `measure`), and there is one;
+ * never with a gate or an unread ticket in the line, or a gate holding a slot (gateInLine, as the order and the holders show it); only
+ * beside at least one holder that is no backfill (the PC is never left to backfills alone), and only while there is room under `slots`
+ * and every holder's besideOf, counting the backfills that hold a slot. The sameWork rule is takeTurn's, as for mayStart.
+ */
+export function mayBackfill(order, ticketName, { slots, own = Infinity, holders = [], yields = false, idle = false, first = false }) {
+  if (!yields || idle || first || !(own > 0)) return false
+  if (!holders.some((one) => one?.backfill !== true)) return false
+  if (order.some((one) => one.first || one.unknown) || holders.some((one) => one?.first === true)) return false
+  const limit = Math.min(slots, 1 + own, ...holders.map((one) => 1 + besideOf(one)))
+  if (holders.length >= limit) return false
+  return linesOf(order).every((line) => {
+    const ahead = ticketsAhead(line, ticketName, first)
+    return ahead.length > 0 && ahead.every((one) => one.measure === true)
   })
 }
 
@@ -857,7 +909,7 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
  * `stop` aborted the wait. The poll and say intervals are in `timing`; `slotsNow` says how many may run at once, asked at every look. S3: an `idle` run waits
  * in the idle room until the queue holds no ticket, then takes a free slot at once or goes back to the room.
  */
-async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false }) {
+async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 1, first = false, idle = false, holdMaxMs = HOLD_MAX_MS, gaveWay = null, mark = '', yields = false, refilled = false }) {
   mkdirSync(path.dirname(file), { recursive: true })
   const queue = `${file}.queue`
   mkdirSync(queue, { recursive: true })
@@ -868,7 +920,8 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   // waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first (F39).
   const came = timing.cameAt ?? Date.now()
   // B1772: when this turn began, for the words "waited": a run's earlier run time is never called waiting. A first turn's is its came.
-  const turnBegan = gaveWay?.times > 0 ? Date.now() : came
+  // F165: so too after a backfill's give-way (`refilled`).
+  const turnBegan = gaveWay?.times > 0 || refilled ? Date.now() : came
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
@@ -878,11 +931,12 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   dropDeadWrites(file)
   // P4 (nit of the core review): after a give-way, no slot until no gate was seen for the settle time (the gaps of a landing).
   const settles = gaveWay !== null && gaveWay.times > 0
-  let gateSeenAt = Date.now()
+  // F165: a backfill that gave way to a run that must be alone saw no gate: it settles only while one is in the line (and a minute after).
+  let gateSeenAt = refilled ? -Infinity : Date.now()
   // S3: an idle run's ticket stays in the room; it is in the queue only for the one look at which it takes its slot.
   // Chat 1's deadlock of 2026-11-28: a settling run's ticket waits in the settle room while it settles, and stands in the queue (same
   // name, same moment) only once it may take a slot; back to the room when a gate comes first (moveTicket, at every look).
-  let ticketFolder = idle ? idleRoomOf(file) : settles ? settleRoomOf(file) : queue
+  let ticketFolder = idle ? idleRoomOf(file) : settles && !refilled ? settleRoomOf(file) : queue
   const { atTicket } = timing
   let ticket = ticketIn(ticketFolder, came, { label, cwd, first, idle, gaveWay, atTicket })
   // Ticket order (chat 1, 2026-11-30): the ticket was out of both folders between leaving one and entering the other, and a later run
@@ -941,6 +995,13 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
     const order = [...line, ...more.filter((one) => !line.some((ticket) => ticket.name === one.name))]
     return !holders.some(sameWork) && mayStart(order, mine.name, first, { slots: most, own, holders })
   }
+  /** F165: whether this run may take a free slot beside `holders` as a backfill (mayBackfill), ahead of the measurements before it. */
+  const mayFill = (holders, mine, most) => {
+    if (!yields || idle || first) return false
+    const held = new Set(holders.map((one) => one?.ticket).filter(Boolean))
+    const order = lineOf(file, mine).filter((one) => !held.has(one.name))
+    return !holders.some(sameWork) && mayBackfill(order, mine.name, { slots: most, own, holders, yields, idle, first })
+  }
   /**
    * Test-slots: whether this run keeps `slot`, which it just made (its lock says `taking`: its ticket's name). With one slot the lock
    * file itself decided who was first; with more, two runs that both saw room can each make a slot of their own. Each makes its
@@ -953,7 +1014,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
    * this run, its ticket still in line, makes no slot again until that very lock has decided or is gone (DESIGN.md says why it
    * always is). It also gives up when `slot` is no longer its own: freed while this run was paused, perhaps another's by now.
    */
-  const keeps = async (slot, text, mine, most) => {
+  const keeps = async (slot, text, mine, most, backfill = false) => {
     for (const end = Date.now() + timing.takeWait; !stop.signal.aborted; await nap(TAKE_LOOK_MS)) {
       if (readLock(slot)?.raw !== text) return false
       const slots = Math.min(most, slotsNow())
@@ -966,6 +1027,14 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         if (there.info?.pid === process.pid && there.info.label === label && there.info.cwd === cwd) continue
         if (there.info === null) unread = true
         else (typeof there.info.taking === 'string' ? taking : decided).push(there.info)
+      }
+      // F165: a backfill keeps its slot only while the backfill rule still holds beside every other run that holds or takes one; it never
+      // waits for a taking run (a taking run ahead of it, or one that must be alone, makes the rule fail at once).
+      if (backfill) {
+        if (!mayFill([...decided, ...taking], mine, slots)) return false
+        if (!unread) return true
+        if (Date.now() >= end) return false
+        continue
       }
       const entries = taking.map((one) => orderEntry(one.taking, one))
       if (!mayHold(decided, mine, slots, entries)) return false
@@ -989,19 +1058,20 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
     }
   }
   /** Takes the first free slot we can make: the function that gives it back, or null when another run was quicker. */
-  const takeFree = async (free, mine, most) => {
+  const takeFree = async (free, mine, most, backfill = false) => {
     // A run that must be alone takes slot 1 alone, as an old copy does: there the file itself decides between the two.
     for (const slot of free.filter((n) => n <= Math.min(most, 1 + own)).map((n) => slotPath(file, n))) {
       const taken = new Date().toISOString()
       // P4: a first-class run's lock says so, so a run that gave way sees a gate that holds the slot too (its settle time).
-      const held = { pid: process.pid, label, cwd, since: taken, ticket: mine.name, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), order: ORDER_MARK, lanes: LANES_MARK }
+      // F165: a backfill's lock says so, so it gives way when only backfills hold a slot and a run that must be alone waits (aloneWaits).
+      const held = { pid: process.pid, label, cwd, since: taken, ticket: mine.name, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), ...(backfill ? { backfill: true } : {}), order: ORDER_MARK, lanes: LANES_MARK }
       // F39, review: `startedAt` moves with every beat (old copies judge a lock by it alone); `since` stays.
       // While it decides it also says how often it gave way, which its place in the line goes by (orderEntry).
       let text = JSON.stringify({ ...held, taking: mine.name, ...(gaveWay?.times > 0 ? { gaveWay: gaveWay.times } : {}), startedAt: taken, beat: taken })
       await timing.atTake?.('before', slot)
       if (createLock(slot, text)) {
         await timing.atTake?.('after', slot)
-        const kept = await keeps(slot, text, mine, most)
+        const kept = await keeps(slot, text, mine, most, backfill)
         if (kept) await timing.atTake?.('decide', slot)
         // A run starts only once its own lock says that it has decided: every other run goes by that lock.
         const decided = kept ? await decide(slot, text, held) : null
@@ -1012,7 +1082,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         }
         text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
-        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s)${mark}`)
+        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s${backfill ? ', in a free slot ahead of a run that must be alone: it gives way when that one may start' : ''})${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
         // (a gap between beats well over the beat) `since` moves on by the time slept, so it says the time awake to every waiter, old
         // copies too (they judge the hold by `since` alone).
@@ -1029,10 +1099,13 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         }, timing.beat)
         beat.unref()
         // P4, core review 1: true once the slot file is gone (or no longer ours), so a give-way can try again until it is.
-        return () => {
+        const giveSlotBack = () => {
           clearInterval(beat)
           return giveBack(slot, text)
         }
+        // F165: the run's give-way watch reads it.
+        giveSlotBack.backfill = backfill
+        return giveSlotBack
       }
     }
     return null
@@ -1107,8 +1180,10 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
       // before it and every first-class one.
       const ahead = () => aheadOf(lineOf(file, mine), mine.name, first)
       // Our turn when the one rule says so (mayStart) and a slot is free.
-      if (!settling && free.length > 0 && mayHold(holders, mine, slots)) {
-        const giveBackSlot = await takeFree(free, mine, slots)
+      // F165: or, held back only by measurements before it, as a backfill (mayFill).
+      const turn = !settling && free.length > 0 ? (mayHold(holders, mine, slots) ? 'turn' : mayFill(holders, mine, slots) ? 'backfill' : null) : null
+      if (turn !== null) {
+        const giveBackSlot = await takeFree(free, mine, slots, turn === 'backfill')
         if (giveBackSlot) return giveBackSlot
         await nap(50)
         continue
@@ -1141,13 +1216,22 @@ export function commandLine(command) {
   return command.length === 1 ? command[0] : command.map(quote).join(' ')
 }
 
+/**
+ * Stops the command's whole tree. F165: gives back the processes it stopped (the command's, and on Windows each one taskkill names, never
+ * this process), so a give-way gives the slot back only once none of them runs (chat 1's condition: a measurement starts only once the tree
+ * of the run that gave way has ended).
+ */
 function stopTree(child, name) {
+  const pids = [child.pid]
   try {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-    else child.kill(name)
+    if (process.platform === 'win32') {
+      const done = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'latin1', windowsHide: true })
+      for (const [, pid] of String(done.stdout ?? '').matchAll(/\bPID\s+(\d+)/gi)) pids.push(Number(pid))
+    } else child.kill(name)
   } catch {
     // already gone
   }
+  return [...new Set(pids)].filter((pid) => Number.isInteger(pid) && pid > 0 && pid !== process.pid)
 }
 
 /**
@@ -1274,6 +1358,8 @@ export async function runOneAtATime({
   // Test-slots: awaited before ('before') and after ('after') a slot's lock is made, and between its last look and its decision
   // ('decide') (the tests' seam for two runs that take at once).
   atTake = undefined,
+  // F165: how a give-way stops the command's tree, to the processes it stopped (the tests' seam for a process that ends late).
+  stopTreeWith = stopTree,
 }) {
   // S3, review: a first-class run (a landing's gate) never waits for an idle PC, whatever its label.
   const idle = env.HEAVY_RUN_FIRST !== '1' && isIdleRun(label, env)
@@ -1296,6 +1382,11 @@ export async function runOneAtATime({
   // B1806: `bare`, the give-ways in a row in which its job kept no piece (piecesOf): only they count towards a turn of its own.
   const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0 }
   let givingWay = false
+  // F165: to whom this hold gives way ('gate', or 'alone': a backfill to a run that must be alone), the processes its stop named, and
+  // whether the turn awaited next follows a backfill's give-way.
+  let gaveTo = null
+  let stoppedPids = []
+  let refilled = false
   // B1806: the signal file of this turn for a pieces job (piecesFileOf), and whether this run asked it to give way.
   let turns = 0
   let pieces = null
@@ -1311,10 +1402,10 @@ export async function runOneAtATime({
   }
   const mark = markOf(env)
   /** P4: one record in the run log per give-way (core review 4: a run that never finishes still shows in the log). */
-  const logGaveWay = (kept) => logRun(env, {
+  const logGaveWay = (kept, to = 'a gate') => logRun(env, {
     at: new Date(came).toISOString(), label, cwd, first: false, ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
     waitedS: Math.round(((began ?? Date.now()) - came) / 1000), ranS: began === null ? 0 : Math.round((Date.now() - began) / 1000),
-    exit: null, fence: fenceSaid, stopped: 'gave way to a gate', gaveWay: gaveWay.times, ...(kept > 0 ? { kept } : {}),
+    exit: null, fence: fenceSaid, stopped: `gave way to ${to}`, ...(gaveWay.times > 0 ? { gaveWay: gaveWay.times } : {}), ...(kept > 0 ? { kept } : {}),
   })
 
   const onSignal = (name) => {
@@ -1336,7 +1427,7 @@ export async function runOneAtATime({
     for (;;) {
       if (env.HEAVY_RUN_HELD !== '1') {
         const timing = { poll: positive(env.HEAVY_RUN_POLL_MS, POLL_MS), say: positive(env.HEAVY_RUN_SAY_MS, SAY_MS), beat: positive(env.HEAVY_RUN_BEAT_MS, BEAT_MS), settle: positive(env.HEAVY_RUN_SETTLE_MS, GATE_SETTLE_MS), cameAt: positive(env.HEAVY_RUN_CAME_AT, came), now, atTicket, atTake, takeWait: positive(env.HEAVY_RUN_TAKE_MS, TAKE_WAIT_MS), linger: positive(env.HEAVY_RUN_LINGER_MS, MOVE_LINGER_MS) }
-        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay })
+        giveLockBack = await takeTurn({ file: lockPath(env), label, cwd, timing, say, stop, slotsNow: () => slotsOf(env), first: env.HEAVY_RUN_FIRST === '1', idle, holdMaxMs: positive(env.HEAVY_RUN_MAX_MS, HOLD_MAX_MS), gaveWay: mayGiveWay ? gaveWay : null, mark, yields: mayGiveWay, refilled })
         if (!giveLockBack || signalled) {
           code = signalExit(signalled)
           return code
@@ -1387,17 +1478,26 @@ export async function runOneAtATime({
         // B1806: a pieces job that this run asked to give way, and that says it did (its line, or its code if the line was lost), gave way as
         // one this run stopped.
         const gaveWayAsked = (code) => asked && (code === PIECES_GAVE_WAY_CODE || piecesOf(pieces).gaveWay)
-        child.on('exit', (code, signal) => resolve(givingWay ? GAVE_WAY : capped ? 124 : signalled ? signalExit(signalled) : gaveWayAsked(code) ? GAVE_WAY : (code ?? signalExit(signal))))
+        // F165 (chat 1's condition 1): a hold that gives way ends once every process its stop named has ended too, not only the command's
+        // own (a process of its tree may outlive the shell a moment); one that outlives GIVE_WAY_STOP_MS ends the run (NOT_STOPPED).
+        const treeEnded = () => (stoppedPids.some(pidRuns) ? setTimeout(treeEnded, 25) : resolve(GAVE_WAY))
+        child.on('exit', (code, signal) => (givingWay ? treeEnded() : resolve(capped ? 124 : signalled ? signalExit(signalled) : gaveWayAsked(code) ? GAVE_WAY : (code ?? signalExit(signal)))))
         // P4: a gate waits in the line and no slot is free: the whole tree stops and the hold ends as "gave way" once the command
         // has ended (its exit event, within ms of taskkill /T /F); never at the cap, after a stop signal, or in a kept turn. A command that
         // does not end within GIVE_WAY_STOP_MS ends the run instead of starting a second copy (core review, nit).
-        if (mayGiveWay && !keepsTurn) {
+        // F165: a backfill also gives way, through the same path, once only backfills hold a slot and a run that must be alone waits
+        // (aloneWaits), in a kept turn too (a kept turn is one against gates).
+        const backfilled = giveLockBack?.backfill === true
+        if (mayGiveWay && (!keepsTurn || backfilled)) {
           const file = lockPath(env)
           const look = setInterval(() => {
-            if (givingWay || capped || signalled || !gateWaits(file, slotsOf(env))) return
+            if (givingWay || capped || signalled) return
+            const to = !keepsTurn && gateWaits(file, slotsOf(env)) ? 'gate' : backfilled && aloneWaits(file, slotsOf(env)) ? 'alone' : null
+            if (to === null) return
             givingWay = true
+            gaveTo = to
             clearInterval(look)
-            stopTree(child, 'SIGTERM')
+            stoppedPids = stopTreeWith(child, 'SIGTERM')
             setTimeout(() => resolve(NOT_STOPPED), GIVE_WAY_STOP_MS).unref()
           }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
           look.unref()
@@ -1475,13 +1575,23 @@ export async function runOneAtATime({
       // B1806: a give-way in which its job kept a piece starts the count towards a turn of its own over.
       const { kept } = piecesOf(pieces)
       dropPieces()
-      gaveWay.times += 1
-      gaveWay.bare = kept > 0 ? 0 : gaveWay.bare + 1
-      say(gaveWayLine(label, gaveWay.times, gaveWay.since, mark))
-      logGaveWay(kept)
+      // F165: a backfill's give-way to a run that must be alone counts nowhere (gaveWay and its turn of its own are against gates); its
+      // next turn keeps the moment it first came, so it waits right behind that run and before every run that came after it.
+      refilled = gaveTo === 'alone'
+      if (refilled) {
+        say(`one-at-a-time: ${label} gives way to a run that must be alone (it took a free slot ahead of it; its command starts over at its next turn)${mark}`)
+        logGaveWay(kept, 'a run that must be alone')
+      } else {
+        gaveWay.times += 1
+        gaveWay.bare = kept > 0 ? 0 : gaveWay.bare + 1
+        say(gaveWayLine(label, gaveWay.times, gaveWay.since, mark))
+        logGaveWay(kept)
+      }
       child = null
       capped = false
       givingWay = false
+      gaveTo = null
+      stoppedPids = []
       began = null
       code = null
     }
