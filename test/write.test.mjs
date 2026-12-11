@@ -7,7 +7,7 @@ import { appendFile, open, readdir, readFile, rename, rm, writeFile } from 'node
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { BUSY, RENAME_QUICK, RENAME_TRIES, RENAME_WAIT_MS, SHORT, TICK_MOST_MS, absentAs, again, appendLines, moveInPlace, readKept, renamePause, sweepBeside, writeAtomic, writeUnflushed } from '../src/write.mjs'
+import { BUSY, RENAME_QUICK, RENAME_TRIES, RENAME_WAIT_MS, SHORT, TICK_MOST_MS, absentAs, again, appendLines, moveInPlace, readKept, renamePause, TORN, sweepBeside, writeAtomic, writeUnflushed } from '../src/write.mjs'
 import { tempDir } from './tempDir.mjs'
 
 const real = { open, writeFile, rename, rm, readFile, appendFile }
@@ -241,6 +241,19 @@ test('readKept: a file not there is null; a torn one is set aside as .broken-<ti
     await assert.rejects(readFile(file), { code: 'ENOENT' })
     await rm(read.setAside)
   }
+})
+
+test('B1864: readKept with keepAside false (a read that writes nothing) leaves a torn file where it is, as code TORN, so it stays owed', async t => {
+  const dir = await tempDir(t)
+  const now = new Date(2026, 9, 19, 23, 5, 9).getTime()
+  const file = join(dir, 'rounds.json')
+  await writeFile(file, '{"morning":"2026')
+  assert.deepEqual(await readKept(file, now, undefined, { keepAside: false }), { value: null, setAside: null, unread: 'torn, not read yet', code: TORN })
+  assert.equal(await readFile(file, 'utf8'), '{"morning":"2026', 'the file stays as it was')
+  assert.deepEqual(await readdir(dir), ['rounds.json'], 'nothing beside it')
+  // A whole one is read as ever.
+  await writeFile(file, '{"morning":"2026-10-19"}')
+  assert.deepEqual(await readKept(file, now, undefined, { keepAside: false }), { value: { morning: '2026-10-19' }, setAside: null, unread: null })
 })
 
 test('readKept: a file there that cannot be read, or not kept aside, is named as unread, never taken for "not there"', async t => {

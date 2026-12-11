@@ -807,9 +807,15 @@ export const LOOP_NOT_YET = 'This board does not run its loops yet: try again in
  * asks (`site`: `write` the page's and the chats' writes, `wake` the wake-again, `chat-logs` the chat logs' save, `start` the start's
  * console line, `check` the Check now's sweep) and its port; any other no is this board's own, never "another board process" with this
  * board's own address (as after B1721's owed read, for about a second). The status codes stay the places' own.
+ * B1864 (one order, one place): another process that holds the loops first, then this board's own owed read (`owed`, src/store.mjs
+ * `unreadWhy` of the files it could not read yet, or null), then LOOP_NOT_YET. A second board process whose start could not read a
+ * file names the holder's page, never only "not read yet": the holder runs the loops meanwhile, and this one reads it on its look.
  */
-export function loopNoWhy({ heldByOther, site = 'write', port = null, host = '127.0.0.1' }) {
-  if (heldByOther !== true) return LOOP_NOT_YET
+export function loopNoWhy({ heldByOther, owed = null, site = 'write', port = null, host = '127.0.0.1' }) {
+  if (heldByOther !== true) {
+    if (typeof owed !== 'string' || owed === '') return LOOP_NOT_YET
+    return site === 'start' ? `The worker board: ${owed}. It shows the page, and sends and writes nothing until it has read them.` : `${owed}: try again in a moment.`
+  }
   if (site === 'wake') return 'Another board process of this project wakes the chats: use its page.'
   if (site === 'start') return 'Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.'
   if (site === 'check') return 'another board process of this project runs its checks: use its page'

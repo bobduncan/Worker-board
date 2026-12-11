@@ -3131,6 +3131,9 @@ files until it has read them; its start never ends on it (the page would be down
    line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
    its loops yet: try again in a moment." (one rule,
    src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
+   B1864: one order, in that one place: another process that holds the loops first (its page), then this board's own owed read
+   ("can't read its messages: ...: try again in a moment."), then "not yet"; no site checks the owed files before it, so a second
+   board process whose start could not read a file names the holder's page, never only "not read yet" for ever.
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -3142,7 +3145,10 @@ files until it has read them; its start never ends on it (the page would be down
    came free and was held again meanwhile (a virus scanner after the holder) stays in it, so Main never gets two
    (src/supervisor/loop.mjs `owedStretch`). Round 2 (chat 1's review): the stretch ends only once the line was made (a state that
    can't be read fails the gain, and the next tries again); a board without the loops whose look pays the read notes the stretch
-   first, so its gain still says it. A clicks record that can't be read is owed and counts as none in the state, so the state
+   first, so its gain still says it. B1864: that look also reads the start's other files it still owes (`readStartFiles` with
+   `onlyOwed`), once per look and only while one is owed, and writes nothing: no wake save, nothing moved aside (a torn file stays
+   owed, `readKept`'s `keepAside`), no line to Main and no clear-only sweep (those stay the gain's); a file still held stays owed
+   with its code. Once read, its page drops the line while the other holds the loops. A clicks record that can't be read is owed and counts as none in the state, so the state
    (and this reason) still shows; no click is settled while a file is owed.
 7. **The other files of the start, one list**: read by one function (server.mjs `readStartFiles`) at each gain,
    and as the start's owed read. Each that is there but can't be read is owed as the outbox is (the loops wait, the writes get

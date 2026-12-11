@@ -269,6 +269,21 @@ test('the file: written and read back equal; a torn or wrong file is set aside; 
   assert.equal(JSON.parse(await readFile(wrong.setAside, 'utf8')).length, 2)
 })
 
+test('B1864: readWakes with keepAside false moves nothing: a torn file or one of another shape stays, as code TORN', async t => {
+  const { tmpdir } = await import('node:os')
+  const { TORN } = await import('../src/write.mjs')
+  const dir = await mkdtemp(join(tmpdir(), 'wakes-keep-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const file = join(dir, 'wakes.json')
+  for (const text of ['{"wakes": {"Wor', '[1, 2]']) {
+    await writeFile(file, text)
+    const read = await readWakes(file, at(11, 0), undefined, { keepAside: false })
+    assert.deepEqual([read.setAside, read.code, read.record.wakes.size], [null, TORN, 0], text)
+    assert.equal(await readFile(file, 'utf8'), text)
+    assert.deepEqual(await readdir(dir), ['wakes.json'])
+  }
+})
+
 test('wakeFact (D.1) and wakeWords (E): what the hand-over and the lane read of a chat\'s wake', async () => {
   const { wakeFact, wakeWords } = await import('../src/wake.mjs')
   const record = emptyWakes()

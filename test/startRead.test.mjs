@@ -394,6 +394,20 @@ test("B1862: the gate's no names another board process only while one holds the 
   assert.equal(loopNoWhy({ heldByOther: true, site: 'chat-logs' }), 'Another board process of this project keeps the chat logs: try again in a moment.')
 })
 
+test('B1864: one order at every place: the holder\'s words first, then this board\'s owed read, then "not yet"', () => {
+  const owed = "this board can't read its messages: wakes.json, EBUSY; it keeps trying"
+  for (const site of ['write', 'wake', 'chat-logs', 'start', 'check']) {
+    // Another process holds the loops: its words, whatever this board still owes.
+    assert.equal(loopNoWhy({ heldByOther: true, owed, site, port: 4310 }), loopNoWhy({ heldByOther: true, site, port: 4310 }), site)
+    assert.doesNotMatch(loopNoWhy({ heldByOther: true, owed, site, port: 4310 }), /can't read its messages/, site)
+    // A no of its own while it owes a file: the owed words.
+    const own = loopNoWhy({ heldByOther: false, owed, site, port: 4310 })
+    assert.equal(own, site === 'start' ? `The worker board: ${owed}. It shows the page, and sends and writes nothing until it has read them.` : `${owed}: try again in a moment.`, site)
+    // Nothing owed (null or empty): "not yet".
+    for (const none of [null, '']) assert.equal(loopNoWhy({ heldByOther: false, owed: none, site }), LOOP_NOT_YET, site)
+  }
+})
+
 test("B1862: Check now names another board process only while one holds the loop; a no of the board's own is its own", async () => {
   let answer = false
   const gate = loopGate({ owner: async () => { if (answer === 'fails') throw new Error('the lock could not be read'); return answer }, now: () => 0, holdMs: 0 })
