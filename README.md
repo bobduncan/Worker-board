@@ -245,10 +245,13 @@ and the briefings for the main chat and the workers.
 - A lane shows what a worker does now and the time it expects to need; a step that waits says why ("Not started:
   ...").
 - The head shows the plan's limits; a worker that paused for the limit shows as "Paused" until it goes on.
-- Every chat in the Workers list has ONE status, the same in every view (Working, Waiting for you, Checking, Handing, Offered,
+- Every chat in the Workers list has ONE status, the same in every view (Working, Running tests, Waiting for a test slot, Waiting for you, Checking, Handing, Offered,
   Held, Did not answer, Paused, Restarting, Compacting, Stopped, Free, Asleep, Not running, Unknown, Link gone), with how old its information is
   when over 10 seconds ("Working · 25 s ago"); Free means the board would give it work now (DESIGN.md, "One status per chat").
   Compacting (since HH:MM) is a chat that compacts its conversation between turns: nothing is typed into it meanwhile.
+  A worker whose test run holds a slot of the PC's test queue shows **Running tests · 4 min** ("for its go-live" beside a go-live's
+  gate), one whose run waits in the line after its turn **Waiting for a test slot · 2nd**: Working's green, counted busy, display only
+  (DESIGN.md, "One status per chat").
 - Before you quit the app: "Pause all" on the board (each chat writes its checkpoint and stops; the board says when
   it is safe), and "Resume all" after it is open again (open the main chat when the board says so).
 - **Shut down** (2026-11-21), to close the app and the board for good: "Shut down" in the board's header pauses every chat

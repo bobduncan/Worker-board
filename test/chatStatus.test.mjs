@@ -207,13 +207,14 @@ test('tones per the table: attention only for what needs attention', () => {
   for (const status of [STATUSES.WORKING, STATUSES.CHECKING, STATUSES.HANDING, STATUSES.OFFERED, STATUSES.PAUSED, STATUSES.RESTARTING, STATUSES.STOPPED, STATUSES.FREE, STATUSES.ASLEEP]) assert.equal(toneOf(status, 0), 'quiet')
 })
 
-test('counts: one number per status, counts.working equals the number of Working statuses, and only Working is busy', () => {
+test('counts: one number per status, counts.working equals the number of Working statuses, and only Working and the test statuses are busy', () => {
   const chats = [STATUSES.WORKING, STATUSES.WORKING, STATUSES.FREE, STATUSES.ASLEEP, STATUSES.STOPPED, STATUSES.PAUSED, STATUSES.NOT_RUNNING, STATUSES.UNKNOWN, STATUSES.HELD].map(w => ({ status: w })).concat([{ status: null }])
   const counts = countsOf(chats)
   assert.deepEqual(Object.keys(counts), COUNT_KEYS)
   assert.equal(counts.working, 2)
   assert.equal(Object.values(counts).reduce((a, b) => a + b, 0), 9, 'a chat without a status (a leftover) is not counted')
-  assert.deepEqual(STATUS_LIST.filter(isBusyStatus), [STATUSES.WORKING])
+  // B1643: a worker whose test run runs or waits for a slot is at work (busy), as Working.
+  assert.deepEqual(STATUS_LIST.filter(isBusyStatus), [STATUSES.WORKING, STATUSES.RUNNING_TESTS, STATUSES.TEST_WAIT])
   assert.equal(new Set(COUNT_KEYS).size, STATUS_LIST.length)
   assert.deepEqual(Object.keys(STATUS_FACTS), STATUS_LIST)
 })

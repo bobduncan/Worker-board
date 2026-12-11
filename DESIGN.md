@@ -6992,6 +6992,41 @@ decides on, **status** is what the pill shows.
   Simple view: "Open its chat") and window link to its chat in the app.
   A leftover has no status. Only Working counts busy:
   "N of M workers busy" does not grow.
+- **Running tests and Waiting for a test slot (B1643, 2026-12-11; the person's pick B of 2026-11-30: "an additional green status
+  like running tests, or waiting for test spot ... if we scale it, back from 1 to 2-3 or even 5 the visual wont change much").** Two
+  statuses after Working, in Working's quiet green and busy: **Running tests · 4 min** while a run of the worker's step holds a slot
+  of the PC's test queue (also during its turn), **Waiting for a test slot · 2nd** while it waits in the line and its turn has ended
+  (in its turn it stays Working; whether a turn runs is pause.mjs `runsTurn`, shared). The place counts only the runs waiting in the
+  line: the next to start is 1st with any number of slots; a run of the idle room (it waits for an idle PC) changes nothing. A go-live's
+  gate (asLandingRun reads its folder as its branch) is Running tests with "for its go-live" beside it, no third status.
+  **Display only, beside the status:** the lane keeps its own `status` (and `state`), and everything that decides reads that one: the
+  hand-out, the wakes, the give-back, the holds, the rules, the wait line's pick-up (waitLine.mjs reads `lane.status`: a Paused lane
+  shown as Running tests is never "picked up"), and on the page the card's class, the bar, the time, the links, the window, the clicks
+  and the remove warning. The test status is a field of its own, `testStatus` `{ status, why, since, place, isGoLive }`
+  (chatStatus.mjs `testStatusOf`, state.mjs per worker lane): it replaces only a quiet Working (not one marked for attention) or a
+  Paused that is the worker's own wait on a chat (outside the person's pause), with that status's words beside it (never
+  "background"); every other status goes first (Waiting for you, Held, Did not answer, Stopped, Link gone, a limit, the person's
+  pause...). What shows it: the pill (board.js `shownStatus`), the simple row (its colour, and a quiet line under a Working row's
+  task, whose time stays), the head's counts (`countsOf` counts the shown status: each test status only when there is one), the busy
+  numbers (`isBusyStatus`, on the page `STATUS_VIEW`'s `busy`, held equal by a test) and the Workers pane: the take's `statuses` carry
+  it, "4 min" or "2nd" as its why, only to a chat whose mod says 0.48.0 or newer (`knowsTestStatus`, the take's `mod`); an older one
+  gets the chat's own status (its mark knows only Working).
+  **Which run is a worker's:** testQueue.mjs `workerRunsOf` over `readTestQueue`'s runs, by the run's folder or label and the step the
+  worker holds (handover.mjs `holdingOf`) with the step it checks: `stepRunOf`, the one matching the Supervisor's `testQueueOf` uses
+  too. The run that holds a slot counts, else the first in the line (before B1643 the Supervisor took the oldest waiting run; they
+  differ only for a run that gave way and came back, and the health line now names the run the row shows). A run that fits no worker
+  (a chat's own, the big suite) or more than one shows on no row.
+  **The read:** the server keeps one read of the queue (testQueue.mjs `testQueueKeeper`), made on a timer of its own every 15 s
+  (`TEST_READ_EVERY_MS`), never inside a state build or a work call; the build takes the kept `{ runs, at }` as its option
+  `testQueue`. A read that failed keeps nothing, and one over 60 s old (`TEST_READ_FRESH_MS`) gives no test status: the rows show
+  Working, as before. The read is a job of the stall log ("test queue read") and its time on the main thread that job's block
+  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". The page counts the minutes
+  itself from `since`. What failing would look like: a worker whose run waits in the line shown as Running tests (or the reverse);
+  "Waiting for a test slot" during the worker's turn; a test status over Waiting for you, Held or Stopped; one run on two rows; a
+  place that counts the running ones; a test status left standing a minute after the queue could no longer be read; a word that
+  reads as picked up only because the row says Running tests; "3 of 5 busy" while five rows are green; an older mod's pane showing
+  a resting mark for a worker at work; a stall held by the read and named as nobody's. Tests: `test/testStatus.test.mjs` (the queue's
+  real shapes, the order, the state, the pane, the keeper), `test/testStatus.page.test.mjs` (the rows on the page).
 - **The age.** `age = now - report.at` on the board's clock (`board.now` at the read), never the page's: the mod refreshes `at`
   with every 5-second ping, so a live chat's age is seconds. The pill shows it over 10 seconds ("Working · 25 s ago");
   Unknown always shows it, Asleep shows "since HH:MM". `since` (when the state began) is kept apart from it. An Unknown chat
