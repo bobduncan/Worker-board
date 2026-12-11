@@ -115,7 +115,7 @@ test('B1887: a shared code file still holds, and the words name it', () => {
 })
 
 test('B1887: other docs still hold', () => {
-  for (const doc of ['worker-board/README.md', 'worker-board/ANY-PROJECT-PLAN.md', 'worker-board/docs/DESIGN.md', 'worker-board/roles', 'my-game/DESIGN.md', 'my-game roles/partner.md']) {
+  for (const doc of ['worker-board/README.md', 'worker-board/ANY-PROJECT-PLAN.md', 'worker-board/docs/DESIGN.md', 'worker-board/roles', 'my-game/DESIGN.md', 'my-game roles/partner.md', 'worker-board/docs/roles/x.md', 'worker-board/roles/sub/x.md', 'worker-board/roles/x.md.bak', 'worker-board/DESIGN.md.orig']) {
     assert.equal(held(doc, doc)?.id, 'B1', doc)
   }
 })

@@ -2520,7 +2520,9 @@ showed while the two asks were open; both came with the answers.
   a step whose Touches name only a doc stays valid and overlaps nothing.
 - Why: on 2026-12-11 every ready board step waited behind B1767 for `DESIGN.md` while a worker sat free; nearly every
   board step adds its own part there.
-- Accepted: two steps may edit one doc at once; a text conflict at landing is settled as any other.
+- Accepted: two steps may edit one doc at once. `roles/*.md` conflict at landing as any file does. `DESIGN.md` never
+  conflicts (`.gitattributes` merge=union keeps both sides' lines, right for appended sections), so after merging main the
+  builder reads its own `DESIGN.md` diff for doubled or contradicting lines.
 - Not in it: `README.md`, other docs, the game's docs, and a folder (`roles`) or the whole repository against code files.
 
 ## A chat renamed keeps its work (B313)
