@@ -246,12 +246,19 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     const { words, record, launches, keepRunning, upAt } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 95 / 60 })
     const carry = async () => (await words()).find(one => one.id === 'c0c0c0c0c0c0c0f9')
     // While the courier counts (the passes of about 10 and 60 s): the word waits, no launch.
-    while (Date.now() < upAt + 100_000) {
+    // NOTE (B1902): under a gate's load one round of this loop can last past the 100 s mark, and the board's first pass after the window
+    // (about 120 s) has then already dropped the word. So the reading that counts is the last one taken BEFORE the mark, stamped before it is read.
+    let seen = null
+    for (;;) {
       await keepRunning()
+      const at = Date.now()
+      const reading = { at, state: (await carry()).state, launched: await launches() }
+      if (at < upAt + 100_000) seen = reading
+      if (Date.now() >= upAt + 100_000) break
       await pause(10_000)
     }
-    assert.equal((await carry()).state, 'waiting', 'it waits while the courier counts')
-    assert.deepEqual(await launches(), [], 'no launch while the courier counts')
+    assert.equal(seen.state, 'waiting', 'it waits while the courier counts')
+    assert.deepEqual(seen.launched, [], 'no launch while the courier counts')
     // The first pass after its window (about 120 s): the word goes back, and Worker 4's own launch goes.
     for (const end = Date.now() + 80_000; Date.now() < end && (await launches()).length === 0;) {
       await keepRunning()
