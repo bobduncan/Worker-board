@@ -10739,11 +10739,12 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   a non-fast-forward branch push; tracked changes or unpushed commits in the game or board checkout; origin's data branch past this
   PC's last sync of that branch, or never synced here at all ("load first"; the record keeps the last commit seen PER branch, so a
   practice save after a final load forgets nothing); a last load that was a practice; a staged text holding the bridge key, the Codex token or the
-  ElevenLabs key by value (never printed) or over 10 MB; a remote that answers an anonymous read (F164: an SSH remote is asked by its https twin first,
-  then over SSH with no key, agent or config file's keys (`-F none`, `IdentityFile=none`, `IdentityAgent=none`, BatchMode, no SSH_AUTH_SOCK)
-  and a throw-away known-hosts file; an alias is followed to its host with `ssh -G`; file:// and paths are local, taken as private); a
-  Drive folder short of space. The load names its backup stamp as soon as backup.json is written, counts what backup.json holds, and a
-  failure after that names the stamp and `carry load --undo <stamp>`.
+  ElevenLabs key by value (never printed) or over 10 MB; a remote that answers an anonymous read (F164: an SSH remote, ssh://, git+ssh://, ssh+git:// or scp-like with or without a user, cannot be checked:
+  a key-less SSH login is refused for public repositories too, so the save refuses it before any git call and names the https URL as the
+  way out; file:// and paths are local, taken as private); a data folder whose origin is not the checked remote (refused, both named:
+  the push goes to that origin); a Drive folder short of space. The load names its backup (data/carry-backup/<stamp>, `npm run load --
+  --undo <stamp>`) as soon as backup.json is written, counts what backup.json holds (a dry run counts it the same way, "would be backed
+  up"), and a failure after that names the backup and the undo.
   Warnings, never refusals: a step in review, a held step with no checkpoint since the pause, a branch gone, merged or `none`, a held
   branch checked out in no worktree here. With `--practice` every final check is a warning. In a dry run a board or a keeper is a
   warning too (the switch's steps 3 and 4 run with the app up), and the held words, the board steps and the "Would push" list are

@@ -147,6 +147,8 @@ export async function load(roots, options = {}, deps) {
   const configWritten = nextConfig !== null && configHere !== null
   const userWritten = userMerge !== null && userMerge.added.length > 0
   const backedUp = replaced.length > 0 || createdSettings !== null || configWritten || userWritten
+  // F164 (review round 2): what the backup holds, counted the same way for a dry run (which writes none) as backup.json is written below.
+  const toBackUp = backedUp ? replaced.length + (createdSettings !== null ? 1 : 0) + (configHere !== null ? 1 : 0) + (userWritten ? 1 : 0) : 0
   const keptBytes = []
   if (!dryRun && backedUp) for (const one of replaced) keptBytes.push(await fs.readFile(one.target))
   const manifest = []
@@ -165,7 +167,7 @@ export async function load(roots, options = {}, deps) {
     await fs.writeFile(join(backupDir, 'backup.json'), JSON.stringify({ at: now, files: manifest }, null, 2) + '\n')
     journal(backupDir)
     // F164 (point 3): the stamp is named as soon as the backup is whole, not only in the summary.
-    log(`Backup kept in carry-backup/${stamp} (\`carry load --undo ${stamp}\` puts it back)`)
+    log(`Backup kept in ${undoWords(stamp)}`)
   }
 
   // F164 (point 3): a failure after the backup names it, so the person can put this PC's files back.
@@ -233,7 +235,7 @@ export async function load(roots, options = {}, deps) {
     // ---- the summary
     const heldWords = await fs.readFile(join(roots.dataDir, 'held-words.json'), 'utf8').then(text => JSON.parse(text)).catch(() => [])
     const focus = focusOf(plan)
-    log(`${dryRun ? 'Dry run' : 'Loaded'} ${clockOf(now)}: ${plan.length} items (${written.length} written, ${dryRun ? replaced.length : manifest.length} backed up${backedUp && !dryRun ? ` under data/carry-backup/${stamp}` : ''}), focus ${focus ?? 'unknown'}, ${got.copied} pictures (${got.kept} kept, ${got.missing.length} missing), times: ${timed.restored.length} restored, ${timed.kept.length} kept`)
+    log(`${dryRun ? 'Dry run' : 'Loaded'} ${clockOf(now)}: ${plan.length} items (${written.length} written, ${dryRun ? `${toBackUp} would be backed up` : `${manifest.length} backed up`}${backedUp && !dryRun ? ` under data/carry-backup/${stamp}` : ''}), focus ${focus ?? 'unknown'}, ${got.copied} pictures (${got.kept} kept, ${got.missing.length} missing), times: ${timed.restored.length} restored, ${timed.kept.length} kept`)
     for (const one of warnings) log(`Warning: ${one}`)
     for (const one of saved.boardSteps ?? []) log(`Board step ${one.id} (${one.state}): ${one.why}; still held for the board PC`)
     for (const one of heldWords) log(`Held word for ${one.chat}${one.step ? ` (${one.step})` : ''}, retype it: ${String(one.words).split('\n')[0].slice(0, 160)}`)
@@ -258,9 +260,12 @@ async function fromDrive({ roots, pictures, fs, dryRun, log, journal }) {
   return { copied: got.copied ?? 0, kept: got.kept ?? 0, missing: got.missing ?? [] }
 }
 
+/** F164: where a backup is kept, with the summary's path, and the real command that puts it back. */
+export const undoWords = stamp => `data/carry-backup/${stamp} (\`npm run load -- --undo ${stamp}\` puts it back)`
+
 /** F164 (point 3): the error of a failure after the backup, naming where this PC's files are kept and how to put them back. */
 function keptIn(error, stamp) {
-  const words = ` (this PC's files are kept in carry-backup/${stamp}: \`carry load --undo ${stamp}\` puts them back)`
+  const words = `; this PC's files are kept in ${undoWords(stamp)}`
   if (error instanceof Error) { error.message += words; return error }
   return new Error(`${String(error)}${words}`)
 }

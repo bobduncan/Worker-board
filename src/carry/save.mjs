@@ -10,9 +10,9 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAbsent, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, PUBLIC, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAbsent, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, PUBLIC, sameRemote, SSH_REMOTE, isSshRemote, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
-import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
+import { SSH_REMOTE_TEXT, sshRemoteRefusal, boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
 import { readRecord, writeRecord } from './record.mjs'
 import { isNoBranch } from '../work/noBranch.mjs'
@@ -67,6 +67,11 @@ export async function save(roots, options = {}, deps) {
     log(`Refused: ${HALF_LAYOUT_TEXT}`)
     return { ok: false, refusals: [halfLayoutRefusal()], warnings, dryRun }
   }
+  // F164 (chat 1's decision): an SSH data remote cannot be checked for public: refused before any git call (no clone, no ls-remote).
+  if (isSshRemote(roots.remote)) {
+    log(`Refused: ${SSH_REMOTE_TEXT}`)
+    return { ok: false, refusals: [sshRemoteRefusal()], warnings, dryRun }
+  }
   const record = await readRecord(deps.recordFile, fs)
 
   // ---- what is here
@@ -82,6 +87,12 @@ export async function save(roots, options = {}, deps) {
   const clone = dryRun ? await peekDataClone({ git, dir: roots.dataDir, branch, fs }) : await ensureDataClone({ git, dir: roots.dataDir, remote: roots.remote, branch, fs })
   // Review b: a branch that holds a data home (data/) is never saved onto from a PC without one: this save would prune it. Round 3 (minor): a
   // dry run with the folder on the other kind's branch looks at this branch's own tree when the folder has it (no fetch: a dry run touches nothing).
+  // F164 (R1): the push goes to the data folder's own origin, so that origin must be the remote checked below (roots.remote): a data
+  // folder cloned from elsewhere (--data, an older --remote) is refused, both named, and never pushed to unchecked.
+  const cloneOrigin = dryRun && !clone.exists ? null : await (async () => {
+    const asked = await git(roots.dataDir, ['config', '--get', 'remote.origin.url'])
+    return asked.code === 1 ? null : line(asked)
+  })()
   const dataInBranch = async () => (!dryRun || clone.onBranch === true ? lines(await git(roots.dataDir, ['ls-files', '--', 'data']))
     : clone.exists && await commitOf(git, roots.dataDir, `refs/heads/${branch}`) !== null ? lines(await git(roots.dataDir, ['ls-tree', '-r', '--name-only', branch, '--', 'data'])) : [])
   if (layoutOf(roots) === 'project' && (await dataInBranch()).length > 0) {
@@ -157,7 +168,8 @@ export async function save(roots, options = {}, deps) {
     pause, boardAnswers: await deps.boardAnswers(), keepers: await deps.keepers(), lockAgeMs: await deps.lockAgeMs(),
     dirtySteps, notFastForward, mainsDirty, originAhead, lastLoadWasPractice: record.last?.command === 'load' && record.last.kind === 'practice',
     secrets: secretsIn([...files, ...Object.entries(settings).map(([to, text]) => ({ to, text }))], secrets),
-    oversized, remotePublic: await isAnonymouslyReadable(git, roots.boardDir, roots.remote) === PUBLIC, driveShort: null,
+    oversized, ...(await (async () => { const answer = await isAnonymouslyReadable(git, roots.boardDir, roots.remote); return { remotePublic: answer === PUBLIC, remoteSsh: answer === SSH_REMOTE } })()),
+    remoteMismatch: cloneOrigin !== null && !sameRemote(cloneOrigin, roots.remote) ? { checked: roots.remote, clone: cloneOrigin } : null, driveShort: null,
     reviewSteps: reviewStepsOf(items),
     pendingInstructions: pendingInstructionsOf(await fs.readFile(join(roots.boardDir, 'data', 'outbox.jsonl'), 'utf8').catch(() => ''), items, now, FILE_WITHIN_MS),
     noCheckpointSince: held.filter(step => pause?.state === 'pausing' && !(Number.isFinite(checkpointOf(items.get(step.id))?.at) && checkpointOf(items.get(step.id)).at >= pause.since)).map(step => ({ id: step.id, chat: step.chat })),

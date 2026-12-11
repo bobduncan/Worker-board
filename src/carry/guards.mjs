@@ -19,11 +19,15 @@ const refusal = (code, text, who) => ({ code, text, who })
  * - `dirtySteps` ([{ id, chat, folder, files }]: held steps (RESUMED) with uncommitted tracked changes), `notFastForward`
  *   ([{ branch, repo }]), `mainsDirty` ([{ repo, files, ahead }]);
  * - `originAhead` (origin's data branch is past this PC's last sync: { origin, last }), `lastLoadWasPractice`;
- * - `secrets` ([{ path, kind }]), `oversized` ([{ path, bytes }]), `remotePublic`, `driveShort` ({ need, free } or null);
+ * - `secrets` ([{ path, kind }]), `oversized` ([{ path, bytes }]), `remotePublic`, `remoteSsh`, `remoteMismatch` ({ checked, clone } or null), `driveShort` ({ need, free } or null);
  * - warnings: `reviewSteps` ([ids]), `noCheckpointSince` ([{ id, chat }]), `branchesGone` ([{ id, branch, why }]).
  * `options`: `{ practice, anyway: [ids], dryRun }`. Answers `{ refusals: [{ code, text, who }], warnings: [text] }`. A dry run runs with the
  * app and the board up (the switch's steps 3 and 4): a board or a keeper is a warning then, and the lists are still printed.
  */
+/** F164: the one refusal of an SSH data remote (save refuses it before any git call; the guard table too, should it get that far). */
+export const SSH_REMOTE_TEXT = 'carry can\'t tell whether an SSH remote is public; use its https URL as the data remote (--remote https://...)'
+export const sshRemoteRefusal = () => ({ code: 'ssh-remote', text: SSH_REMOTE_TEXT, who: 'you' })
+
 export function saveGuards(facts, { practice = false, anyway = [], dryRun = false } = {}) {
   const refusals = []
   const warnings = []
@@ -53,6 +57,10 @@ export function saveGuards(facts, { practice = false, anyway = [], dryRun = fals
   for (const one of facts.secrets ?? []) refusals.push(refusal('secret', `${one.path} holds the ${one.kind} by value: it never travels; take it out`, 'you'))
   for (const one of facts.oversized ?? []) refusals.push(refusal('too-big', `${one.path} is ${Math.round(one.bytes / 1048576)} MB: over 10 MB, it does not travel in git`, 'you'))
   if (facts.remotePublic) refusals.push(refusal('public-remote', 'the data remote answers an anonymous read: it must be private', 'you'))
+  // F164: an SSH remote cannot be checked (key-less logins are refused for public repositories too): refused, with the way out.
+  if (facts.remoteSsh) refusals.push(sshRemoteRefusal())
+  // F164 (R1): the push goes to the data folder's origin, which must be the remote that was checked.
+  if (facts.remoteMismatch) refusals.push(refusal('remote-mismatch', `the data folder's origin is ${facts.remoteMismatch.clone}, not the checked data remote ${facts.remoteMismatch.checked}: the push would go unchecked; use --remote ${facts.remoteMismatch.clone}, or move the data folder away`, 'you'))
   if (facts.driveShort) refusals.push(refusal('drive-full', `the Drive folder lacks the space: ${Math.ceil(facts.driveShort.need / 1048576)} MB needed, ${Math.floor(facts.driveShort.free / 1048576)} MB free`, 'you'))
   // B1704: a typed word whose instruction is not filed yet cannot travel (the outbox does not); the chat has its id.
   for (const one of facts.pendingInstructions ?? []) warnings.push(`${one.id} (typed to ${one.chat}) is not filed yet: the outbox does not travel, so on the other PC \`work close ${one.id}\` finds nothing; start the board for a minute so its look files it, then save again`)

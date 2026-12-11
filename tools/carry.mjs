@@ -106,7 +106,9 @@ export async function rootsOf({ boardDir = HERE, flags = {}, env = process.env, 
   const projectSettingsFile = rawConfig === null ? null : settingsFileOf(rawConfig, boardDir, env)
   const memoryDir = join(placed.transcripts, 'memory')
   const bridgeFile = chatFile(placed, 'board.json')
-  const userSettingsFile = join(claudeHomeOf(env, homedir()), 'settings.json')
+  // F164 (review round 2): the home comes from `env` (USERPROFILE, HOME, CLAUDE_CONFIG_DIR), os.homedir() only when it names none, so a
+  // test's env seam keeps every read in its own temp home.
+  const userSettingsFile = join(claudeHomeOf(env) || join(homedir(), '.claude'), 'settings.json')
   return { boardDir, project, chatHome, dataHome, bridgeFile, projectSettingsFile, config: hasConfig ? placed : null, configGiven: placed, gameRepo, workDir: workFolder(placed), dataDir, isExplicitData, remote, picturesFolder, keepSetFile, memoryDir, userSettingsFile, recordFile }
 }
 
