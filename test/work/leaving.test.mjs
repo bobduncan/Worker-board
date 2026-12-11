@@ -105,8 +105,10 @@ test('match bars a leaving worker from all but its own steps; idleWorkers and no
   assert.deepEqual(idleWorkers([w9, lane('Worker 1')], { items, leaving: marks }).map(one => one.name), ['Worker 1'])
   assert.deepEqual(idleWorkers([lane('Worker 2', { removal: { isOpen: true } })], { items }), [], 'a removal under way takes nothing new either')
   assert.equal(takesNothing(w9, marks), true)
+  // A check only Worker 9 could do (Worker 1 built its step): Worker 9 leaves, so no worker may do it: nobodyMay names it.
   const qa = mapOf([step('B1800', 'refined', { Checks: 'B1601', 'Not by': 'Worker 1' })])
-  assert.deepEqual(nobodyMay({ ready: [entry('B1800')], lanes: [w9], maxWorkers: 1, items: qa, leaving: marks }), [], 'a leaving worker is no usable checker')
+  const found = nobodyMay({ ready: [entry('B1800', { notBy: ['Worker 1'] })], lanes: [lane('Worker 1'), w9], maxWorkers: 2, items: qa, leaving: marks })
+  assert.deepEqual(found.map(one => [one.id, one.workers]), [['B1800', ['Worker 1']]], 'a leaving worker is no usable checker')
 })
 
 test('the real case: limit 10 to 6, Workers 7-10 marked, a ready step goes to others, none starts; W9 off gets its fix round back at the limit', () => {
