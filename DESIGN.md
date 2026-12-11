@@ -12086,7 +12086,8 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
 - **No slot idles behind a measurement** (F165, chat 1, 2026-12-11: slot 2 stood empty an hour while four yield runs waited behind a
   measurement). A yield run held back only by measurements of this copy may take a free slot as a backfill, beside a run that is no
   backfill and with no gate in the line, and gives way once only backfills hold a slot; the measurement still runs alone, after the
-  backfill's whole tree, and the backfill keeps its place right behind it. The rule and its conditions: the F165 paragraph at the top of
+  backfill's whole tree, and the backfill keeps its place right behind it. A backfill's give-way to a gate counts toward no turn of
+  its own (B1806's kept turn), and a backfill in a kept turn still gives way to the run that must be alone. The rule and its conditions: the F165 paragraph at the top of
   tools/one-at-a-time.mjs (`mayBackfill`, `aloneWaits`); test/queueBackfill.test.mjs.
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,

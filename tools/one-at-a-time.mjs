@@ -109,7 +109,9 @@
 //   backfills hold a slot (aloneWaits), in a kept turn too. Chat 1's conditions: (1) the slot goes back only once every process the
 //   stop named has ended (or the run ends, NOT_STOPPED), so the measurement starts after the whole tree; (2) such a give-way counts
 //   toward no turn of its own and starts no settle time, and the run queues again under the moment it first came: right behind the
-//   measurement, before every run that came after it. Old copies see only a held slot.
+//   measurement, before every run that came after it. Old copies see only a held slot. A backfill's give-way to a gate counts in gaveWay
+//   (settle room, words) but not toward its turn of its own (bare): a run that only started ahead of its turn earns no B1806 kept turn
+//   (chat 1's core review). A backfill in a kept turn still gives way to the run that must be alone before it.
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -1440,7 +1442,9 @@ export async function runOneAtATime({
       // B1806: only give-ways in which its job kept no piece count (gaveWay.bare), and in a turn it keeps a pieces job is asked to give way
       // (below; what a gate then waits for: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`").
       const keepsTurn = mayGiveWay && gaveWay.bare >= GAVE_WAY_SAID && !gateInLine(lockPath(env), slotsOf(env))
-      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces)`)
+      // F165: a backfill keeps its turn against gates only; it still gives way to the run that must be alone before it.
+      const fillsIn = giveLockBack?.backfill === true
+      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces)${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
       pieces = mayGiveWay ? piecesFileOf(lockPath(env), (turns += 1)) : null
       dropPieces()
       asked = false
@@ -1486,8 +1490,8 @@ export async function runOneAtATime({
         // has ended (its exit event, within ms of taskkill /T /F); never at the cap, after a stop signal, or in a kept turn. A command that
         // does not end within GIVE_WAY_STOP_MS ends the run instead of starting a second copy (core review, nit).
         // F165: a backfill also gives way, through the same path, once only backfills hold a slot and a run that must be alone waits
-        // (aloneWaits), in a kept turn too (a kept turn is one against gates).
-        const backfilled = giveLockBack?.backfill === true
+        // (aloneWaits). In a kept turn it gives way to that run only: a gate that comes then waits for it, as for any kept turn.
+        const backfilled = fillsIn
         if (mayGiveWay && (!keepsTurn || backfilled)) {
           const file = lockPath(env)
           const look = setInterval(() => {
@@ -1562,7 +1566,7 @@ export async function runOneAtATime({
       })
       code = await exited
       if (code === NOT_STOPPED) {
-        say(`one-at-a-time: ${label} gave way to a gate, but its command did not end within ${GIVE_WAY_STOP_MS / 1000} s: the run ends here`)
+        say(`one-at-a-time: ${label} gave way to ${gaveTo === 'alone' ? 'a run that must be alone' : 'a gate'}, but its command did not end within ${GIVE_WAY_STOP_MS / 1000} s: the run ends here`)
         code = 125
         return code
       }
@@ -1571,6 +1575,8 @@ export async function runOneAtATime({
       // log's record, and the next turn awaited where this run came from.
       quiet()
       for (const end = Date.now() + GIVE_BACK_TRIES_MS; giveLockBack?.() === false && Date.now() < end;) await sleep(100)
+      // F165 (core review, 1): whether this hold was a backfill, read before its give-back is forgotten.
+      const wasBackfill = giveLockBack?.backfill === true
       giveLockBack = null
       // B1806: a give-way in which its job kept a piece starts the count towards a turn of its own over.
       const { kept } = piecesOf(pieces)
@@ -1582,8 +1588,10 @@ export async function runOneAtATime({
         say(`one-at-a-time: ${label} gives way to a run that must be alone (it took a free slot ahead of it; its command starts over at its next turn)${mark}`)
         logGaveWay(kept, 'a run that must be alone')
       } else {
+        // F165 (core review, 1): a backfill's give-way to a gate counts (its settle room, its words) but earns no turn of its own: it only
+        // started ahead of its turn. A kept piece still starts that count over.
         gaveWay.times += 1
-        gaveWay.bare = kept > 0 ? 0 : gaveWay.bare + 1
+        gaveWay.bare = kept > 0 ? 0 : wasBackfill ? gaveWay.bare : gaveWay.bare + 1
         say(gaveWayLine(label, gaveWay.times, gaveWay.since, mark))
         logGaveWay(kept)
       }

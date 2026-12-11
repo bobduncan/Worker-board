@@ -359,3 +359,95 @@ test('C13, chat 1\'s condition 2: after giving way the backfill keeps its place 
   const logged = readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(one => one.label === 'yield:f165-y1')
   assert.deepEqual(logged.map(one => [one.stopped ?? null, one.kept ?? 0, one.gaveWay ?? 0]), [['gave way to a run that must be alone', 1, 0], [null, 0, 0]], 'its pieces kept, and no give-way counted against a gate')
 })
+
+// ---- the kept turn (chat 1's core review of F165) -----------------------------------------------------------------------------------
+
+/** A job that says when (ms) it starts and ends, and runs until `flag` ('-': ends at once). */
+const TIMED = `const fs = require('fs'); const [name, order, flag, pidFile, allEnd] = process.argv.slice(2);
+fs.writeFileSync(pidFile, String(process.pid)); fs.appendFileSync(order, name + ' start ' + Date.now() + '\\n');
+(function look() { if (flag === '-' || fs.existsSync(flag) || fs.existsSync(allEnd)) { fs.appendFileSync(order, name + ' end ' + Date.now() + '\\n'); return } setTimeout(look, 20) })()`
+const timedFile = join(scratch, 'timed.cjs')
+writeFileSync(timedFile, TIMED)
+const timed = (name, { order, flag = '-', pidFile = newFile('pid') }) => ['node', timedFile, name, order, flag, pidFile, allEnd]
+const starts = (order, name) => lines(order).filter(one => one.startsWith(`${name} start`))
+const timeOf = (line) => Number(line.split(' ').at(-1))
+const count = (run, pattern) => (run.err.match(pattern) ?? []).length
+/** A gate's ticket (first-class), written by hand: it never takes a slot, it only waits. */
+function putGate(lock) {
+  mkdirSync(`${lock}.queue`, { recursive: true })
+  const at = Date.now()
+  const file = join(`${lock}.queue`, `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`)
+  writeFileSync(file, JSON.stringify({ pid: process.pid, label: 'gate', cwd: 'C:/g', startedAt: new Date(at).toISOString(), order: ORDER_MARK, lanes: LANES_MARK, first: true, beat: new Date().toISOString() }))
+  return file
+}
+/** Whether `label` holds a slot and has decided (`backfill`: as a backfill, or not). */
+const holds = (lock, label, backfill) => [1, 2].some(n => {
+  try {
+    const held = JSON.parse(readFileSync(slotPath(lock, n), 'utf8'))
+    return held.label === label && typeof held.taking !== 'string' && (held.backfill === true) === backfill
+  } catch {
+    return false
+  }
+})
+
+test('C14: a backfill in a turn it keeps (three bare give-ways to gates) still gives way to the measurement, which starts alone; the give-way counts toward nothing, and no settle time follows it', { timeout: 30000 }, async () => {
+  const lock = newLock()
+  const order = newFile('order')
+  const [yflag, mflag] = [newFile('yflag'), newFile('mflag')]
+  const t0 = Date.now()
+  const env = { HEAVY_RUN_SETTLE_MS: '2500' }
+  const Y = start(lock, 'yield:f165-kt', timed('y', { order, flag: yflag }), { extra: env })
+  let gate = null
+  for (let i = 1; i <= 3; i += 1) {
+    await until(() => starts(order, 'y').length === i && holds(lock, 'yield:f165-kt', false), `Y's turn ${i}`)
+    gate = putGate(lock)
+    await until(() => count(Y, /gives way to a gate/g) === i, `give-way ${i}`)
+    if (i < 3) rmSync(gate)
+  }
+  // Y waits (the third gate is still there). H holds slot 1; M ranks ahead of Y.
+  holdSlot1(lock)
+  const M = start(lock, 'yield:b1884-measure', timed('m', { order, flag: mflag }), { extra: { ...env, HEAVY_RUN_CAME_AT: String(t0 - 60_000) } })
+  await until(() => waiting(M), 'M waiting')
+  rmSync(gate)
+  await until(() => starts(order, 'y').length === 4 && holds(lock, 'yield:f165-kt', true), 'Y backfilling in its kept turn')
+  assert.match(Y.err, /keeps this turn: it gave way to a gate 3 times in a row/)
+  rmSync(slotPath(lock, 1))
+  await until(() => /gives way to a run that must be alone/.test(Y.err), 'Y giving way to M', 5000)
+  await until(() => starts(order, 'm').length === 1, 'M starting', 5000)
+  writeFileSync(mflag, '')
+  await until(() => lines(order).some(one => one.startsWith('m end')), 'M ending', 5000)
+  const mEnd = timeOf(lines(order).find(one => one.startsWith('m end')))
+  await until(() => starts(order, 'y').length === 5, 'Y again after M', 8000)
+  assert.ok(timeOf(starts(order, 'y')[4]) - mEnd < 1500, `Y again ${timeOf(starts(order, 'y')[4]) - mEnd} ms after M: no settle time after its give-way to M`)
+  writeFileSync(yflag, '')
+  assert.equal(await Y.done, 0)
+  assert.equal(await M.done, 0)
+  assert.deepEqual(Y.err.match(/keeps this turn: it gave way to a gate \d+ times/g), Array(2).fill('keeps this turn: it gave way to a gate 3 times'), 'its next turn still says 3: the give-way to M counted toward nothing')
+  assert.deepEqual(lines(order).map(one => one.replace(/ \d+$/, '')).slice(3), ['y start', 'm start', 'm end', 'y start', 'y end'])
+})
+
+test('core review, 1: three gates that bump a backfill earn it no turn of its own: its next normal turn is not kept, and a fourth gate stops it', { timeout: 30000 }, async () => {
+  const lock = newLock()
+  const order = newFile('order')
+  const yflag = newFile('yflag')
+  holdSlot1(lock)
+  const M = start(lock, 'yield:b1884-measure', timed('m', { order }), { extra: { HEAVY_RUN_SETTLE_MS: '500' } })
+  await until(() => waiting(M), 'M waiting')
+  const Y = start(lock, 'yield:f165-bumped', timed('y', { order, flag: yflag }), { extra: { HEAVY_RUN_SETTLE_MS: '500' } })
+  for (let i = 1; i <= 3; i += 1) {
+    await until(() => starts(order, 'y').length === i && holds(lock, 'yield:f165-bumped', true), `Y backfilling, ${i}`)
+    const gate = putGate(lock)
+    await until(() => count(Y, /gives way to a gate/g) === i, `gate ${i} bumping the backfill`)
+    rmSync(gate)
+  }
+  await until(() => starts(order, 'y').length === 4 && holds(lock, 'yield:f165-bumped', true), 'Y backfilling again')
+  rmSync(slotPath(lock, 1))
+  await until(() => lines(order).some(one => one.startsWith('m end')) && starts(order, 'y').length === 5 && holds(lock, 'yield:f165-bumped', false), 'M, then Y in a normal turn')
+  assert.doesNotMatch(Y.err, /keeps this turn/, 'no turn of its own')
+  const gate = putGate(lock)
+  await until(() => count(Y, /gives way to a gate/g) === 4, 'the fourth gate stopping it', 5000)
+  rmSync(gate)
+  writeFileSync(yflag, '')
+  assert.equal(await Y.done, 0)
+  assert.equal(await M.done, 0)
+})
