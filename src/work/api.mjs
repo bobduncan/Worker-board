@@ -506,7 +506,7 @@ function steady(body, w, chat) {
   const open = openOf(chat, w)
   // B1619: a leaving worker is told so first.
   const leaving = markOf(w.store.leaving, chat, w.prefix)
-  const leaves = leaving === null ? '' : `You ${leavesWords(leaving).replace(/^leaves/, 'leave')} (the person's "Finish its step, then remove"): take nothing new; the board removes you once it is done.\n\n`
+  const leaves = leaving === null ? '' : `You ${leavesWords(leaving).replace(/^leaves/, 'leave')} (the person's "Finish its task, then remove"): take nothing new; the board removes you once it is done.\n\n`
   if (all.length === 0) return { ok: true, result: { text: `${leaves}Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
   const text = `${leaves}Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
   return { ok: true, result: { text, items: all.map(item => valueOf(item, 'Id')), id: valueOf(all[0], 'Id'), open, changed: false } }
@@ -964,7 +964,7 @@ async function pauseWrite(body, w) {
 
 /**
  * B1619 (the person, 2026-11-30: "worker 7,8,9,10 need to finish their current work but dont pick up new things so i can remove them"):
- * the person's "Finish its step, then remove" (`leave-after`, from Remove's warning or the limit box, `origin` button or limit). In the
+ * the person's "Finish its task, then remove" (`leave-after`, from Remove's warning or the limit box, `origin` button or limit). In the
  * store's one queue, the mark is written FIRST (leaving.json, leaving.mjs): its last step is the step it holds, else in the go-live line,
  * else in review with a check owed or back with it (`lastStepAt`; a take that came first makes that step the last one). Then a step given
  * to it and not taken goes back to the list, and every step pinned to it is unpinned, each with a History line. A worker that holds no

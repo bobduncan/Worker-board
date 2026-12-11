@@ -3493,7 +3493,7 @@ async function main(args) {
     return workAction({ action: 'leave-undo', chat }, 'person')
   }
   /**
-   * B1619: the leave of the workers the person marked "Finish its step, then remove", once per look of the board that runs the loops. A
+   * B1619: the leave of the workers the person marked "Finish its task, then remove", once per look of the board that runs the loops. A
    * mark whose worker has left, or whose name is now another chat's, ends (work API `leave-end`); a due one gets today's remove word,
    * filed through `sayNow` (the one byCode rule, and its "an earlier ask is still open" refusal as the guard), with the rest it found the
    * worker in (leaving.mjs `fileDue`, hands.mjs `atRest`).
@@ -4837,7 +4837,7 @@ async function main(args) {
       if (body?.action === 'shutdown') return shutdownNow(body)
       // B775: the check's start types a word to the partner after the store has written it.
       if (body?.action === 'obsolete-check') return obsoleteStart()
-      // B1619: Undo of "Finish its step, then remove" closes a remove word the board filed for it first; the mark with the lane's own chat.
+      // B1619: Undo of "Finish its task, then remove" closes a remove word the board filed for it first; the mark with the lane's own chat.
       if (body?.action === 'leave-undo') return leaveUndoNow(body)
       if (body?.action === 'leave-after') return workAction({ ...body, appSession: await ownAppIdOf(body.chat) }, 'person')
       // B360, the review: an Overturn of a goal's recap opens the goal first; the recap closes only once it is open.
@@ -5764,7 +5764,7 @@ async function main(args) {
           await keepStability?.(state, items)
         })
       }
-      // B1619: the leave of the workers marked "Finish its step, then remove": a loop of its own, so its failure shows.
+      // B1619: the leave of the workers marked "Finish its task, then remove": a loop of its own, so its failure shows.
       await loops.run('leave', () => leaveNow(state))
       // B155: the steps it sees ticked for the first time, with when. B301: only from a store it can read, and with
       // the store's own time of each step's move to done.

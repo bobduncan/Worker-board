@@ -703,7 +703,7 @@ Why: the fall is right, but the landing still floats for a moment
       problem: null,
     })
   }
-  // B1619 (DEMO ONLY): Levels / Environment marked "Finish its step, then remove": its row shows "Last step" with Undo.
+  // B1619 (DEMO ONLY): Levels / Environment marked "Finish its task, then remove": its row shows "Last task" with Undo.
   const forest = [...work.items.values()].find(item => item.head.get('Kind') !== 'note' && item.head.get('Owner') === 'Levels / Environment' && ['taken', 'in progress', 'queued'].includes(item.head.get('State')))
   work.leaving = { marks: forest === undefined ? [] : [{ chat: 'Levels / Environment', lastStep: forest.head.get('Id'), at: now - 12 * MIN, by: 'person', origin: 'button', appSession: null, filed: null }], broken: null }
   return work

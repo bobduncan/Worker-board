@@ -1366,7 +1366,7 @@ nothing queued). The pictures are in `art-inbox/worker-board/b143`.
 - *The board only asks; the main chat removes.* The word it types into the main chat: `remove worker`, then
   `Name: <the name in the list of chats>`, `State: <what the lane says it does>` and `Why: removed with the button`
   (`removeWords` and `workerState` in `src/say.mjs`; B1619: the board's own leave word says `Why: finished its last step B<n>
-  (Finish its step, then remove)`, or names "Workers at most" when the mark came from the limit box). The main chat stops the worker at a safe point if it works,
+  (Finish its task, then remove)`, or names "Workers at most" when the mark came from the limit box). The main chat stops the worker at a safe point if it works,
   takes it out of the list, closes its chat and hands its queued steps on.
 - *The control.* "✕ Remove" under the state of every worker's lane; the main chat's lane has none, nor a leftover.
   A worker that is free and has nothing queued is asked for on the one click.
@@ -1389,12 +1389,12 @@ nothing queued). The pictures are in `art-inbox/worker-board/b143`.
   rest the board stamped on its own word (`restSince`). Before, a worker already at rest when the word came was never removed by a hand
   (Main took it after 15 minutes), and one with background work was.
 
-**Finish its step, then remove (B1619).** The person, 2026-11-30: "i want to reduce the workers back to 6. so worker 7,8,9,10 need
+**Finish its task, then remove (B1619).** The person, 2026-11-30: "i want to reduce the workers back to 6. so worker 7,8,9,10 need
 to finish their current work but dont pick up new things so i can remove them", and "i think we will face this issue everytime we
 want to reduce workers that are busy". Chat 1 had to message Workers 7 to 10 one by one; a clear or a put-down could lose the message.
 The design and chat 1's review: `.claude/plans/review-b1619-design-2026-12-11.md` (in the project's folder).
 
-- *Where the person asks for it.* Remove's warning on a busy worker has a third button, "Finish its step, then remove", beside "Remove
+- *Where the person asks for it.* Remove's warning on a busy worker has a third button, "Finish its task, then remove", beside "Remove
   anyway" and "Keep it". Lowering "Workers at most" below the workers on the board changes the limit at once, as before, and opens
   one box in the ⚙ panel: "N more than your limit", the workers with the extra ones ticked (free ones first, then the highest
   numbers); its button removes each ticked free worker now (today's Remove) and marks each busy one, as its row's button does.

@@ -70,7 +70,7 @@ export const removeWords = (to, name, state, why = 'removed with the button') =>
 })
 
 /** B1619: the Why of the leave's remove word, from the mark's last step and where the mark came from (the button, or the limit). */
-export const leaveWhy = leave => `finished its last step ${leave.lastStep ?? 'none'} (${leave.origin === 'limit' ? 'more workers than "Workers at most"' : 'Finish its step, then remove'})`
+export const leaveWhy = leave => `finished its last step ${leave.lastStep ?? 'none'} (${leave.origin === 'limit' ? 'more workers than "Workers at most"' : 'Finish its task, then remove'})`
 
 /** B83: a step's id and title as the words name it: one plain line. */
 const stepLine = step => `${step.id} ${String(step.title ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)}`

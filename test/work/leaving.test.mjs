@@ -1,5 +1,5 @@
 // B1619 (the person, 2026-11-30: "worker 7,8,9,10 need to finish their current work but dont pick up new things so i can remove them"):
-// a worker marked "Finish its step, then remove" gets nothing new, keeps its last step and the fix rounds a failed result check makes,
+// a worker marked "Finish its task, then remove" gets nothing new, keeps its last step and the fix rounds a failed result check makes,
 // and leaves once that is done. The one rule (src/work/leaving.mjs) and every reader of a free worker that goes by it. Made-up samples.
 
 import assert from 'node:assert/strict'

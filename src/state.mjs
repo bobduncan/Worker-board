@@ -2591,7 +2591,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     isRunning: lane.isLeftover ? null : lane.state === 'off' ? false : runningOf(lane.name),
     // B143: the newest ask to remove this worker; the main chat and a leftover have none.
     removal: lane.isLeftover || lane.isMain ? null : removalAsk(sent.findLast(message => message.command === 'remove' && message.about === lane.name), now),
-    // B1619: its mark "Finish its step, then remove" for the page (its row, the counts); the hand-over reads the store's own.
+    // B1619: its mark "Finish its task, then remove" for the page (its row, the counts); the hand-over reads the store's own.
     leaving: lane.isLeftover || lane.isMain || !workOk ? null : rowOf(markOf(raw.work.leaving, lane.name, prefix), raw.work.items, prefix, now),
     // B547: the clear it owes (its last report newer than its last clear), and whether its Workers mod (`mods`, the
     // version its last call said) can run the clear the board names; null when it owes none.

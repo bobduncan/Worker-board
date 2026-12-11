@@ -1,7 +1,7 @@
 // B1619 (the person, 2026-11-30: "worker 7,8,9,10 need to finish their current work but dont pick up new things so i can remove
-// them"): a worker the person marks "Finish its step, then remove" (Remove's warning, or the limit box when "Workers at most" drops
+// them"): a worker the person marks "Finish its task, then remove" (Remove's warning, or the limit box when "Workers at most" drops
 // below the workers) gets nothing new, keeps its LAST step through its check and the fix rounds a failed check makes, and then the
-// board files today's remove word for it. This is the ONE rule every reader goes by (DESIGN.md, "Finish its step, then remove"): what
+// board files today's remove word for it. This is the ONE rule every reader goes by (DESIGN.md, "Finish its task, then remove"): what
 // a marked worker may still get (`mayGet`), when it is due to leave (`leaveDue`), when the word is filed (`fileDue`) and when the
 // mark ends (`hasLeft`, `isVoided`). The mark is `<work>/leaving.json`, beside pause.json, written only by the work API in the
 // store's one queue. PURE: it imports neither handOut.mjs nor handover.mjs (chat 1's review of the design, finding 85).

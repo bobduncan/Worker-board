@@ -65,7 +65,7 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
    free), `start "<chat>"` (a worker of the list whose chat is off, or any chat the board holds words for), `restart
    for mod` and `set model and effort` (below, "Words the board types into you"). The board asks for a worker only
    when ready tasks wait, none is free, and fewer workers run than its setting `maxWorkers` allows; never start one it
-   did not ask for. To cut busy workers, the person marks them "Finish its step, then remove" (B1619: Remove's warning, or
+   did not ask for. To cut busy workers, the person marks them "Finish its task, then remove" (B1619: Remove's warning, or
    the limit box under "Workers at most"): the board gives them nothing new and files their `remove worker` word itself once
    their last step is done; never message a worker to leave the list, and carry out that word as any other.
 3. Tell the user in one line per step you wrote; the board shows who got what.

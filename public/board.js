@@ -1146,7 +1146,7 @@ $('code-jobs-task').addEventListener('click', () => {
  * B1619 (the person, 2026-11-30: "reduce the workers back to 6 ... finish their current work but dont pick up new things"): when
  * "Workers at most" is below the workers on the board, one box says how many are extra and lets the person tick which go: the extra
  * ones ticked (free ones first, then the highest numbers). Its one button removes each ticked free worker now and marks each busy one
- * "Finish its step, then remove", as its row's buttons do. Closed unused it changes nothing but the limit; the line "N more than your
+ * "Finish its task, then remove", as its row's buttons do. Closed unused it changes nothing but the limit; the line "N more than your
  * limit" opens it again. A worker that already leaves counts as gone.
  */
 let overLimit = { open: false, ticked: null, touched: false }
@@ -1189,7 +1189,7 @@ function drawOverLimit(state, limit) {
     tick.type = 'checkbox'
     tick.checked = ticked.has(one.name)
     tick.dataset.overLimitTick = one.name
-    label.append(tick, ` ${one.name} `, el('small', '', one.isFree ? 'free: goes now' : 'busy: finishes its step first'))
+    label.append(tick, ` ${one.name} `, el('small', '', one.isFree ? 'free: goes now' : 'busy: finishes its task first'))
     item.append(label)
     list.append(item)
   }
@@ -5113,11 +5113,11 @@ function drawRemoveWarning(lane, removal, main) {
   keep.dataset.removeKeep = lane.name
   const actions = el('div', 'remove-actions')
   // B1619: a busy worker can also finish its step first: it gets nothing new, and the board removes it once that step is done.
-  const finish = (lane.leaving ?? null) === null ? el('button', 'remove-finish', 'Finish its step, then remove') : null
+  const finish = (lane.leaving ?? null) === null ? el('button', 'remove-finish', 'Finish its task, then remove') : null
   if (finish !== null) {
     finish.type = 'button'
     finish.dataset.leaveAfter = lane.name
-    finish.title = 'It gets nothing new, keeps its last step through its check and fixes, and the board removes it once that is done'
+    finish.title = 'It gets nothing new, keeps its last task through its check and fixes, and the board removes it once that is done'
   }
   actions.append(...(finish === null ? [] : [finish]), sure, keep, el('small', '', `Remove anyway: the board asks the main chat, ${main}, to stop it at a safe point, take it out of the list and close it.`))
   box.append(el('b', '', `Remove ${lane.name}? It is not free.`), list, actions)
@@ -5131,7 +5131,7 @@ function drawRemoveWarning(lane, removal, main) {
 function drawLeavingLine(lane) {
   const leaving = lane.leaving
   const box = el('div', 'leaving-line')
-  const words = leaving.lastStep === null ? 'Leaves now' : `Last step: ${leaving.lastStep}`
+  const words = leaving.lastStep === null ? 'Leaves now' : `Last task: ${leaving.lastStep}`
   const waits = leaving.due ? 'done: the board removes it now' : leaving.waits
   box.append(el('span', 'leaving-words', `${words} · ${waits}`))
   if (lane.removal?.isOpen === true) box.append(el('span', 'leaving-words', ' · being removed'))
@@ -5311,7 +5311,7 @@ $('details').addEventListener('click', event => {
   if (queue !== null) queueClick(queue)
 })
 
-// B1619: "Finish its step, then remove" and its Undo, through the work store (the mark is written before the answer).
+// B1619: "Finish its task, then remove" and its Undo, through the work store (the mark is written before the answer).
 $('lanes').addEventListener('click', async event => {
   const button = event.target.closest('[data-leave-after], [data-leave-undo]')
   if (button === null || board === null) return

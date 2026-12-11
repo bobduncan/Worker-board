@@ -1,4 +1,4 @@
-// B1619: "Finish its step, then remove" through the work API, in the store's one queue: the person's leave-after writes the mark first
+// B1619: "Finish its task, then remove" through the work API, in the store's one queue: the person's leave-after writes the mark first
 // (leaving.json), puts a step given to it and not taken back on the list and unpins steps pinned to it; the give, a take, a pin and a
 // put-down refuse what the leaving rule refuses; rename moves the mark; Undo and the board's leave-end end it; a broken leaving.json is
 // never written over. Made-up samples only.
