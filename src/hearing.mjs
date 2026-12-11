@@ -21,7 +21,8 @@ export function sentAtOf(request) {
 
 /**
  * The board's log of hearing: `heard(at)` at every report a chat's mod brings (a take, a report), `answered(request, at)`
- * after every work call (B1767: `{ held }`, a call held in its chat, is skipped), and `view(now)`: `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }] }`.
+ * after every work call (B1767: `{ held }`, a call held in its chat, is no late call; B1891: it goes to `heldCalls` instead), and `view(now)`:
+ * `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }], heldCalls: [{ at, ms, held }] }`.
  * A stretch is deaf when no chat was heard for longer than `quietMs` (the chats report every 5 seconds): from the board's
  * start to the first report, or between two reports; `open` while it lasts. Kept for a day, in memory only.
  */
@@ -29,9 +30,11 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
   let last = null
   const deaf = []
   const late = []
+  const kept = []
   const forget = now => {
     while (deaf.length > 0 && now - deaf[0].to > keepMs) deaf.shift()
     while (late.length > 0 && now - late[0].at > keepMs) late.shift()
+    while (kept.length > 0 && now - kept[0].at > keepMs) kept.shift()
   }
   return {
     heard(at) {
@@ -41,22 +44,48 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
       last = Math.max(last ?? -Infinity, at)
       forget(at)
     },
-    answered(request, at, { held = null } = {}) {
-      // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
-      // answer of the board's, so board-slow never counts it.
-      if (held === 'first' || held === 'chat') return
+    answered(request, at, { held = null, chat = null } = {}) {
       const sent = sentAtOf(request)
       if (sent === null || !Number.isFinite(at) || at - sent <= lateMs) return
-      late.push({ at, ms: at - sent })
-      if (late.length > 200) late.shift()
+      // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
+      // answer of the board's, so board-slow never counts it. B1891: it is kept apart (`heldCalls`), with its chat and its send, so
+      // board-slow knows the popup ask that chat filed for it is that held call's, not the board's (chat 1's review: tied to its own call).
+      const list = held === 'first' || held === 'chat' ? kept : late
+      list.push({ at, ms: at - sent, ...(list === kept ? { held, sent, chat: typeof chat === 'string' ? chat : null } : {}) })
+      if (list.length > 200) list.shift()
     },
     view(now) {
       forget(now)
       const from = last ?? startedAt
       const open = Number.isFinite(from) && now - from > quietMs ? { from } : null
-      return { deaf: deaf.map(one => ({ ...one })), open, lateCalls: late.map(one => ({ ...one })) }
+      return { deaf: deaf.map(one => ({ ...one })), open, lateCalls: late.map(one => ({ ...one })), heldCalls: kept.map(one => ({ ...one })) }
     },
   }
+}
+
+/** B1891: how far back the call trace seeds the held calls at the board's start (board-slow looks back as far). */
+export const HELD_SEED_MS = 10 * 60_000
+
+/**
+ * B1891 (chat 1's review): the held calls live in memory only, so a board started anew within 10 minutes of a popup ask for a held call
+ * would count that popup as its own slow call. At its start the board feeds the hearing log (`log.answered`) the held calls of the call
+ * trace's last HELD_SEED_MS (`text`, data/call-trace.jsonl: each line `{ request, sent, total, held, chat }`); every other line is left.
+ * Returns how many held lines it fed (the log keeps only the late ones). PURE but for the log.
+ */
+export function seedHeldCalls(log, text, now) {
+  if (log === null || typeof log?.answered !== 'function' || typeof text !== 'string') return 0
+  let fed = 0
+  for (const raw of text.split('\n')) {
+    if (!raw.includes('"held":"')) continue
+    let line = null
+    try { line = JSON.parse(raw) } catch { continue }
+    if (line?.held !== 'first' && line?.held !== 'chat') continue
+    const at = Number.isFinite(line.sent) && Number.isFinite(line.total) ? line.sent + line.total : null
+    if (at === null || now - at > HELD_SEED_MS || at > now) continue
+    log.answered(line.request, at, { held: line.held, chat: typeof line.chat === 'string' ? line.chat : null })
+    fed += 1
+  }
+  return fed
 }
 
 /**

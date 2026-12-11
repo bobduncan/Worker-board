@@ -74,7 +74,7 @@ import { cached, gitRunner, readBranches } from './src/folders.mjs'
 import { checkGame, createGames, folderPlace, gameLauncher } from './src/games.mjs'
 import { gapsNow, keptSinceJump, readAfterSleep } from './src/afterSleep.mjs'
 import { parseHistory } from './src/history.mjs'
-import { hearingLog, sentAtOf } from './src/hearing.mjs'
+import { hearingLog, seedHeldCalls, sentAtOf } from './src/hearing.mjs'
 import { callTracer, outsideCall, pcTop, runLaterOf, slowCause, timed, waitPart } from './src/callTrace.mjs'
 import { stallLog, watchLoop } from './src/stalls.mjs'
 import { rebuildMarks } from './src/rebuildMarks.mjs'
@@ -1058,6 +1058,8 @@ async function main(args) {
     const end = stalls.begin('request', words)
     return {
       by: name => end.as(words = what(chat = name)),
+      // B1891: the chat the call is from (null before it was known), for the hearing log's held calls: a popup ask is tied to its own chat's call.
+      chat: () => chat,
       done: () => {
         end()
         const answered = clock()
@@ -2746,6 +2748,11 @@ async function main(args) {
   const unknownAfterMs = () => (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000
   // B736 (X73, X87, X89): when the board heard no chat at all, and the work calls it answered after the chat's mod gave up.
   const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: unknownAfterMs() })
+  // B1891 (chat 1's review): the held calls of the last 10 minutes from the call trace, so a popup ask for one stays its chat's after a new start.
+  if (hearing !== null && traceFile !== null) await readFile(traceFile, 'utf8').then(text => seedHeldCalls(hearing, text, clock()), error => {
+    // No trace yet is a first start: nothing to seed. Any other failure is said, and the board starts without the held calls.
+    if (error?.code !== 'ENOENT') console.error(`The call trace could not be read for the held calls: ${error?.message ?? error}`)
+  })
   /**
    * Redesign Part 2 (2026-10-25): the reconciler at once, for a chat whose report just turned idle: the board gives it a
    * ready task the moment it is free (principle 1). Set below on a board that writes the store; nothing elsewhere.
@@ -4911,7 +4918,7 @@ async function main(args) {
         stall.done()
         // B1767 (X93 after Resume all): whether the call was held in its chat's own process (callTrace.mjs heldInChat: all its time before the
         // board took it, while the board took another chat's calls at once and its loop ran free); the hearing log counts no such call late.
-        hearing?.answered(request, clock(), { held: trace?.held?.() ?? null })
+        hearing?.answered(request, clock(), { held: trace?.held?.() ?? null, chat: stall.chat() })
         // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
         // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })

@@ -114,7 +114,7 @@ test('a board-call popup is a call to the board only while the chat\'s open form
   assert.equal(storeWaits(work).filed.has('advisor'), false, 'nor a filing of the chat\'s questions')
   assert.deepEqual(boardCallPopups(work), [], 'the chat tool never calls the board (B1893)')
   for (const one of [work1(), work2()]) work.items.set(one.head.get('Id'), one)
-  assert.deepEqual(boardCallPopups(work), [{ at: Q742_FILED, ms: 60_000, popup: 'Q742' }, { at: Q744_FILED, ms: 60_000, popup: 'Q744' }])
+  assert.deepEqual(boardCallPopups(work), [{ at: Q742_FILED, ms: 60_000, popup: 'Q742', chat: 'Advisor' }, { at: Q744_FILED, ms: 60_000, popup: 'Q744', chat: 'Advisor' }])
 })
 
 test('the Supervisor: two board-call popups within 2 minutes fire board-slow and name them; one alone does not', () => {
