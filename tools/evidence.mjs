@@ -176,6 +176,9 @@ async function dataUrl(file) {
   return `data:${type};base64,${(await readFile(file)).toString('base64')}`
 }
 
+/** F163 (F160's review, small 9): the runner closeLeft and shootPage end a browser with: runHere, its limits off the event loop. */
+export const CLEAN_RUN = runHere
+
 /** F160 (chat 1's review, 4): the limits of closeLeft's two calls; src/cpu.mjs and src/keeperStart.mjs cap their calls the same way. */
 const KILL_LIMIT_MS = 20_000
 const SWEEP_LIMIT_MS = 30_000
@@ -188,8 +191,10 @@ const SWEEP_LIMIT_MS = 30_000
  * which is all there is: taskkill and this PowerShell start no children of their own.
  * F160 (chat 1's delta check): answers null when all it ran finished (taskkill 0, or 128: the process was gone; the sweep 0), else why
  * not, in a few words: a retry starts only after a clean-up that finished.
+ * F163 (small 1): the sweep knows the profile quoted too (user-data-dir="<profile>"), as Chromium writes its children's command lines
+ * (src/supervisor/browsers.mjs profileOf): those outlive their parent.
  */
-export async function closeLeft(child, profile, run = runHere) {
+export async function closeLeft(child, profile, run = CLEAN_RUN) {
   let why = null
   if (child.exitCode === null && child.signalCode === null) {
     if (process.platform === 'win32') {
@@ -199,7 +204,8 @@ export async function closeLeft(child, profile, run = runHere) {
   }
   if (process.platform !== 'win32') return why
   // Never this PowerShell itself, whose own command line holds the profile's path too.
-  const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('user-data-dir=${profile.replace(/'/g, "''")}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+  const path = profile.replace(/'/g, "''")
+  const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and ($_.CommandLine.Contains('user-data-dir=${path}') -or $_.CommandLine.Contains('user-data-dir="${path}"')) } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
   const swept = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { timeoutMs: SWEEP_LIMIT_MS })
   if (why === null && !finished(swept, [0])) why = `the profile's sweep ${unfinished(swept, SWEEP_LIMIT_MS)}`
   return why
@@ -275,7 +281,7 @@ export async function shootPage(options) {
  * One shot of shootPage: its browser started in a folder of its own, and both gone again at its end. `run` and `remove` end the browser
  * and remove its folder (closeLeft's runner, fs rm). A failed shot whose clean-up did not finish carries why on its error (`leftover`).
  */
-async function shootOnce({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80, run = runHere, remove = rm }) {
+async function shootOnce({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80, run = CLEAN_RUN, remove = rm }) {
   if (browser === null) throw new Error('No Edge or Chrome found; name one in EVIDENCE_BROWSER.')
   // The shot's folder (browserFolder): its profile, its page and the browser's TEMP; a retried start gets a new one (F149b review 4).
   let folder = await browserFolder('board-evidence-')
@@ -318,8 +324,11 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     }
     if (port === undefined) throw new Error('The browser did not start.')
     let target
-    for (let i = 0; i < 40 && target === undefined; i++) {
-      try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(one => one.type === 'page') } catch { /* not yet */ }
+    // F163 (small 6): /json has the start's bound as a whole (startTries x 250 ms): a DevTools HTTP handler that took the request and
+    // never answers held each fetch up to undici's own 300 s.
+    const jsonUntil = Date.now() + startTries * 250
+    for (let i = 0; i < 40 && target === undefined && Date.now() < jsonUntil; i++) {
+      try { target = (await (await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(Math.max(1, jsonUntil - Date.now())) })).json()).find(one => one.type === 'page') } catch { /* not yet */ }
       if (target === undefined) await sleep(250)
     }
     if (target === undefined) throw new Error('The browser has no page.')
@@ -332,20 +341,31 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     // F160: what the shot waits for now, and why its connection ended: the shot's own limit (`stalled`) or the browser.
     let waitingFor = 'the page'
     let ended = null
-    deadline = setTimeout(() => { timedOut = true; socket.close() }, timeoutMs)
     let id = 0
     const waiting = new Map()
+    let failLoad = () => {}
+    // The shot's end, once: every waiting call and the load answered with why. F163 (small 2): the deadline ends it itself, not through the
+    // socket's 'close', which a browser that ignores the close frame never sends (Node's WebSocket then waits for as long as the connection
+    // lasts); the connection ends with the browser, which the finally ends (closeLeft) as at every end.
+    const endWith = error => {
+      if (ended !== null) return
+      ended = error
+      for (const [, answer] of waiting) answer({ error })
+      waiting.clear()
+      failLoad(error)
+    }
+    deadline = setTimeout(() => {
+      timedOut = true
+      endWith(shotError(`${waitingFor} took too long: no answer within the shot's ${timeoutMs / 1000} s.`, true))
+      socket.close()
+    }, timeoutMs)
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined && waiting.has(message.id)) { waiting.get(message.id)(message); waiting.delete(message.id) }
     })
-    socket.addEventListener('close', () => {
-      ended = timedOut
-        ? shotError(`${waitingFor} took too long: no answer within the shot's ${timeoutMs / 1000} s.`, true)
-        : shotError(`The browser closed the connection while ${waitingFor} waited.`, false)
-      for (const [, answer] of waiting) answer({ error: ended })
-      waiting.clear()
-    })
+    socket.addEventListener('close', () => endWith(timedOut
+      ? shotError(`${waitingFor} took too long: no answer within the shot's ${timeoutMs / 1000} s.`, true)
+      : shotError(`The browser closed the connection while ${waitingFor} waited.`, false)))
     // A call after the end is answered at once with why it ended (a socket that closed sends nothing, so it would wait forever).
     const send = (method, params = {}) => {
       waitingFor = method
@@ -354,7 +374,7 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     }
     const loaded = new Promise((done, fail) => {
       socket.addEventListener('message', event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') done() })
-      socket.addEventListener('close', () => fail(ended))
+      failLoad = fail
     })
     loaded.catch(() => {})
     await send('Page.enable')
@@ -397,6 +417,9 @@ export async function renderEvidence({ browser = findBrowser(), step, title = ''
   return shootPage({ browser, html, layoutScript: LAYOUT, out, timeoutMs })
 }
 
+/** F163 (small 10): what the command prints after a shot: where the picture is, and a second try's line when one ran. PURE. */
+export const savedLines = done => [`saved ${done.out} (${done.layout.width}x${done.layout.height})`, ...(done.retried === undefined ? [] : [done.retried])]
+
 async function main() {
   const args = parseArgs(process.argv.slice(2))
   let out = args.out
@@ -405,8 +428,7 @@ async function main() {
     out = outPath(await loadConfig(join(BOARD, 'config.json')), args)
   }
   const done = await renderEvidence({ ...args, points: args.points === undefined ? [] : await readPoints(args.points), out })
-  console.log(`saved ${done.out} (${done.layout.width}x${done.layout.height})`)
-  if (done.retried !== undefined) console.log(done.retried)
+  for (const line of savedLines(done)) console.log(line)
 }
 
 /** Whether this file is the command that was run: the same file, whatever path or letter case named it. */
