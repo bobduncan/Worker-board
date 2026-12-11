@@ -268,3 +268,51 @@ test('B1579: a folder\'s place for its port comes from the state\'s list of the 
   assert.equal(folderPlace(state, 'C:/elsewhere'), -1)
   assert.equal(folderPlace({}, 'C:/Game'), -1)
 })
+
+test('F156: the reason a game did not start is read to its end, also when Node gives the exit before the error stream is read', async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdout: new PassThrough(), stderr: new PassThrough() })
+  let ends = 0
+  let given = null
+  const spawnChild = (file, args, options) => {
+    given = options
+    setImmediate(async () => {
+      child.emit('exit', 1)
+      child.stdout.end()
+      child.stderr.end('vite: no index.html in this folder\n')
+      await new Promise(resolve => setImmediate(resolve))
+      child.emit('close', 1)
+    })
+    return child
+  }
+  const launch = gameLauncher({ command: ['node', 'run-game.mjs'], board: 'b', cacheDir: 'c', idleSeconds: 1, graceSeconds: 1, spawnChild })
+  const { ready } = launch({ path: 'D:/game', port: 0, onExit: () => { ends += 1 } })
+  await assert.rejects(ready, /^Error: The game did not start\. vite: no index\.html in this folder$/)
+  assert.equal(ends, 1)
+  // F156 (review): the seam starts the game hidden (no console window pops up, 758178e5).
+  assert.equal(given.windowsHide, true)
+})
+
+// F156 (clean-up E1): a grandchild may keep the game's streams open after it ended, so 'close' never comes: 2 s after 'exit' it ends.
+test('F156: a game that exits and never closes its streams still ends, about 2 s after its exit', { timeout: 10_000 }, async () => {
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdout: new PassThrough(), stderr: new PassThrough() })
+  let ends = 0
+  const spawnChild = () => {
+    setImmediate(() => {
+      child.stderr.write('vite: no index.html in this folder\n')
+      setImmediate(() => child.emit('exit', 1))
+    })
+    return child
+  }
+  const launch = gameLauncher({ command: ['node', 'run-game.mjs'], board: 'b', cacheDir: 'c', idleSeconds: 1, graceSeconds: 1, spawnChild })
+  const { ready } = launch({ path: 'D:/game', port: 0, onExit: () => { ends += 1 } })
+  const began = Date.now()
+  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
+  const settled = await Promise.race([ready.then(() => 'ready', error => error.message), deadline])
+  assert.equal(settled, 'The game did not start. vite: no index.html in this folder')
+  assert.ok(Date.now() - began < 4000, `ended after ${Date.now() - began} ms`)
+  assert.equal(ends, 1)
+})

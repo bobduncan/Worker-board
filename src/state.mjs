@@ -30,6 +30,7 @@ import { isClockLine } from './rounds.mjs'
 import { taskTimesOf } from './taskTimes.mjs'
 import { isFix, openBlockersOf, sinceMs, valueOf } from './work/item.mjs'
 import { planOf } from './work/stepPlan.mjs'
+import { isNoBranch } from './work/parked.mjs'
 import { heldCandidatesOf, heldOf, lastReportedOf, pickHeld, sizeOf } from './work/held.mjs'
 import { backStepsOf, checkingStepsOf, handedBackOf } from './clearOwed.mjs'
 import { planStarting, planState, withPlanWork } from './plan.mjs'
@@ -2037,7 +2038,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     const wait = waitsOnOf(item)
     const word = wait !== null && isAskedSide(wait.who) ? sideWordOf(stepWords, sideKeyOf(id, wait)) : null
     const waitsOn = word?.state === 'delivered' && Number.isFinite(word.deliveredAt) ? { ...wait, asked: `asked ${wait.who} at ${hourMinute(word.deliveredAt)}` } : wait
-    return { id, title: withoutNotes(item.head.get('Title') ?? ''), minutes: minutesOf(`about ${item.head.get('Estimate') ?? ''}`), branch: branch === undefined || branch === '-' || branch === '' || branch.toLowerCase() === 'none' ? null : branch, about: null, blockedBy, waitsOn, ...savedWith(item) }
+    return { id, title: withoutNotes(item.head.get('Title') ?? ''), minutes: minutesOf(`about ${item.head.get('Estimate') ?? ''}`), branch: isNoBranch(branch) ? null : branch, about: null, blockedBy, waitsOn, ...savedWith(item) }
   }
   // B438, the review: every step the store holds for a chat and is not finished with, with its state, oldest first.
   // Rule 15: whether every open ask under the step is held for the person's words (and there is one).

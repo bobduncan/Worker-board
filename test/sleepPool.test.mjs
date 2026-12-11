@@ -15,7 +15,7 @@ import { spec } from 'node:test/reporters'
 import { gateVerdict } from '../src/landing.mjs'
 import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
-import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet } from '../tools/sleepBound.mjs'
+import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet, threadsWords } from '../tools/sleepBound.mjs'
 import { listedReporter } from '../tools/openFilesReporter.mjs'
 import { mergedRuns, optionsOf, poolEndsLine, reportedFiles, SUMMARY_WORDS } from '../tools/orderedRun.mjs'
 import { fencedRun, fileTimes, ORDERED_RUN, runTests, slotsOf, threadsOf } from '../tools/test.mjs'
@@ -465,9 +465,28 @@ test('a file\'s threads: its run\'s busy threads less the mean of the idle looks
   assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0.4), look(0.6)] }), { threads: 0.5 })
   // Never clamped: a busy idle look must not make a file look quiet.
   assert.deepEqual(fileThreads({ busy: 6_000, wallMs: 60_000, idle: [look(0.3), look(0.5)] }), { why: 'a reading of -0.30 threads' })
-  // The PC's own load moved by more than MOST_THREADS (0.5) between the looks: not measured. Exactly 0.5 apart is measured.
-  assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.75)] }), { why: 'the idle looks differ by 0.75 threads' })
+  // The PC's own load moved by more than MOST_THREADS (0.5) between the looks, and even the bound from the quieter look is over it: not
+  // measured. Exactly 0.5 apart is measured.
+  assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.75)] }), { why: 'the idle looks differ by 0.75 threads, and the bound from the quieter look is 1.00, over 0.5' })
   assert.deepEqual(fileThreads({ busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.5)] }), { threads: 0.75 })
+})
+
+test('F152: looks far apart still give a bound: the run less the QUIETER look, listed when it is at most MOST_THREADS, and said as a bound', () => {
+  const look = (threads) => ({ busy: threads * 20_000, ms: 20_000 })
+  // oldLimitBoard, 2026-12-10: three runs whose looks differed by 0.68, 4.11 and 1.66 threads were never measured.
+  const apart = { busy: 30_000, wallMs: 60_000, idle: [look(1.2), look(0.1)] }
+  assert.deepEqual(fileThreads(apart), { threads: 0.4, bound: true }, 'run 0.5 less the quieter look 0.1; the louder one would give a negative reading')
+  // At exactly MOST_THREADS the bound is listed; over it, not.
+  assert.deepEqual(fileThreads({ busy: 36_000, wallMs: 60_000, idle: [look(0.1), look(1.2)] }), { threads: 0.5, bound: true })
+  assert.deepEqual(fileThreads({ busy: 37_200, wallMs: 60_000, idle: [look(0.1), look(1.2)] }).why, 'the idle looks differ by 1.10 threads, and the bound from the quieter look is 0.52, over 0.5')
+  // A run quieter than both looks breaks the bound's own condition: no measurement.
+  assert.deepEqual(fileThreads({ busy: 3_000, wallMs: 60_000, idle: [look(0.3), look(1.0)] }), { why: 'a reading of -0.25 threads' })
+  // The line: a bound never reads as a measure; the run's busy threads and both looks stand beside it.
+  assert.equal(threadsWords({ ...apart, reading: fileThreads(apart) }), '≤ 0.40 threads (bound from the quieter look; run 0.50, idle looks 1.20 and 0.10)')
+  const close = { busy: 60_000, wallMs: 60_000, idle: [look(0.4), look(0.6)] }
+  assert.equal(threadsWords({ ...close, reading: fileThreads(close) }), '0.50 threads (run 1.00, idle looks 0.40 and 0.60)')
+  const far = { busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.75)] }
+  assert.equal(threadsWords({ ...far, reading: fileThreads(far) }), 'not measured (the idle looks differ by 0.75 threads, and the bound from the quieter look is 1.00, over 0.5; run 1.00, idle looks 0.00 and 0.75)')
 })
 
 test('a measurement takes today\'s strict set, or the named files of it; a named file outside it is refused', () => {

@@ -177,6 +177,7 @@ import { absentAs, readKept, sweepBeside, writeAtomic, writeUnflushed } from './
 import { claimUntilWritten } from './src/bridgeClaim.mjs'
 import { afterError, failingLine, fileLog, loopRecord, settleWithin } from './src/loops.mjs'
 import { fileHolders } from './src/work/holders.mjs'
+import { isNoBranch } from './src/work/noBranch.mjs'
 
 // F24b (2026-11-14, chat 1's diagnosis): a chat's mod (re)started the board and Windows handed the chat's CPU "Low" on to it: Idle
 // priority on two cores that carry a hundred processes, so the board's thread got no CPU at all (the page in 8-11 s, /api/state in 30 s).
@@ -238,6 +239,40 @@ const TICK_MS = Number(process.env.WORKER_BOARD_TICK_MS) > 0 ? Number(process.en
  */
 const READ_DELAY_MS = Number(process.env.WORKER_BOARD_READ_DELAY_MS) > 0 ? Number(process.env.WORKER_BOARD_READ_DELAY_MS) : 0
 const slowRead = () => (READ_DELAY_MS > 0 ? new Promise(done => setTimeout(done, READ_DELAY_MS)) : undefined)
+/** F156: how long a test's hold (below) may last before it fails loudly, and how often it looks at its file. */
+const HOLD_CAP_MS = 60_000
+const HOLD_LOOK_MS = 20
+/** F156: the exit code of a board whose leave hold was never let go: not START_ANEW, so its keeper and the test see the failure. */
+const LEAVE_HOLD_FAILED = 1
+/** F156: true once `file` is gone; false when it is still there after HOLD_CAP_MS. */
+const heldUntilGone = async file => {
+  for (const end = performance.now() + HOLD_CAP_MS; existsSync(file);) {
+    if (performance.now() >= end) return false
+    await new Promise(done => setTimeout(done, HOLD_LOOK_MS))
+  }
+  return true
+}
+/**
+ * F156: a test's hold on the board's whole read of its state: while the file WORKER_BOARD_READ_HOLD names is there, a read
+ * waits, so a read the test started is still under way when its next call arrives, however busy the PC is (a fixed delay was
+ * outrun under load). It throws after HOLD_CAP_MS. Unset (none) on a real board: it does nothing at all.
+ */
+const READ_HOLD = process.env.WORKER_BOARD_READ_HOLD ?? ''
+const readHold = async () => {
+  if (READ_HOLD === '') return
+  if (!await heldUntilGone(READ_HOLD)) throw new Error(`F156: the read hold was never let go (${READ_HOLD} is still there after ${HOLD_CAP_MS / 1000} s)`)
+}
+/**
+ * F156: a test's hold on the board's exit once it leaves (a restart or a shut down): while the file WORKER_BOARD_LEAVE_HOLD
+ * names is there, the board keeps answering `leaving`, so a test on a busy PC sees that state before the board ends. After
+ * HOLD_CAP_MS it says so and ends with LEAVE_HOLD_FAILED. Unset (none) on a real board: it does nothing at all.
+ */
+const LEAVE_HOLD = process.env.WORKER_BOARD_LEAVE_HOLD ?? ''
+const leaveHold = async () => {
+  if (LEAVE_HOLD === '' || await heldUntilGone(LEAVE_HOLD)) return
+  console.log(`F156: the leave hold was never let go (${LEAVE_HOLD} is still there after ${HOLD_CAP_MS / 1000} s); the board ends with ${LEAVE_HOLD_FAILED}.`)
+  process.exit(LEAVE_HOLD_FAILED)
+}
 /**
  * B934: a test's state rebuild that holds the event loop this long (as the stalls of 2026-11-02 did, X93), so a copy of the
  * board shows end to end that its stall log names the rebuild. 0 (none) on a real board.
@@ -409,6 +444,7 @@ export function awayBackRoutes(keeper) {
 /**
  * The server, not yet listening. Handed in, so the tests need no real files:
  *   `getState()`       the `/api/state` object
+ *   `versionLight()`   B1771: `{ version: { commit, since, canRestart }, unread }`, what the process knows of itself without a state build (`GET /api/version`)
  *   `stateSent(ms)`    B1579: how long the state's JSON took (the rebuild marks)
  *   `step(key)`        light state: one step's full row of the backlog by its key (B12), as the state had it before it
  *                      went light; null for a key the board does not hold
@@ -433,7 +469,7 @@ export function awayBackRoutes(keeper) {
  *   `heardActive(h)`   signals change 5: the X-Board-Active header of the page's poll of /api/state (null when none)
  */
 export function createBoard({
-  token, getState, stateSent = () => {}, say, picture = async () => null, demo = async () => null, gameFile = async () => null, publicDir = join(HERE, 'public'),
+  token, getState, versionLight = null, stateSent = () => {}, say, picture = async () => null, demo = async () => null, gameFile = async () => null, publicDir = join(HERE, 'public'),
   game = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   bridgeKey = null, take = async () => ({ ok: false, status: 404, why: 'Not here.' }), typed = async () => ({ ok: false, status: 404, why: 'Not here.' }),
   report = async () => ({ ok: false, status: 404, why: 'Not here.' }),
@@ -703,6 +739,13 @@ export function createBoard({
     req.resume()
     if (req.method !== 'GET') return refuse(res, 405, 'Only GET.')
 
+    // B1771: the light version read (tools/land.ps1's come-back check): the running process's own commit, since and canRestart, and the files
+    // it could not read at its start (`board.unread`, as /api/state says them): nothing here builds the state, so it answers while the first
+    // build is still slow under load. Same guard as /api/state.
+    if (pathname === '/api/version') {
+      if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
+      return versionLight === null ? refuse(res, 404, 'No light version read on this board.') : json(res, versionLight())
+    }
     if (pathname === '/api/state') {
       if (!mayUse) return refuse(res, 403, 'Only the board\'s own page may read.')
       // Signals change 5: the poll says whether the person is busy on the page; the self-updater waits for that.
@@ -886,6 +929,23 @@ const parses = text => {
 }
 
 async function main(args) {
+  // F157 (testOwner's orphan board): a board its keeper runs (a channel to it: B142's canRestart, the same test as before) ends with
+  // its keeper. Node says 'disconnect' once: the listener is in place before the first await and before the first word to the
+  // keeper, and a channel already gone by now (the keeper ended while this file loaded) ends the board at once. Before, the
+  // listener came after the start's awaits, so a keeper that ended in that time left a board with no keeper. No board is meant to
+  // outlive its keeper (on Windows the keeper's board is in its job and ends with it anyway): a restart, the watcher and land.ps1
+  // each start a new keeper.
+  const canRestart = typeof process.send === 'function'
+  if (canRestart) {
+    if (!process.connected) process.exit(0)
+    process.on('disconnect', () => process.exit(0))
+  }
+  // F157 (keeperGone.test, a keeper gone at once): a word into a channel the keeper has just closed failed with EPIPE, and with
+  // no callback node threw it: the board crashed (1) instead of ending (0). Every word to the keeper goes through here: none
+  // once the channel is gone, and a failed one is left to 'disconnect', which ends the board.
+  const toKeeper = message => {
+    if (process.connected) process.send(message, () => {})
+  }
   const isDemo = args.includes('--demo')
   // Signals change 5 (2026-11-02): the page's token the keeper kept from the board before, taken out of the env first, before
   // anything is started (git, a game, a chat), so it goes no further than this process. A board its keeper started again
@@ -895,7 +955,7 @@ async function main(args) {
   const handed = keptStart({ token: process.env.WORKER_BOARD_TOKEN ?? '', key: process.env.WORKER_BOARD_KEY ?? '' })
   delete process.env.WORKER_BOARD_TOKEN
   const pageToken = handed.token ?? randomBytes(32).toString('hex')
-  process.send?.({ token: pageToken })
+  toKeeper({ token: pageToken })
   // B127: a new copy of the board makes its settings file and stops, to have its paths filled in. The demo needs none.
   const made = isDemo ? null : await firstStart(join(HERE, 'config.json'), join(HERE, 'examples', 'config.json'))
   if (made !== null) {
@@ -1075,7 +1135,7 @@ async function main(args) {
   const keptKey = process.env.WORKER_BOARD_KEY ?? ''
   delete process.env.WORKER_BOARD_KEY
   const bridgeKey = isDemo || isShowOnly ? null : /^[0-9a-f]{64}$/.test(keptKey) ? keptKey : randomBytes(32).toString('hex')
-  if (bridgeKey !== null) process.send?.({ key: bridgeKey })
+  if (bridgeKey !== null) toKeeper({ key: bridgeKey })
 
   // B482, B488: one board process per project runs the loops (the reconciler, the look with its rounds, refine lines and
   // wakes, the outbox, the list): the one that holds this lock. A second process on the project (another --port) serves
@@ -2294,7 +2354,8 @@ async function main(args) {
     const commit = /^[0-9a-f]{4,40}$/i.test(String(body.commit ?? '')) ? String(body.commit) : checkpointOf(item)?.commit ?? null
     if (item === null || commit === null || !/^[0-9a-f]{4,40}$/i.test(commit)) return null
     const branch = item.head.get('Branch') ?? null
-    const named = typeof branch === 'string' && !['', '-', 'none'].includes(branch.toLowerCase()) ? branch : null
+    // B1833: the one no-branch rule (src/work/noBranch.mjs), so ' none ' or 'None ' is no branch here either.
+    const named = isNoBranch(branch) ? null : String(branch).trim()
     // Chat 1's re-check of the combo (2026-11-30): one git lookup (`remoteBranchesOf`) answers both: on the step's branch of a remote
     // (`pushed`), and on the repository's base already (`onMain`: the branch landed and was removed, or a branch not pushed yet whose
     // start is the base's). No repository knows the commit: not pushed, not on main.
@@ -2540,13 +2601,13 @@ async function main(args) {
   const offSince = Number.isFinite(lastAlive) && startedAt - lastAlive > 3 * 60_000 ? lastAlive : null
 
   // B142: the version this board runs (the commit its folder was on when it started), and whether the folder holds
-  // a newer one. A board its keeper runs can be started anew from its page; it ends when its keeper is gone.
-  const canRestart = typeof process.send === 'function'
-  // A second way out: on Windows the keeper's board is not detached, so libuv's kill-on-close job already ends it with its
-  // keeper. This line is needed only for a detached board or off Windows (test-boards-end: no test tells the two apart).
-  if (canRestart) process.on('disconnect', () => process.exit(0))
+  // a newer one. A board its keeper runs (canRestart, at main's top) can be started anew from its page; it ends when its keeper
+  // is gone (main's top, F157).
   const running = (await gitRunner()(['-C', HERE, 'rev-parse', '--short', 'HEAD']))?.trim() || null
   const versionNow = cached(() => readVersion(gitRunner(), HERE, running), VERSION_MS)
+  // B1771: what the running process knows of itself from its start, with no git call and no state build: the one place both /api/state's
+  // `version` and the light /api/version (the go-live's come-back check) take their commit, since and canRestart from.
+  const versionOwn = () => ({ commit: running, since: startedAt, canRestart })
   // B454: a new server version is started by the board itself at a safe moment (src/selfUpdate.mjs): what it waits for
   // is shown on the page's note; the calls of the chats being answered now and the last chat log asked for are counted here.
   const selfUpdate = selfUpdater({ now: clock })
@@ -2975,6 +3036,8 @@ async function main(args) {
     rebuilds += 1
     if (READ_LOG !== '') appendFileSync(READ_LOG, `${Date.now()}\n`)
     await slowRead()
+    // F156: a test's hold, so its read is surely still under way (nothing on a real board).
+    await readHold()
     blockRead()
     // B1579 (X93): the loop hands in small facts (src/stateBuild.mjs); the sources are read where the state is built, in its thread.
     const given = await readRaw(mark)
@@ -4059,6 +4122,8 @@ async function main(args) {
       // and a second before it ends (in parallel with the wait above, not after it).
       const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
       if (wait > 0) await new Promise(done => setTimeout(done, wait))
+      // F156: a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
+      await leaveHold()
       process.exit(START_ANEW)
     } }
   }
@@ -4088,6 +4153,8 @@ async function main(args) {
     // The page sees `leaving` once before the board ends, as for a restart (Gap 2 of the live proof).
     const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
     if (wait > 0) await new Promise(done => setTimeout(done, wait))
+    // F156: as for a restart, a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
+    await leaveHold()
     stopBy = 'command'
     process.exit(0)
   }
@@ -4112,6 +4179,7 @@ async function main(args) {
     token: pageToken,
     // B319: the demo is no project's.
     project: isDemo ? '' : home ?? '',
+    versionLight: () => ({ version: versionOwn(), unread: owedNow() }),
     getState: async () => {
       const { project, ...state } = await readState()
       const design = designState({
@@ -4161,7 +4229,7 @@ async function main(args) {
       // the supervisor's own view of this moment, so a card's "Not picked up" and rule 8's alarm read one function.
       const { waits, asOf: waitsAsOf } = await waitsNow(state, stored ?? (workDir === null ? undefined : await work()), supervised)
       // Light state (2026-10-31): the finished steps go light to the page (src/state.mjs lightState); `step` gives one whole.
-      return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { commit: running, since: startedAt, ...(await versionNow()), canRestart, selfUpdate: updateShown },
+      return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { ...versionOwn(), ...(await versionNow()), selfUpdate: updateShown },
         // Signals change 1: the board's own clock, its work loop's last run, a restart on its way, and why it was off.
         board: { ...boardView({ now: clock(), startedAt, aliveAt: store.aliveAt?.() ?? null, leaving, waiting: updateShown?.state === 'waiting' ? updateShown : null, lastStop: lastStopOf(store.startedGap ?? null, startedAt) }), unread: owedNow() }, mod: await modNow(),
         // Shut down: the shutdown on its way (`{ at, until, isNow }`), and whether this board can be shut down from the page.
@@ -5533,7 +5601,7 @@ async function main(args) {
   held.serve(server)
   void (async () => {
     isUp = true
-    process.send?.({ up: true })
+    toKeeper({ up: true })
     // F10: when this board started (data/started.json), for the watcher's reading of a stop sign (src/boardWatcher.mjs).
     if (!isDemo && historyFrom === undefined) void writeUnflushed(join(HERE, 'data', 'started.json'), JSON.stringify({ at: startedAt, pid: process.pid })).catch(error => loops.failed('started-file', error))
     // B529: the loops' first owner finishes the open chat logs; one that gains the loops later does it then.

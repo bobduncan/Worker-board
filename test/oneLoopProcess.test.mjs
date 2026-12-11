@@ -190,7 +190,18 @@ test('two board processes on one project: each line goes out once, and the other
   const [mine, other] = holder.pid === first.child.pid ? [first, second] : [second, first]
   const otherPort = other === first ? one : two
   assert.equal(holder.pid, mine.child.pid)
-  assert.match(other.out(), /Another board process of this project runs the loops/)
+  // F159 (B1866's gate, chat 1): at a start beside another, the other's start line is one of two sentences, both right. B1862's
+  // loopNoWhy names "another board process" only while loopGate's heldByOther is true, which it reads only once the winner's claim
+  // has landed; under load the other's first look may come before that, and its no is then its own "not yet, try again". What
+  // the person meets is the page's 409, which names the holder's port: checked below. Any third line about the loops fails.
+  const START_LINES = [
+    'Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.',
+    'This board does not run its loops yet: try again in a moment.',
+  ]
+  // (The folders' lines name the test's folder, board-loops-*: not about the loops.)
+  const loopLines = other.out().split(/\r?\n/).filter(line => line.includes('loops') && !line.includes(dir))
+  assert.equal(loopLines.length, 1, `one start line about the loops: ${other.out()}`)
+  assert.ok(START_LINES.includes(loopLines[0]), `the start line is one of the two: ${loopLines[0]}`)
   // Everything the loops do has had its turns in both processes by now (the reconciler's refresh is 5 s).
   await wait(11_000)
   assert.equal((await sent(isRound)).length, 1, 'the round went out once')

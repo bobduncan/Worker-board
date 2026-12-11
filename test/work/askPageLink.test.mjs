@@ -112,3 +112,20 @@ test('checkGame: a branch\'s game may name a page of the game\'s list, nothing e
   assert.equal(checkGame({ item: 'branch', branch: 'b1-sound', action: 'start', page: 'toString' }, state).ok, false)
   assert.deepEqual(checkGame({ item: 'branch', branch: 'main', action: 'start' }, state), { ok: true, action: 'start', branch: 'main', path: 'C:\game' })
 })
+
+// B1833 (chat 1's delta check, 2 and 4): a step taken with no branch (outside-git work: Branch none, or None) plays main, never a
+// branch named "none" that no game folder is on.
+for (const none of ['none', 'None']) {
+  test(`B1833: an ask naming the sound board under a step taken with branch ${none} plays main`, async () => {
+    const { dir, board } = await fresh()
+    try {
+      await board({ action: 'take', minutes: 30, id: 'B1', branch: none })
+      const made = await board({ action: 'ask', of: 'B1', kind: 'do', title: 'Pick the best sound', text: 'Open the sound board and pick one.' })
+      assert.equal(made.ok, true, made.why)
+      assert.match(made.result.text, /#play=main&page=soundboard\)/)
+      assert.deepEqual((await readStore(dir)).items.get('Q1').sections.get('Play'), ['main&page=soundboard'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+}

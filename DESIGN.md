@@ -1222,6 +1222,15 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
   - *A figure counts for its own window:* until the reset it names, else one a figure of the same account named for that window,
     else one window's length after it was read (5 hours, 7 days; `WINDOW_MS`). After that there is no reading and nothing stops
     the work by it. A reset older than a figure says nothing of it.
+  - *A sample just after a reset (B1869, F158: the app wrote its old 100% 0.4 s after the 14:20 reset of 2026-12-10, and the stop
+    word went out):* a figure that names no reset of its own, taken less than `RESET_SETTLE_MS` (5 s) after a reset that a figure of
+    the same account named, counts for the window that ended there (`limitOf`'s `endOf`; both windows). In its first minute a sample
+    has no account yet: the account the board sees now stands in when it was seen without a gap since the sample or before (`seenAs`,
+    kept with the reading, so a restart keeps it); another account never matches. Accepted gaps (chat 1's delta checks): a switch to
+    account B around A's reset while the board still shows A (its account read is cached a few seconds, and an unread read is kept for
+    a minute) tags B's sample as A's (the old window) until B's next figure; and a board start or a read gap between the stale sample
+    and the first build that reads it gives the sample no account (the board sees the app only from the start or the gap's end), so
+    its stop stays until the next usage lookup (about 2 min), as before this rule.
   - *Whose reading:* the lookups name no account, so the board reads which one the app is on (`appAccount.mjs` `seenNext`: the
     app's `lastKnownAccountUuid` as a 12-digit key, never the id, with since when it was seen without a gap). A reading is that
     account's only when the app was on it from a minute before it until a minute after (`SETTLE_MS`: the app writes a switch some
@@ -1863,7 +1872,7 @@ Decided on 2026-10-12:
 | Readers | Turn each source into plain data: the app's chats, the workers' plan lines, the transcripts' tails, the backlog, the working folders. The formats are in `BRIEF.md` under "Sources" | the files only |
 | State | Decides per chat: working, waiting for you, free, unknown (the table in `BRIEF.md`). The transcript decides whether a chat is busy; a worker's own line never does | readers |
 | History | Once a minute, records what changed per chat in `data/history.jsonl` (in the person's pause also whether its status was Paused, B1646; such a line is no worked time, B1651). Gives the start of a task, its first estimate, time worked against time waiting, and the timeline | state |
-| Server | `127.0.0.1:4310`, serves the page, `GET /api/state`, and the chat box's endpoints. Node, no dependencies | all above |
+| Server | `127.0.0.1:4310`, serves the page, `GET /api/state` (B1771: and the light `GET /api/version`, the go-live's come-back read), and the chat box's endpoints. Node, no dependencies | all above |
 | Page | Workers, For you, Queue, Working folders, Today, Advice, and the chat dock. Asks for the state every 30 seconds | server |
 | Bridge | Delivers what is typed on the board into the main chat. Lives in the existing `workers` mod (called `folder-branches` until 0.26.0) | server, the mod |
 
@@ -2135,7 +2144,8 @@ as a shadow of the backlog; B301 removed the shadow (below): the store is the on
   B580: a branch named at the take that no repository has or ever had (every repository answered, none has a trace)
   counts as no branch of its own, so such a step is checked by its files too; a git that does not answer never does. The
   review of B363: work merged on a repository's base branch itself passes without "branch gone" ("worked on main
-  itself"). Worktree clean-up (2026-10-24): the check also confirms that no worktree of the step is left: none of
+  itself"). B1833: a step with no branch of its own (Branch none, None, `-` or empty: src/work/noBranch.mjs) whose merged
+  commit a repository holds passes with "worked with no branch of its own", never "branch gone". Worktree clean-up (2026-10-24): the check also confirms that no worktree of the step is left: none of
   that repository on the step's branch, none of a repository the board knows named for the step (its id as a whole in
   the folder's name, `game-b12`), and no folder of one in the project folder (empty, or holding a `.git` file, or named
   `<repository's folder>-...`); a result check's own `check-b<id>` folders are left to `checked`. Each leftover is one
@@ -7105,7 +7115,7 @@ makes the outcome: each fact is `pass`, `warn`, `back` or `fail` (`ACTIONS`), an
 
 | Kind | Told by | Evidence that proves it finished | What the report names | Short evidence: the board's action |
 |---|---|---|---|---|
-| `merged` | a `merged` commit a repository the board knows holds (several commits: each in its repository) | in every repository of the commits: its base equals its remote, the step's branch is gone (local and remote), no worktree of the step left; a result | the commit(s) in `merged` (one per repository, space between), what the person gets | base differs from its remote: **fail** (the repair `base-equal` checks again by itself once equal); branch or worktree left, a named commit no repository holds: **back**; git silent: **fail** |
+| `merged` | a `merged` commit a repository the board knows holds (several commits: each in its repository) | in every repository of the commits: its base equals its remote, the step's branch is gone (local and remote; a step with none: "worked with no branch of its own", B1833), no worktree of the step left; a result | the commit(s) in `merged` (one per repository, space between), what the person gets | base differs from its remote: **fail** (the repair `base-equal` checks again by itself once equal); branch or worktree left, a named commit no repository holds: **back**; git silent: **fail** |
 | `branch` | no commit named; the step's branch is, or was (reflog, remote), in one repository, and merged | as `merged`, in that repository | what the person gets (the commit is better) | as `merged` |
 | `unmerged` | the step's own branch, or a branch whose commits name the step, or one that adds the files the report names, is not merged into its base | none: it is not finished | - | **back**: "not merged: Your work for B<id> is on branch <name> (<n> commits) but not on <base>: merge it into <base>, then report again." (the repair `merged-now` checks again by itself once the branch is merged or gone) |
 | `outside` | no branch of its own (none, the base, or one no repository ever had: B580), no commit a repository holds, and a file it names is there outside every repository | a file the result or Touches names is there, outside every repository | `merged` none; the files by their paths in the project | none there, a file in a repository, no file named: **back**; a Touches path or a path in the prose not there beside one that is: **warn** |
@@ -9677,8 +9687,8 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   a message each way. Its code is `runChild` as text (`eval`), so a landing's newer code never loads into a running board. A thread that
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
-  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner` and `powershell` start git and
-  PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner`, `powershell` and the carry
+  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; a child's stdin is no pipe unless its job has input (`input`, as the carry's git may have), and then a pipe that is ended right after that input (F156), so a git that would ask reads the end and fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
@@ -9686,9 +9696,12 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   limit, against 4 when all started at once), and sync reads the outbox just before its rules, after the looks. Still starting on
   the loop: the CPU keeper's listing every refresh (through `powershell`, in-process). Git and PowerShell starters with code of their
   own (not through `runChild`): server.mjs `gitOf` (the board's own git), src/codex.mjs (its PowerShell look-up), src/work/worktrees.mjs
-  `gitWrite` (a leftover's clean-up, a sync repair), src/supervisor/browsers.mjs (a leaked browser's close, a sync repair),
-  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat), src/carry/git.mjs (the carry's git),
-  src/providers/elevenlabs-key.mjs (reg).
+  `gitWrite` (a leftover's clean-up, a sync repair),
+  src/work/holders.mjs (who holds a file), src/keeperStart.mjs (the keeper's start and netstat),
+  src/providers/elevenlabs-key.mjs (reg). F156: src/supervisor/browsers.mjs `powershell` (a leaked browser's close), src/goliveRunner.mjs
+  `gitCall`, src/newProject.mjs `runOnce` and src/dayRecap.mjs `callClaude` run in-process through `runHere` (an answer at 'close'; a cut
+  is an error, never a clean code 0); src/codex.mjs `makePicture` and src/games.mjs `gameLauncher` keep their own child (it is stopped
+  or read while it runs) and read its end at 'close', 2 s after 'exit' at the latest.
 - **One rule per turn** (src/supervisor/loop.mjs `runRulesApart`): the repair and watch rules run one per turn of the loop (`setImmediate`
   between them), the same rules over the same frozen view in the same order, so the same findings, failures and states as `runRules`.
 - **Sync's marks** (src/rebuildMarks.mjs `job('sync')`): the view's build, each rule (`watch rule <id>`, `repair rule <id>`) and the memory
@@ -9845,7 +9858,7 @@ person's go (the script grants no right; a landing is never done by hand). **Run
 tool's `run_in_background`) and wait for its notice: the gate takes about ten minutes and a chat's foreground call dies after two to
 ten, which cuts the landing in half (no `finally` runs). What a cut one leaves is swept by the next run, below. B1721: a board
 counts as back only once it answers with the commit AND has read its messages (`board.unread` empty in /api/state; "A start that
-can't read its messages", point 9), for the landing and its rollback alike.
+can't read its messages", point 9), for the landing and its rollback alike; B1771: it is read from the light `GET /api/version`, then one full state read ("Restart and verify", below).
 
     powershell -NoProfile -ExecutionPolicy Bypass -File "<the main checkout>/tools/land.ps1" <branch> [-Cold] [-By "<chat>"]
 
@@ -9976,8 +9989,16 @@ can't read its messages", point 9), for the landing and its rollback alike.
   the stop and the start of its own self-update (2026-11-05 22:03: 4310 was found "not answering" and started while it came
   back by itself): it gets the come-back time (90 s) to answer first, and one that then runs the new commit counts as
   restarted; only a board that stays silent is started with `node start-board.mjs`.
-  A board counts as landed when it answers `/api/state` with `version.commit` equal to its folder's head (short or full, by
-  prefix) within 90 s.
+  A board counts as landed when it answers with `version.commit` equal to its folder's head (short or full, by prefix) within 90 s.
+  B1771: the commit is read with the light `GET /api/version` (`{ version: { commit, since, canRestart }, unread }`: what the running
+  process knows of itself, from the one function `versionOwn` that `/api/state`'s `version` takes them from too; no state build, the
+  page's token only), because a fresh main board under load serves calls but can't build its first state in the 10 s a poll waited
+  (three rollbacks of a good board in ~240 landings: 2026-11-14, 11-20, 12-05). Once the commit matches and nothing is unread, ONE full
+  `/api/state` read must answer too, with a per-call limit of 60 s, never past the 90 s come-back deadline (`Read-BoardState`): a board
+  that answers its version but never builds its state is rolled back ("came back with <commit> but built no state within 90 s"). An
+  older board (a 404 on `/api/version`: before the restart the boards run the old code, and a rollback may restart older code) is read
+  from `/api/state` with 10 s as before, and the log says "has no light version read". `Get-BoardVersion` stays the one reader of every
+  caller (`via`: `version` or `state`).
 - **Rollback**: a board that does not come back gets ONE revert commit on main whose tree is the old head's
   (`git commit-tree <before>^{tree} -p <after>`), fast-forwarded here, the trial copy and both boards restarted on the LOCAL revert
   first, and the revert pushed LAST (no force: the remote keeps the landing in its history). A push that fails leaves the boards
@@ -10683,7 +10704,26 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   explicit `--data`, so a rehearsal on scratch roots never becomes the live defaults; it keeps the Drive folder and the keep set
   from their last use and the last sync (kind, time, branch, commit, the blob ids written).
 - **Git** (src/carry/git.mjs): one runner (`--no-optional-locks`, `-c gc.auto=0`, no prompts, hidden, 20 s local, 60 s remote,
-  more per 100 KB for a push); the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
+  more per 100 KB for a push), on spawnThread.mjs `runChild` (`runHere`): it answers at the child's close, and a call cut for its time or
+  output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
+  the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
+  code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
+  is "not set"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's `config --get remote.origin.url` code 1 is "no origin",
+  in any language; `merge-base --is-ancestor` code 1 is "not a fast-forward"). Commits not on origin: whether an upstream is set is
+  asked first (`config --get branch.<b>.merge`); with one, `@{u}` must answer (a broken tracking ref stops the save); with none, or on a
+  detached HEAD, HEAD counts against origin/main (a gone upstream, set but pruned, stops the save with words naming the branch, its upstream and `git branch --unset-upstream`
+  or `git branch -u origin/<branch>`). A count (`rev-list --count base..branch`) whose base is not there (no origin/main) counts the
+  branch's commits that no remote has (`--not --remotes`), so a step branch with unpushed commits is pushed, never skipped as "nothing
+  to push"; its rule says "on no remote (no origin/main)". With no remote at all (one check, `config --get-regexp ^remote\..*\.url$`,
+  code 1 = none) nothing counts: no unpushed main, no step-branch push planned, as there is nowhere to push to. A cut call is named by its subcommand, past the `-c` pairs. The data clone's own `core.autocrlf` and
+  `core.excludesFile` are checked. The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here");
+  "deleted" is readIfThere's one rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load does
+  every read (the carried config, this PC's config.json, the user settings, the files it backs up) before the backup folder is made or
+  anything is written, and reads the user settings again just before writing them (a change made in between is merged again from the
+  new text, never written over); the backed-up user settings are in backup.json, so --undo puts them back; config.json is backed up whenever it is written; a failed identity look after a finished load is a warning.
+  Save writes its record as soon as the data push is confirmed, before the step branches' pushes. The anonymous-read check fails
+  closed: code 0 public, 128 "private, or not reachable from here" (git gives the same code for a login asked and for no network, in the
+  PC's language: a remote this PC cannot reach takes no push either), anything else stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
   kind, else a fresh orphan: the plan's order, a final dry run, a practice save, then the final save, never makes a branch twice). A
@@ -11943,6 +11983,21 @@ Tests: test/namedTests.test.mjs replays the 15 refusals on their own commits (th
 names only server.mjs, nor where awayBackCard (twice) or carryGit failed while naming nothing changed), the name rule, the helpers (in
 fixtures/ too), the folder rule, the readers, the hubs with their rare words, and the command with a rename.
 
+**Part 2: one mutant per behaviour point** (chat 1's go on the plan, 2026-12-10). Of the brief's 6 failed first checks, 2 failed on
+"tests do not bite" (B1714, B1640): a point whose bite the builder never tried alone. No code and no new point; the B527 rule grows:
+- **The builder** (roles/worker.md, the Tests bite rule): on a step with agreed points, one mutant per point that changes behaviour
+  (no look, doc or ask point), in the step's one queue run; one result line each, `Tests bite: <the point's first words> · <what was
+  undone in a copy> → <the assertion that failed>`, or `· none (<why>)` for a point no test can fail. Lines that would pass the
+  result's 2000 characters go to the project folder's `logs/b<id>-bite.txt`, and the result keeps one line,
+  `Tests bite: <n> behaviour points, each in logs/b<id>-bite.txt → all caught` (or `→ <k> survived: ...`).
+- **The checker** (the Quality Assurance task, step 1): starts from those lines, repeats any it doubts, and makes its own for a
+  behaviour point with none or a weak one; a surviving mutant stays a `fail:` point.
+- **One place:** the form stands in roles/worker.md only; roles/protocol.md points to it. src/work/check.mjs `hasBite` already reads
+  every form with an arrow (a `none (<why>)` line alone does not count, so a step whose points no test can fail still gets the
+  board's warning), and `BITE_LINE`, the warning's example, stays the form for a change without points.
+Test: test/work/check.test.mjs (the worker's role holds the per-point form and the logs line; the protocol points to it and no
+longer holds the form).
+
 ## Low's end: a test run that is going keeps its Full fence (2026-11-30, chat 4's find, chat 1's word)
 
 A heavy run fences itself at its start (S5), so the board's Full passes leave its tree alone (S8, `fenceableKeys`). The restore passes
@@ -13093,7 +13148,10 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
   file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
   file's run alone, less the idle look of 20 s before it; a second look after it (the next file's before-look). Looks further apart than 0.5
-  of a thread, or a negative reading, mean not measured (no clamp): the old entry stays. Sleep-bound: passed, 20 s or longer, 0.5 of a
+  of a thread give only a bound (F152, chat 1, 2026-12-10: oldLimitBoard's looks differed by 0.68, 4.11 and 1.66 in three runs): the run's
+  busy threads less the QUIETER look, a bound only if the PC's own load during the run was not below both looks; the line says `≤ X threads
+  (bound from the quieter look; run R, idle looks A and B)`, never a measure, and the file counts as at most X. A bound over 0.5, or a
+  negative reading, mean not measured (no clamp): the old entry stays. Each line names the run's busy threads and both looks. Sleep-bound: passed, 20 s or longer, 0.5 of a
   thread or less. Each entry keeps the file's hash, wall and CPU seconds, threads, date, time (`measuredAt`) and its band (10th to 90th
   percentile in the gates). An old entry stays only while its file is in today's strict set; one that left it is dropped, with the line
   `left the strict set: dropped <file>` (it could never be measured again; chat 1, 2026-12-08). The run logs go to one fixed folder in Temp
@@ -13149,3 +13207,36 @@ Five small remarks from core reviews, each done or crossed out here:
    `lateMs`, the running time since it went late; past UNKNOWN_ATTENTION_MS the status carries `attention`, and one rule (board.js
    `isLateStatus`, from laneStatus's tone) draws it amber on the lane pill, the simple view's row and the Workers panel; the Workers pane's
    tone follows the flag. A worker that stops reporting reads Unknown, one whose chat does not run reads Not running, as before.
+## F160: a picture shot that gets no answer starts over once (2026-12-10, chat 2; chat 1's go on the cause and the plan)
+
+The gates of 2026-12-10 11:31 (B1811) and 16:03 (F154 part 2) were refused by test/evidence.test.mjs, "it renders" (409 gate runs:
+median 7.9 s, p90 17.8 s; these two 73-74 s): its second shot ended "No picture: The browser went away or took too long". It ended at
+the screenshot line, so the page had loaded and been laid out, and the connection closed while Page.captureScreenshot waited. The time,
+one shot plus a start plus 60 s twice, is the shot's own limit (`timeoutMs`, counted from the DevTools connection since F149b), not a
+browser that died. About one shot in 400 under a gate's load gets no screenshot answer.
+- **Named** (tools/evidence.mjs shootOnce): the error says what was waited for and who ended it, "`<call>` took too long: no answer
+  within the shot's N s" (the shot's limit, `stalled`) or "The browser closed the connection while `<call>` waited". A call made after
+  the connection ended is answered at once with that reason (before, it waited forever: a closed socket sends nothing).
+- **Once more** (shootPage): a stalled shot starts over once through the same start (shootOnce, F149b's start with its own retry), in
+  a fresh folder with a fresh browser. The first browser has ended (its tree, and any process of its profile) and its folder is gone
+  by then: the end every shot has. A page that cannot be laid out, a browser that closed the connection or one that did not start is
+  not tried again. Every check of the picture stays.
+- **The first stall stays** (chat 1's review, .claude/plans/review-f160-2026-12-10.md, 3): a picture after a second try answers
+  `retried`, "a second try ran after the first: <its error>" (tools/evidence.mjs prints it under "saved"); a second try that ends too
+  has the same words in brackets after its own message, so two stalls never read as one 60 s.
+- **The clean-up has limits** (review, 4): closeLeft's taskkill (20 s) and its profile sweep (30 s) run through runHere
+  (src/spawnThread.mjs), not a spawnSync without a limit, as a stalled shot runs them twice. A browser node has seen end is not killed again.
+- **Only after a clean-up that finished** (chat 1's delta check): closeLeft answers why it did not finish (taskkill not 0 or 128, the
+  sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
+  otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
+  not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
+- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1). The
+  review's small points (the quoted user-data-dir in the sweep, a browser that ignores the close frame, the DevTools error answer and the
+  whole-tree pins, test 2's time under load) go to the clean-up step.
+Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
+only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
+folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
+screenshot or between calls) and a layout past the limit, each with its message and its count of starts; a page whose load never comes,
+once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit and its
+answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY) and a failed start whose taskkill is cut, each with one
+start (the delta check).

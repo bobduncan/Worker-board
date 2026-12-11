@@ -21,6 +21,7 @@ import { goFileOf, parseGos, withGo, writeGos } from '../src/work/goliveGo.mjs'
 import { lineFileOf, readLine } from '../src/work/goliveLine.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { readItemFile, writeStore } from '../src/work/store.mjs'
+import { childTemp } from './childTemp.mjs'
 import { queueFor } from './queueFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -41,7 +42,9 @@ const freePort = () => new Promise(done => { const server = createServer().liste
 // writesModeOf): red in the queue, green by hand. Any test that sets heavyModeWriter needs this; no other test board can hit the rule.
 const outsideQueue = ({ HEAVY_RUN_HELD: _held, HEAVY_RUN_PID: _pid, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_PRIORITY: _priority, ...plain }) => plain
 function run(started, board, env) {
-  const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...outsideQueue(process.env), CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
+  // F159: the board is ended with SIGKILL: what it leaves in its TEMP (a PowerShell cut off as it starts) goes with its own folder.
+  const temp = childTemp('line-board')
+  const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...outsideQueue(process.env), CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1', TEMP: temp, TMP: temp, TMPDIR: temp }, windowsHide: true })
   started.push(child)
   return new Promise((done, fail) => {
     let out = ''

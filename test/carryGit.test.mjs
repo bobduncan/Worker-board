@@ -117,3 +117,44 @@ test('F141: the product\'s own limits stay: git add gets 20 s and 20 ms per path
   assert.equal(calls.find(one => one.verb === 'add').timeoutMs, 20_060, 'the removals count as paths too')
   assert.equal(calls.find(one => one.verb === 'push').timeoutMs, 60_000)
 })
+
+// F156 (chat 1's review): gitRunner's DEFAULT runner (no `run` given) answers at the child's close, not its exit. A real child that
+// exits before its output is all there: git runs an alias whose node script writes a line, starts a grandchild on the same stdout and
+// exits at once; the grandchild writes the last line 500 ms later. The old runner (answered at 'exit') lost that line.
+test('F156: gitRunner\'s default runner keeps output that a real child\'s pipe delivers after the child exited', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'carry-late-'))
+  try {
+    const script = join(root, 'late.cjs')
+    await writeFile(script, [
+      "const { spawn } = require('child_process')",
+      "if (process.argv[2] === 'late') setTimeout(() => process.stdout.write('late line\\n'), 500)",
+      "else { process.stdout.write('early line\\n'); spawn(process.execPath, [__filename, 'late'], { stdio: ['ignore', 'inherit', 'inherit'], detached: true, windowsHide: true }).unref(); process.exit(0) }",
+      '',
+    ].join('\n'))
+    const slash = path => path.replace(/\\/g, '/')
+    const done = await gitRunner()(root, ['-c', `alias.late=!"${slash(process.execPath)}" "${slash(script)}"`, 'late'], { timeoutMs: LOCAL_MS * LOAD })
+    assert.equal(done.code, 0, done.err)
+    assert.deepEqual(lines(done), ['early line', 'late line'], 'the line after the exit is in the answer')
+  } finally { await removeQuietly(root) }
+})
+
+/**
+ * F156 clean-up (C5): a temp folder removed with retries (the late grandchild may still hold it for a moment on Windows); a clean-up
+ * that still fails is said on stderr and never thrown, so it can never replace the test's own error.
+ */
+async function removeQuietly(folder, remove = rm, say = text => process.stderr.write(`${text}\n`)) {
+  try {
+    await remove(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  } catch (error) {
+    say(`could not remove ${folder}: ${error.message}`)
+  }
+}
+
+test('F156 clean-up C5: the late-line test\'s clean-up retries and never throws over the test\'s own error', async () => {
+  const asked = []
+  await removeQuietly('C:/x', async (folder, options) => { asked.push(options) })
+  assert.deepEqual([asked[0].maxRetries > 0, asked[0].retryDelay > 0], [true, true], 'it retries')
+  const said = []
+  await removeQuietly('C:/x', async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }, text => said.push(text))
+  assert.match(said.join('\n'), /could not remove C:\/x: EBUSY/)
+})

@@ -39,7 +39,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -100,18 +100,70 @@ export function cliOf(argv) {
   let gate = false
   let guards = false
   let stopped = null
+  let allowEmpty = false
   const files = []
   for (const arg of argv) {
     const asked = /^--priority=(.*)$/.exec(arg)
     if (arg.startsWith('--stopped=')) stopped = arg.slice('--stopped='.length)
     else if (arg === '--gate') gate = true
     else if (arg === '--guards') guards = true
+    else if (arg === '--allow-empty') allowEmpty = true
     else if (asked === null) files.push(arg)
     else if (asked[1] === 'normal') priority = NORMAL
     else if (asked[1] === 'below-normal') priority = LOW
     else throw new Error(`tools/test.mjs: unknown priority "${asked[1]}" (normal or below-normal)`)
   }
-  return { priority, gate, guards, stopped, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+  return { priority, gate, guards, stopped, allowEmpty, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+}
+
+/**
+ * F162 (chat 1's remark on F161): node's options that take a value, read from node's own `--help` (the one place: a line's names before
+ * `=...`, aliases too, as `-r, --require=...` and `--experimental-test-isolation, --test-isolation=...`), so `--env-file x` makes `x`
+ * no file in any node. A help that cannot be read gives none: a value word is then read as a file and refused, loud, never a green. PURE.
+ */
+export function valueOptions(help) {
+  const names = new Set()
+  for (const line of String(help ?? '').split(/\r?\n/)) {
+    const found = /^\s+((?:--?[A-Za-z][\w-]*, )*--?[A-Za-z][\w-]*)=\.\.\./.exec(line)
+    if (found !== null) for (const name of found[1].split(', ')) names.add(name)
+  }
+  return names
+}
+let helpOptions = null
+/** F162: valueOptions of this node, read once and only when a run names an option without its `=`. */
+const nodeValueOptions = () => (helpOptions ??= valueOptions(spawnSync(process.execPath, ['--help'], { encoding: 'utf8', windowsHide: true }).stdout))
+/** F161: a word node --test reads as a glob pattern rather than one path. */
+const GLOB_CHARS = /[*?[\]{}]/
+
+/**
+ * F161 (chat 4's work/doneDays and perf/perfProbes, 2026-12-10: a wrong path, and the run looked green without running them): the named
+ * test files that are not there. node --test reads every file word as a pattern from the working folder and says nothing of one that
+ * matches no file (alone it prints "Could not find" and exits 0), so this run names them and starts nothing. Only file words count: an
+ * option (`--x`, `--x=y`) and the value word after one that takes a value (`valueNext`: node's own help, F162) are node's. A plain path must exist (`exists`, from `cwd`); a
+ * glob must match a file (`glob`, as given and with \\ as /, so nothing node would run is refused), unless `allowEmpty` (--allow-empty).
+ * PURE but for its two lookups.
+ */
+export function missingNamed(files, { cwd = process.cwd(), allowEmpty = false, exists = existsSync, glob = globSync, valueNext = nodeValueOptions } = {}) {
+  const missing = []
+  let isValue = false
+  for (const word of files) {
+    if (isValue) {
+      isValue = false
+      continue
+    }
+    if (word.startsWith('-')) {
+      isValue = !word.includes('=') && valueNext().has(word)
+      continue
+    }
+    if (!GLOB_CHARS.test(word)) {
+      if (!exists(resolve(cwd, word))) missing.push(word)
+      continue
+    }
+    if (allowEmpty) continue
+    const forms = [...new Set([word, word.replaceAll('\\', '/')])]
+    if (!forms.some((form) => glob(form, { cwd }).length > 0)) missing.push(word)
+  }
+  return missing
 }
 
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
@@ -715,7 +767,7 @@ try {
   process.exit(1)
 }
 if (direct) {
-  const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
+  const { priority, gate, guards, stopped, allowEmpty, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
   // B1736: before anything starts, but never for --stopped, which only reads (land.ps1 starts it after a stopped run, also inside a test).
   const leftOut = stopped === null ? leftOutBy(process.env) : null
@@ -772,5 +824,13 @@ if (direct) {
     for (const line of [...picked.lines, ...order.lines, ...pool.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
     const sleepLine = order.ordered ? (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) }) : null
     runTests({ files: pool.cpu, sleep: pool.sleep, sleepAt: pool.k, sleepLine, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
-  } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
+  } else {
+    // F161: every named file there (a glob: a file it matches) before anything starts; else 2, as for this tool's other refusals.
+    const missing = missingNamed(files, { allowEmpty })
+    if (missing.length > 0) {
+      process.stderr.write(`tools/test.mjs: no test file at: ${missing.join(', ')} (nothing was started)\n`)
+      process.exit(2)
+    }
+    runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
+  }
 }

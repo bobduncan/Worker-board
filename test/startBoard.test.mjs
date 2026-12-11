@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
+import { childTemp } from './childTemp.mjs'
 import { startEnv } from '../src/keeper.mjs'
 import { refuseOnLiveBoard } from './liveBoard.mjs'
 import { sharedPs } from './psHost.mjs'
@@ -26,9 +27,10 @@ const OWNER = String(process.pid)
  * B1577 (chat 1's review): the kill at 120 s, above the script's own limits (two 20 s listings, a 30 s WMI start, the 20 s wait): a slow
  * but right start is never killed; each case's own words say whether it ended at once.
  */
-function spawnAsync(command, args, { timeout = 120_000, env = process.env } = {}) {
+function spawnAsync(command, args, { timeout = 120_000, env = process.env, label = command } = {}) {
+  const temp = childTemp(label)
   return new Promise(done => {
-    const child = spawn(command, args, { env, windowsHide: true })
+    const child = spawn(command, args, { env: { ...env, TEMP: temp, TMP: temp, TMPDIR: temp }, windowsHide: true })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
@@ -37,7 +39,7 @@ function spawnAsync(command, args, { timeout = 120_000, env = process.env } = {}
     child.once('close', status => { clearTimeout(late); done({ status, stdout, stderr }) })
   })
 }
-const runAsync = (...args) => spawnAsync(process.execPath, [SCRIPT, ...args], { env: startEnv(process.env) })
+const runAsync = (...args) => spawnAsync(process.execPath, [SCRIPT, ...args], { env: startEnv(process.env), label: `script ${args.join(' ')}` })
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
     const { port } = server.address()
@@ -101,7 +103,7 @@ function shellScript(t, port) {
   return file
 }
 /** Runs the shell inside a job that is then terminated (tools/job-kill.ps1); the helper's words. */
-const jobKill = (file, env = {}) => spawnAsync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', JOB_KILL, '-FileName', process.execPath, '-Arguments', `"${file}"`], { timeout: 90_000, env: { ...startEnv(process.env), ...env } })
+const jobKill = (file, env = {}) => spawnAsync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', JOB_KILL, '-FileName', process.execPath, '-Arguments', `"${file}"`], { timeout: 90_000, env: { ...startEnv(process.env), ...env }, label: `job-kill ${env.WORKER_BOARD_START_ROUTE ?? 'wmi'}` })
 
 
 // F24a (2026-11-14): a slow board is a running board. A made-up board of this folder (a node process with this folder's server.mjs
@@ -122,7 +124,8 @@ const RELEASE_FAKE = "const http = require('node:http'); const fs = require('nod
 /** A made-up board of this folder on `port` that answers after `delayMs`; resolves once it listens. */
 async function fakeBoard(t, port, delayMs, script = FAKE) {
   // Its command line is the demo's own board's (this folder's server.mjs, --demo, the port): what start-board.mjs --demo looks for.
-  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true })
+  const temp = childTemp(`fake-board ${port}`)
+  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   t.after(() => { try { child.kill() } catch {} })
   // B1577: 30 s to listen (5 s failed twice in full checks); the loop returns as soon as the port is open.
   const until = Date.now() + 30_000
@@ -140,7 +143,8 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   // A board of this folder that answers late holds the script in its 15 s wait: time to read the script's own priority.
   await fakeBoard(t, port, 12_000)
   const mask = ((1n << BigInt(Math.min(64, cpus().length))) - 1n) ^ ((1n << BigInt(Math.min(64, cpus().length) - 2)) - 1n)
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: startEnv(process.env) })
+  const temp = childTemp(`low-script ${port}`)
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: { ...startEnv(process.env), TEMP: temp, TMP: temp, TMPDIR: temp } })
   const ps = psRun
   // The script (by its command line too), then any demo keeper it may start once the fake board is gone, swept until none is left:
   // nothing of this test lingers (re-check (d): a demo board left running from the gate).
@@ -177,7 +181,8 @@ test('F24, re-check (c): importing start-board.mjs raises nothing (only the scri
   const file = join(tmpdir(), `imports-start-board-${process.pid}.mjs`)
   writeFileSync(file, `import ${JSON.stringify(new URL('../start-board.mjs', import.meta.url).href)}\nconsole.log(process.pid)\nsetTimeout(() => {}, 20000)\n`)
   t.after(() => rmSync(file, { force: true }))
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  const temp = childTemp('low-import')
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   let out = ''
   const pid = await new Promise(done => shell.stdout.on('data', chunk => { out += chunk; const found = Number(out.trim().split(/\s+/)[0]); if (found) done(found) }))
   t.after(() => { spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); shell.kill() })

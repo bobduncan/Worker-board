@@ -615,7 +615,7 @@ export function startKept(file, one, bind = new Map(), depth = 0) {
   }
   const starts = [...file.text.slice(fn.body[0], fn.body[1]).matchAll(new RegExp(`(?<![\\w$.]|function\\s+)(${ID})\\s*\\(`, 'g'))]
     .map(found => callAt(file, fn.body[0] + found.index))
-    .filter(call => DIRECT.has(call.name) || (call.name !== one.name && functionNamed(file, call.name) !== null))
+    .filter(call => DIRECT.has(call.name) || (call.name !== one.name && functionNamed(file, call.name) !== null && isStarter(file, call.name)))
   return starts.length > 0 && starts.every(call => startKept(file, call, inner, depth + 1))
 }
 

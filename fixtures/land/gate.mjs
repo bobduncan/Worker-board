@@ -150,6 +150,22 @@ else if (mode === 'mod-in-queue') {
   }, 50)
 }
 else if (mode === 'mod-hang') setTimeout(() => {}, 120000)
+// F156: with GATE_HOLD (a file path) it passes once the test writes that file, not on its timer (a loaded PC outran the timer); after
+// GATE_HOLD_CAP_MS (60 s) without it the gate fails, so the landing and its test fail loudly. Without GATE_HOLD the timer, as before.
+else if (mode === 'board-slow-pass' && process.env.GATE_HOLD) {
+  const end = Date.now() + Number(process.env.GATE_HOLD_CAP_MS ?? 60_000)
+  const look = setInterval(() => {
+    if (existsSync(process.env.GATE_HOLD)) {
+      clearInterval(look)
+      board(0)
+    } else if (Date.now() >= end) {
+      clearInterval(look)
+      console.error('F156: GATE_HOLD never came')
+      board(1)
+      process.exitCode = 1
+    }
+  }, 100)
+}
 else if (mode === 'board-slow-pass') setTimeout(() => board(0), Number(process.env.GATE_SLOW_MS ?? 8000))
 // F39 (part 6): a gate that leaves a process behind outside its tree, its folder in its command line (a WMI-started board's way).
 else if (mode === 'board-pass-leave-sleeper') {

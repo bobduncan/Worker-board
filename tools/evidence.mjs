@@ -23,7 +23,7 @@
 // The ticked list alone (work with nothing to see) is no picture any more: such a check files its evidence as
 // "none (nothing on screen)".
 
-import { spawn, spawnSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { existsSync, realpathSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -31,6 +31,7 @@ import { dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveStored } from '../src/projectPaths.mjs'
+import { runHere } from '../src/spawnThread.mjs'
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const VALUED = ['reference', 'result', 'before', 'after', 'points', 'score', 'target', 'step', 'title', 'out', 'height']
@@ -175,17 +176,37 @@ async function dataUrl(file) {
   return `data:${type};base64,${(await readFile(file)).toString('base64')}`
 }
 
-/** Ends what is left of the browser started with this profile: the first process's tree, then any by its profile. */
-function closeLeft(child, profile) {
+/** F160 (chat 1's review, 4): the limits of closeLeft's two calls; src/cpu.mjs and src/keeperStart.mjs cap their calls the same way. */
+const KILL_LIMIT_MS = 20_000
+const SWEEP_LIMIT_MS = 30_000
+
+/**
+ * Ends what is left of the browser started with this profile: the first process's tree, then any by its profile. A browser node has
+ * seen end is not killed again (its pid may be another process's by then).
+ * F160 (chat 1's review, 4): both calls go through `run` (runHere, src/spawnThread.mjs) with a limit, never a spawnSync without one: a
+ * stalled shot runs this twice, and a hung taskkill or WMI held the event loop with no bound. A limit ends only the call's first process,
+ * which is all there is: taskkill and this PowerShell start no children of their own.
+ * F160 (chat 1's delta check): answers null when all it ran finished (taskkill 0, or 128: the process was gone; the sweep 0), else why
+ * not, in a few words: a retry starts only after a clean-up that finished.
+ */
+export async function closeLeft(child, profile, run = runHere) {
+  let why = null
   if (child.exitCode === null && child.signalCode === null) {
-    if (process.platform === 'win32') spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true })
-    else child.kill('SIGKILL')
+    if (process.platform === 'win32') {
+      const killed = await run('taskkill', ['/F', '/T', '/PID', String(child.pid)], { timeoutMs: KILL_LIMIT_MS })
+      if (!finished(killed, [0, 128])) why = `taskkill ${unfinished(killed, KILL_LIMIT_MS)}`
+    } else child.kill('SIGKILL')
   }
-  if (process.platform !== 'win32') return
+  if (process.platform !== 'win32') return why
   // Never this PowerShell itself, whose own command line holds the profile's path too.
   const query = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('user-data-dir=${profile.replace(/'/g, "''")}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
-  spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { stdio: 'ignore', windowsHide: true })
+  const swept = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { timeoutMs: SWEEP_LIMIT_MS })
+  if (why === null && !finished(swept, [0])) why = `the profile's sweep ${unfinished(swept, SWEEP_LIMIT_MS)}`
+  return why
 }
+/** Whether a runHere answer finished with one of `codes`; and, when it did not, why in a few words. PURE. */
+const finished = (answer, codes) => answer?.error === null && codes.includes(answer.code)
+const unfinished = (answer, limitMs) => (answer?.error === 'timeout' ? `got no answer within ${limitMs / 1000} s` : answer?.error ? `did not run: ${answer.error}` : `ended with ${answer?.code}`)
 
 /**
  * F153: the browser's environment: `env` with its temporary folder inside the shot's own `work` folder. A fresh headless Edge or Chrome
@@ -215,12 +236,46 @@ export async function browserFolder(prefix, env = process.env) {
  */
 export const browserArgs = profile => ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--edge-skip-compat-layer-relaunch', `--user-data-dir=${profile}`, '--remote-debugging-port=0', 'about:blank']
 
+/** F160: why a shot ended early; `stalled` when the shot's own limit ran out (shootPage then tries it once more). */
+const shotError = (message, stalled) => Object.assign(new Error(message), { stalled })
+
 /**
  * Draws `html` (a page of its own) into the picture `out` over a headless browser with a temporary profile, closed in the
  * same run also when it fails (B266). `layoutScript` runs in the page and answers { width, height }: the size of the
  * picture; `url` loads that address instead of `html` (B695: the step probe measures a running page); `viewport` is the size the page is laid out in first. B677: the goal demo draws through it too.
+ * F160: a shot whose own limit ran out before an answer (under a gate's load about one in 400 got no screenshot answer: 2026-12-10
+ * 11:31 and 16:03) starts over once, through the same start (shootOnce); by then its browser has ended and its folder is gone, as at
+ * every end. A page that cannot be laid out, a browser that closed the connection or one that did not start is not tried again.
+ * Chat 1's review, 3: the first stall stays: a picture after it answers `retried` (one line: a second try ran, and why), and an end of
+ * the second try names the first in its message, so two stalls never read as one.
+ * Chat 1's delta check: only a stall whose clean-up finished is tried again (`leftover`: why it did not); otherwise its error says so.
  */
-export async function shootPage({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80 }) {
+export async function shootPage(options) {
+  let first
+  try {
+    return await shootOnce(options)
+  } catch (error) {
+    if (error.stalled !== true) throw error
+    if (error.leftover !== undefined) {
+      error.message = `${error.message} (the clean-up did not finish: ${error.leftover}; no second try ran)`
+      throw error
+    }
+    first = error
+  }
+  const retried = `a second try ran after the first: ${first.message}`
+  try {
+    return { ...(await shootOnce(options)), retried }
+  } catch (error) {
+    error.message = `${error.message} (${retried})`
+    throw error
+  }
+}
+
+/**
+ * One shot of shootPage: its browser started in a folder of its own, and both gone again at its end. `run` and `remove` end the browser
+ * and remove its folder (closeLeft's runner, fs rm). A failed shot whose clean-up did not finish carries why on its error (`leftover`).
+ */
+async function shootOnce({ browser = findBrowser(), html, url, layoutScript, viewport = { width: 1600, height: 900 }, out, timeoutMs = 60_000, launch = spawn, startTries = 80, run = runHere, remove = rm }) {
   if (browser === null) throw new Error('No Edge or Chrome found; name one in EVIDENCE_BROWSER.')
   // The shot's folder (browserFolder): its profile, its page and the browser's TEMP; a retried start gets a new one (F149b review 4).
   let folder = await browserFolder('board-evidence-')
@@ -230,17 +285,29 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     return launch(browser, browserArgs(folder.profile), { stdio: 'ignore', windowsHide: true, env: folder.env })
   }
   let child = await start()
+  // F160 (chat 1's delta check): the browser ended and its folder gone: null, else why not.
+  const clearOut = async () => {
+    const why = await closeLeft(child, folder.profile, run)
+    const failed = await remove(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).then(() => null, error => error)
+    if (why !== null) return why
+    if (existsSync(folder.work)) return `its folder is still there${failed === null ? '' : ` (${failed.code ?? failed.message})`}`
+    return null
+  }
+  let failure = null
   let socket
   // F149b (chat 4's finding): the page's budget starts at the DevTools connection, not at the start: under load a file's second browser
   // took up to 30 s to start and ate the page's own waits ("No picture"). The start keeps its own limits.
   let deadline
+  // F160: whether the shot's own limit ended it.
+  let timedOut = false
   try {
     let port
     for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
       if (attempt === 2) {
-        // F149b: a start that failed is tried once more, in a fresh folder; the first browser and its folder end first.
-        closeLeft(child, folder.profile)
-        await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
+        // F149b: a start that failed is tried once more, in a fresh folder; the first browser and its folder end first (and only when
+        // they did, chat 1's delta check).
+        const left = await clearOut()
+        if (left !== null) throw new Error(`The browser did not start, and its clean-up did not finish (${left}): no second start ran.`)
         folder = await browserFolder('board-evidence-')
         child = await start()
       }
@@ -262,40 +329,59 @@ export async function shootPage({ browser = findBrowser(), html, url, layoutScri
     shake.catch(() => {})
     let shakeTimer
     await Promise.race([shake, new Promise((_, fail) => { shakeTimer = setTimeout(() => fail(new Error('No DevTools connection.')), startTries * 250) })]).finally(() => clearTimeout(shakeTimer))
-    deadline = setTimeout(() => socket.close(), timeoutMs)
+    // F160: what the shot waits for now, and why its connection ended: the shot's own limit (`stalled`) or the browser.
+    let waitingFor = 'the page'
+    let ended = null
+    deadline = setTimeout(() => { timedOut = true; socket.close() }, timeoutMs)
     let id = 0
     const waiting = new Map()
     socket.addEventListener('message', event => {
       const message = JSON.parse(event.data)
       if (message.id !== undefined && waiting.has(message.id)) { waiting.get(message.id)(message); waiting.delete(message.id) }
     })
-    socket.addEventListener('close', () => { for (const [, answer] of waiting) answer({ error: { message: 'The browser went away or took too long.' } }); waiting.clear() })
-    const send = (method, params = {}) => new Promise(answer => { const n = ++id; waiting.set(n, answer); socket.send(JSON.stringify({ id: n, method, params })) })
+    socket.addEventListener('close', () => {
+      ended = timedOut
+        ? shotError(`${waitingFor} took too long: no answer within the shot's ${timeoutMs / 1000} s.`, true)
+        : shotError(`The browser closed the connection while ${waitingFor} waited.`, false)
+      for (const [, answer] of waiting) answer({ error: ended })
+      waiting.clear()
+    })
+    // A call after the end is answered at once with why it ended (a socket that closed sends nothing, so it would wait forever).
+    const send = (method, params = {}) => {
+      waitingFor = method
+      if (ended !== null) return Promise.resolve({ error: ended })
+      return new Promise(answer => { const n = ++id; waiting.set(n, answer); socket.send(JSON.stringify({ id: n, method, params })) })
+    }
     const loaded = new Promise((done, fail) => {
       socket.addEventListener('message', event => { if (JSON.parse(event.data).method === 'Page.loadEventFired') done() })
-      socket.addEventListener('close', () => fail(new Error('The browser went away or took too long.')))
+      socket.addEventListener('close', () => fail(ended))
     })
     loaded.catch(() => {})
     await send('Page.enable')
     await send('Emulation.setDeviceMetricsOverride', { width: viewport.width, height: viewport.height, deviceScaleFactor: 1, mobile: false })
     await send('Page.navigate', { url: url ?? pathToFileURL(page()).href })
+    waitingFor = 'Page.load'
     await loaded
     const measured = await send('Runtime.evaluate', { expression: layoutScript, awaitPromise: true, returnByValue: true })
+    if (measured.error instanceof Error) throw measured.error
     const layout = measured.result?.exceptionDetails === undefined ? measured.result?.result?.value : undefined
     if (layout === undefined) throw new Error(`The page could not be laid out: ${measured.error?.message ?? measured.result?.exceptionDetails?.exception?.description ?? 'no answer'}`)
     await send('Emulation.setDeviceMetricsOverride', { width: layout.width, height: layout.height, deviceScaleFactor: 1, mobile: false })
     const shot = await send('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: layout.width, height: layout.height, scale: 1 }, captureBeyondViewport: true })
-    if (shot.result?.data === undefined) throw new Error(`No picture: ${shot.error?.message ?? 'the browser sent none'}`)
+    if (shot.result?.data === undefined) throw shotError(`No picture: ${shot.error?.message ?? 'the browser sent none'}`, shot.error?.stalled === true)
     await mkdir(dirname(resolve(out)), { recursive: true })
     await writeFile(out, Buffer.from(shot.result.data, 'base64'))
     await send('Browser.close')
     return { out, layout }
+  } catch (error) {
+    failure = error
+    throw error
   } finally {
     clearTimeout(deadline)
     socket?.close()
     for (let i = 0; i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
-    closeLeft(child, folder.profile)
-    await rm(folder.work, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {})
+    const left = await clearOut()
+    if (left !== null && failure instanceof Error) failure.leftover = left
   }
 }
 
@@ -320,6 +406,7 @@ async function main() {
   }
   const done = await renderEvidence({ ...args, points: args.points === undefined ? [] : await readPoints(args.points), out })
   console.log(`saved ${done.out} (${done.layout.width}x${done.layout.height})`)
+  if (done.retried !== undefined) console.log(done.retried)
 }
 
 /** Whether this file is the command that was run: the same file, whatever path or letter case named it. */
