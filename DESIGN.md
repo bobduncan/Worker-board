@@ -2513,6 +2513,16 @@ showed while the two asks were open; both came with the answers.
   "board/src/x.mjs"), and a lone word after a repository, which still counts as a folder ("art-inbox only"): such lines
   get corrected with `work touches`.
 
+## Shared docs don't hold a hand-out (B1887)
+
+- The rule (guards.mjs `overlapIn`, list `SHARED_DOCS`): `DESIGN.md` and `roles/<name>.md` of worker-board, in either
+  spelling or with no repository named, never make a Touches overlap. Both sides are filtered; `touchesOf` is unchanged, so
+  a step whose Touches name only a doc stays valid and overlaps nothing.
+- Why: on 2026-12-11 every ready board step waited behind B1767 for `DESIGN.md` while a worker sat free; nearly every
+  board step adds its own part there.
+- Accepted: two steps may edit one doc at once; a text conflict at landing is settled as any other.
+- Not in it: `README.md`, other docs, the game's docs, and a folder (`roles`) or the whole repository against code files.
+
 ## A chat renamed keeps its work (B313)
 
 Seen live on 2026-10-18: the person renamed the worker chats (Support to Worker 1, Board to Worker 2, Features to
