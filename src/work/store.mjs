@@ -28,6 +28,7 @@ import { isLegacyId } from './line.mjs'
 import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
+import { LEAVING_FILE, leavingText, parseLeaving } from './leaving.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
 import { wordsOf, writerName, writerOf } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
@@ -320,10 +321,14 @@ async function readStoreNow(dir, fs = files, { mark = UNMARKED } = {}) {
   }
   // Pause and resume (spec 2026-10-18): the person's pause.json, null while there is none (or it cannot be read).
   const pause = parsePause(await readOr(fs, join(dir, PAUSE_FILE), null))
+  // B1619: the marks of the workers that leave after their last step (leaving.json beside pause.json). One that can't be read is a
+  // problem line and `leaving.broken`: the hand-out then holds, never reads it as "no marks".
+  const leaving = parseLeaving(await readOr(fs, join(dir, LEAVING_FILE), null))
+  if (leaving.broken !== null) problems.push({ file: LEAVING_FILE, line: leaving.broken })
   // Partner answers (2026-10-19): whether the partner answers detail questions first; on unless switched off.
   const partnerAnswers = parsePartnerAnswers(await readOr(fs, join(dir, PARTNER_FILE), null))
   // P3 (chat 1's re-check): `flowFile` says whether the person's own flow.json is there (the default flow stands in for a missing one).
-  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers }
+  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers, leaving }
 }
 
 /** Writes one item to `<dir>/<Id>.md`; with `expected` (the file's text the change was made from) only while it holds that. */
@@ -575,6 +580,18 @@ export async function writePause(dir, record, fs = files, { expected } = {}) {
   await fs.mkdir(dir, { recursive: true })
   return putInPlace(join(dir, PAUSE_FILE), `${JSON.stringify(record)}
 `, fs, expected)
+}
+
+/** B1619: `<dir>/leaving.json` as it is now (`record`, leaving.mjs `parseLeaving`: `{ marks, broken }`) with its text (null for none). */
+export async function readLeavingFile(dir, fs = files) {
+  const text = await readOr(fs, join(dir, LEAVING_FILE), null)
+  return { record: parseLeaving(text), text }
+}
+
+/** B1619: writes leaving.json (leaving.mjs `leavingText`), only while the file still holds `expected` (the text it was read from). */
+export async function writeLeaving(dir, marks, fs = files, { expected } = {}) {
+  await fs.mkdir(dir, { recursive: true })
+  return putInPlace(join(dir, LEAVING_FILE), leavingText(marks), fs, expected)
 }
 
 /** Partner answers (2026-10-19): `<dir>/partner-answers.json` as it is now (`record`, `{ on }` when there is none) with its text. */

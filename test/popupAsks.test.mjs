@@ -17,7 +17,7 @@ import { buildView } from '../src/supervisor/view.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { boardCallPopups, storeNeeds, storeWaits } from '../src/work/lists.mjs'
 import { storeFromText } from '../src/work/read.mjs'
-import { isBoardCallPopup, isPopupAsk } from '../src/work/yourWords.mjs'
+import { isBoardCallPopup, isBoardWorkCallPopup, isPopupAsk } from '../src/work/yourWords.mjs'
 
 const MIN = 60_000
 const SEC = 1000
@@ -41,6 +41,9 @@ export const popup = (id, tried, { filed, state = 'open', owner = 'Advisor' } = 
 /** The two live asks, and a real popup (a change of directory). */
 export const Q742 = () => popup('Q742', 'use workers (chat)', { filed: Q742_FILED })
 export const Q744 = () => popup('Q744', 'use workers (chat)', { filed: Q744_FILED })
+/** The same with the work tool, the one that calls the board (B1893). */
+const work1 = () => popup('Q742', 'use workers (work)', { filed: Q742_FILED })
+const work2 = () => popup('Q744', 'use workers (work)', { filed: Q744_FILED })
 export const REAL = () => popup('Q750', 'use ccd directory (change directory)', { filed: Q744_FILED + 5 * SEC })
 
 /** The board's own state pass with a main chat, a worker and the Advisor; `reports` the mods' reports (the Advisor asks). */
@@ -109,19 +112,23 @@ test('a board-call popup is a call to the board only while the chat\'s open form
   // F9's review, round 3: a board-call popup is no filed form ask (the lane's boardCall keeps the board's own card away instead).
   assert.equal(storeWaits(work).form.has('advisor'), false)
   assert.equal(storeWaits(work).filed.has('advisor'), false, 'nor a filing of the chat\'s questions')
-  assert.deepEqual(boardCallPopups(work), [{ at: Q742_FILED, ms: 60_000, popup: 'Q742' }, { at: Q744_FILED, ms: 60_000, popup: 'Q744' }])
+  assert.deepEqual(boardCallPopups(work), [], 'the chat tool never calls the board (B1893)')
+  for (const one of [work1(), work2()]) work.items.set(one.head.get('Id'), one)
+  assert.deepEqual(boardCallPopups(work), [{ at: Q742_FILED, ms: 60_000, popup: 'Q742', chat: 'Advisor' }, { at: Q744_FILED, ms: 60_000, popup: 'Q744', chat: 'Advisor' }])
 })
 
 test('the Supervisor: two board-call popups within 2 minutes fire board-slow and name them; one alone does not', () => {
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
   const check = (items, now) => rule.check(buildView({ state: build(items), items: new Map(), now }), { seen: new Map(), observed: [] })
-  const second = popup('Q744', 'use workers (chat)', { filed: Q742_FILED + 90 * SEC })
-  const found = check([Q742(), second], Q742_FILED + 3 * MIN)
+  const second = popup('Q744', 'use workers (work)', { filed: Q742_FILED + 90 * SEC })
+  const found = check([work1(), second], Q742_FILED + 3 * MIN)
   assert.deepEqual(found.map(one => one.key), ['board-slow board'])
   assert.match(found[0].evidence, /a popup ask for a slow board call \(Q742\) at .*a popup ask for a slow board call \(Q744\)/)
-  assert.deepEqual(check([Q742()], Q742_FILED + 3 * MIN), [])
+  assert.deepEqual(check([work1()], Q742_FILED + 3 * MIN), [])
+  // B1893: two chat-tool popups are no slow board.
+  assert.deepEqual(check([Q742(), popup('Q744', 'use workers (chat)', { filed: Q742_FILED + 90 * SEC })], Q742_FILED + 3 * MIN), [])
   // Withdrawn ones count as well (a popup ask is withdrawn once its call went on).
-  const gone = [popup('Q742', 'use workers (chat)', { filed: Q742_FILED, state: 'withdrawn' }), popup('Q744', 'use workers (chat)', { filed: Q742_FILED + 90 * SEC, state: 'withdrawn' })]
+  const gone = [popup('Q742', 'use workers (work)', { filed: Q742_FILED, state: 'withdrawn' }), popup('Q744', 'use folder-branches (work)', { filed: Q742_FILED + 90 * SEC, state: 'withdrawn' })]
   assert.equal(check(gone, Q742_FILED + 3 * MIN).length, 1)
   // Two real popups (another tool) are no slow board.
   assert.deepEqual(check([popup('Q1', 'use ccd directory (change directory)', { filed: Q742_FILED }), popup('Q2', 'use ccd directory (change directory)', { filed: Q742_FILED + 90 * SEC })], Q742_FILED + 3 * MIN), [])
@@ -242,7 +249,7 @@ test('board-call popups: only the store\'s popup asks of the app\'s form count, 
     'Id: Q745', 'Kind: ask', 'Title: A popup in its chat may wait for you: it has tried to use workers (chat) for over a minute.', 'State: open', 'Owner: Advisor',
     `Filed: ${Q744_FILED}`, 'Asks: do', 'Blocking: no', 'Via: chat', '',
   ].join('\n'))
-  for (const one of [Q742(), chatAsk]) work.items.set(one.head.get('Id'), one)
+  for (const one of [work1(), chatAsk]) work.items.set(one.head.get('Id'), one)
   assert.deepEqual(boardCallPopups(work).map(one => one.popup), ['Q742'], 'Via chat is no popup of the form')
   // The Supervisor: two popups 90 s apart. Alone they are two slow calls, in words that say they were stuck.
   const rule = WATCH_RULES.find(one => one.id === 'board-slow')
@@ -299,3 +306,22 @@ test('round 3 D: the old name of the Workers mod keeps its hyphen in a popup ask
   assert.equal(isBoardCallPopup(popup('Q1', 'use folder branches (work)', { filed: 1 })), true)
   assert.equal(isBoardCallPopup(popup('Q1', 'use folder-tools (work)', { filed: 1 })), false)
 })
+
+test('B1893: only the work tool\'s popup is a late call: the old Workers mod\'s name too, never the chat tool, another tool or a question', () => {
+  for (const tried of ['use workers (work)', 'use folder-branches (work)', 'use folder branches (work)']) assert.equal(isBoardWorkCallPopup(popup('Q1', tried, { filed: 1 })), true, tried)
+  for (const tried of ['use workers (chat)', 'use folder-branches (chat)', 'use goalmap (work)', 'change directory']) assert.equal(isBoardWorkCallPopup(popup('Q1', tried, { filed: 1 })), false, tried)
+})
+
+test('B1893: every other reader keeps today\'s rule, so a chat-tool popup is still no filing, no For you, in its call to the board', () => {
+  const work = storeFromText('## Work\n', { now: NOW })
+  work.items.set('Q742', Q742())
+  const waits = storeWaits(work)
+  assert.equal(waits.filed.has('advisor'), false, 'filed')
+  assert.equal(waits.asking.has('advisor'), false, 'For you')
+  assert.deepEqual([...waits.boardCall], [['advisor', { since: Q742_FILED, ask: 'Q742' }]], 'in its call')
+  assert.equal(waits.form.has('advisor'), false, 'form')
+  assert.deepEqual(storeNeeds(work, { now: NOW, names: NAMES, autopilot: false }), [], 'no card')
+  work.items.set('Q750', popup('Q750', 'change directory', { filed: Q744_FILED }))
+  assert.deepEqual([...storeWaits(work).boardCall], [], 'a real popup beside it ends the call')
+})
+

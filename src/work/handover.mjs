@@ -21,6 +21,7 @@ import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
 import { stamp } from './migrate.mjs'
 import { logBranchName } from '../landing.mjs'
+import { keptForLeaving, leavesWords, markOf } from './leaving.mjs'
 
 const MIN = 60_000
 /** The Workers mod that carries out the board's envelope: a worker on an older one is handed nothing (T8.5 step 6). */
@@ -45,7 +46,8 @@ export const STATES = Object.freeze({
 })
 
 /** The History words of the take-backs (spec part 3: "the take-back with a new why"). */
-export const NOT_TAKEN_WHY = 'did not take it in its turn'
+export { NOT_TAKEN_WHY, notOfferedAgain, takenBackLine } from './offerBars.mjs'
+import { NOT_TAKEN_WHY, notOfferedAgain } from './offerBars.mjs'
 export const LOST_WHY = 'its hand-over was lost'
 /** B1703: an envelope's states once closed without an answer (a close whose take-back failed leaves it so while its step is queued). */
 /** B1703: the tie of an envelope to its give (`giveNo`, `givenSince`), carried by an envelope that goes again for the same give. */
@@ -238,55 +240,7 @@ export const isQueuedFor = (items, id, name, prefix) => {
   return item !== undefined && stateOf(item) === 'queued' && isMine(item, name, prefix)
 }
 
-/**
- * When the worker last took a step (a History line of its own moving one from queued to taken or in progress), or -Infinity. B1715
- * (entry 13): the move as the line's own words, the one rule reportLines.mjs `queuedTakeOf` (with its cheap look first), never ": queued
- * → taken" quoted in a checkpoint or a why. Failing would look like: a quote reads as a newer take, so a task the worker did not take is
- * offered to it again; or a real take not seen, so a task taken back from it before that take stays barred. B1854: the board's own take FOR
- * the worker ("server: queued → taken (for <worker>)") is its take too (`queuedTakeOf` reads it as the worker's), so a task taken back from
- * it before that line is offered to it again.
- */
-function lastTakeAt(items, name, prefix) {
-  let newest = -Infinity
-  for (const item of items.values()) {
-    if (kindOf(item) !== 'step') continue
-    for (const line of historyOf(item)) {
-      const take = queuedTakeOf(line)
-      if (take !== null && plain(take.who, prefix) === plain(name, prefix)) newest = Math.max(newest, sinceMs(take.at))
-    }
-  }
-  return newest
-}
-
-/**
- * The person's answer to the spec's open question 2 (2026-10-31: yes): a task the worker did not take in the turn its line
- * started is not offered to it again until it takes another task. The ids taken back from it so since its last take.
- * Signals change 3: so is a step the board gave back from it because it did not go on (holderTimers.mjs `givenBackLine`, the
- * words the give-back's move writes), until it takes another task. B1727: each only as the board's own move, read whole
- * (reportLines.mjs `boardMoveOf`), so the same words inside another line of the board's or a chat's never count.
- */
-export function notOfferedAgain(items, name, prefix = '') {
-  const since = lastTakeAt(items, name, prefix)
-  const ids = new Set()
-  for (const item of items.values()) {
-    if (kindOf(item) !== 'step') continue
-    for (const line of historyOf(item)) {
-      // F74: a put-down bars nobody: its builder is the one we want back on it (holderTimers.mjs `givenBackLine`, `putDown`).
-      const back = takenBackLine(line) ?? givenBackLine(line)
-      if (back !== null && back.putDown !== true && plain(back.chat, prefix) === plain(name, prefix) && sinceMs(back.stamp) >= since) ids.add(valueOf(item, 'Id'))
-    }
-  }
-  return ids
-}
-
-/** B1727: the take-back's why for a task not taken in its turn (`takeBack` with NOT_TAKEN_WHY, "; stuck" after it when the line was stuck), whole. */
-const NOT_TAKEN_BACK = new RegExp(`^taken back from ([^()]+?): ${escaped(NOT_TAKEN_WHY)}(?:; stuck)?$`)
-/** That move of the board's (queued → refined), read back: `{ stamp, chat }`, or null. */
-export function takenBackLine(line) {
-  const move = boardMoveOf(line, ['queued'], ['refined'])
-  const hit = move === null || move.why === null ? null : NOT_TAKEN_BACK.exec(move.why)
-  return hit === null ? null : { stamp: move.at, chat: hit[1].trim() }
-}
+// B1619: lastTakeAt, notOfferedAgain and takenBackLine moved to offerBars.mjs (leaving.mjs reads them too, and imports no hand-over).
 
 /**
  * The worker's newest report whose board check has not ended: the step it handed in last (reportLines.mjs `isHandedIn`: its move to
@@ -460,7 +414,7 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  * give in the same call, the envelope to write, the envelope the net fired for (marked once), one that waits in the outbox
  * and is to be closed (its task went back).
  */
-export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = null, items = new Map(), ready = [], prefix = '', paused = false, limitFull = false, installed = null, owed = null, envelopes: all = [], setFor = () => null, now, runningMs = from => now - from, event = { kind: 'pass' }, pause = null, stops = [], timers = {}, localOnly = new Set(), wake = null, boardStartedAt = null, landing = null, landings = [], assets = [] }) {
+export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = null, items = new Map(), ready = [], prefix = '', paused = false, limitFull = false, installed = null, owed = null, envelopes: all = [], setFor = () => null, now, runningMs = from => now - from, event = { kind: 'pass' }, pause = null, stops = [], timers = {}, localOnly = new Set(), wake = null, boardStartedAt = null, landing = null, landings = [], assets = [], leaving = null, lanes = [], unwakeable = new Set() }) {
   const name = worker.name
   const isTurnEnd = event?.kind === 'turn-ended'
   const turnSince = isTurnEnd && Number.isFinite(event.since) ? event.since : -Infinity
@@ -724,6 +678,8 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   if (!mayHand) return wait()
 
   // 6. The clear when one is owed, and the ready list's first task this worker may take, in the same call.
+  // B1619: leaving.json that can't be read: the marks of the leaving workers are not known, so nothing is given (a store problem).
+  if (leaving?.broken != null) return result(STATES.FREE, leaving.broken, { takeBack: takenBack })
   const barred = notOfferedAgain(items, name, prefix)
   const scratch = new Map(items)
   if (takenBack !== null) {
@@ -732,7 +688,9 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     scratch.set(takenBack.id, { ...item, head: new Map(item.head).set('State', 'refined').set('Owner', '') })
   }
   const noModel = failedModels(envelopes, now)
-  const open = ready.filter(one => !barred.has(one.id) && !noModel.has(setFor(one.id)?.model ?? null))
+  // B1619 (chat 1's review, finding 80): a leaving worker's own steps are kept for it (unless it can't be woken), a keep naming one is lifted.
+  const kept = keptForLeaving(ready, { leaving, lanes: lanes.length > 0 ? lanes : [worker, ...peers], items, prefix, unwakeable })
+  const open = kept.filter(one => !barred.has(one.id) && !noModel.has(setFor(one.id)?.model ?? null))
   // B1160 (decision 3): the free workers beside it (`peers`) take part, so a step goes to the one closest to its run (handOut.mjs `match`).
   // B1160 review 1-3 (blocker): a peer wins a step only when its own decide could be given it: not barred for it (notOfferedAgain: taken
   // back or given back from it since its last take) and no ban of its own on the step's model; else the deciding worker takes it, so
@@ -752,12 +710,14 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const bars = barsOf(lane)
     return !bars.ids.has(task.id) && !bars.models.has(bars.setFor(task.id)?.model ?? null)
   }
-  const given = match({ ready: open, idle: [worker, ...others], items: scratch, prefix, mayTake }).find(one => plain(one.chat, prefix) === plain(name, prefix)) ?? null
+  const given = match({ ready: open, idle: [worker, ...others], items: scratch, prefix, mayTake, leaving }).find(one => plain(one.chat, prefix) === plain(name, prefix)) ?? null
   const clear = owed === null || owed === undefined ? null : { step: owed.step, reportedAt: owed.reportedAt }
   const said = takenBack === null ? null : `${NOT_TAKEN_WHY.replace('it', takenBack.id)}`
   // The lazy clear (R1, 2026-11-03): no clear is ever sent alone. A free worker that owes one stays FREE and uncleared (an
   // idle chat costs no tokens); the clear rides its next task's envelope. Its lane says nothing of it (D6).
-  if (given === null) return result(STATES.FREE, [said, banWhy(envelopes, now), setsRefused ? refusedWords(worker, nextCheckAt, now) : null].filter(one => one !== null).join('; ') || null, { takeBack: takenBack })
+  // B1619: a leaving worker with nothing of its own to take says so (no new status: FREE, its why).
+  const leaves = markOf(leaving, name, prefix)
+  if (given === null) return result(STATES.FREE, [said, leaves === null ? null : leavesWords(leaves), banWhy(envelopes, now), setsRefused ? refusedWords(worker, nextCheckAt, now) : null].filter(one => one !== null).join('; ') || null, { takeBack: takenBack })
   const set = setFor(given.id) ?? null
   // Signals change 3: a step the board gave back goes to its next worker as a continuation from its checkpoint.
   const item = items.get(given.id)

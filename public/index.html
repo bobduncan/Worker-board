@@ -91,6 +91,7 @@
           <span class="cpu-number" id="max-workers-value" role="status"></span>
           <button class="cpu-level cpu-step" type="button" data-setting="maxWorkers" data-step="1" title="One worker more at most" aria-label="One worker more">+</button>
           <span class="cpu-count">The board starts a new worker when tasks wait and none is free, up to this. Workers already running stay.</span>
+          <div class="over-limit" id="over-limit" hidden></div>
         </div>
         <div class="cpu board-setting" id="test-slots" role="group" aria-label="Test runs at once" hidden>
           <span class="cpu-label">Test runs at once</span>
