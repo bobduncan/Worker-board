@@ -174,6 +174,7 @@ import { loads, readVersion } from './src/version.mjs'
 import { activePages, blockersOf, reportedNotLogged, selfUpdater } from './src/selfUpdate.mjs'
 import { findGameFile } from './src/gameFile.mjs'
 import { absentAs, readKept, sweepBeside, writeAtomic, writeUnflushed } from './src/write.mjs'
+import { readOwed } from './src/owedRead.mjs'
 import { claimUntilWritten } from './src/bridgeClaim.mjs'
 import { afterError, failingLine, fileLog, loopRecord, settleWithin } from './src/loops.mjs'
 import { fileHolders } from './src/work/holders.mjs'
@@ -1958,6 +1959,7 @@ async function main(args) {
     // The review of 2026-11-02 (3): as the wake pass, never while the board ends, never where another board process of the
     // project runs the loops, and never while the person pauses the chats (the resume wakes them).
     if (isClosing) return { ok: false, status: 503, why: 'The board restarts: try again in a moment.' }
+    // B1864: behind mayWrite's guard of its route; the words in one order all the same (`loopNo`).
     if (!(await ownsLoops())) return { ok: false, status: 409, why: await loopNo('wake') }
     const state = await readState()
     if (isHolding(state.pause) || state.pause?.state === 'resuming') return { ok: false, status: 409, why: 'You paused the chats: Resume all wakes them.' }
@@ -2496,6 +2498,8 @@ async function main(args) {
     if (code === null) owedFiles.delete(name)
     else if (owedFiles.has(name)) owedFiles.get(name).code = code
     else owedFiles.set(name, { code, since: clock() })
+    // B1864 (chat 1's review): a file owed now ends the gate's held answer (a yes of up to a second): the next check answers no.
+    if (code !== null) ownsLoops.recheck()
   }
   owedNow = () => [...(store?.unread?.() ?? []), ...[...owedFiles].map(([file, one]) => ({ file, ...one }))]
   /**
@@ -2506,19 +2510,14 @@ async function main(args) {
    * B1721: the rounds and the refine gate, read at the start and at each gain (`readStartFiles`), one read: a file that can't be read
    * is owed and what was known stays.
    */
-  const readRoundFiles = async ({ onlyOwed = false } = {}) => {
-    // B1864: the owed read of a process without the loops (`onlyOwed`) reads only what is still owed, and moves nothing aside.
-    if (!onlyOwed || owedFiles.has(basename(ROUNDS_FILE))) {
-      const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true, keepAside: !onlyOwed })
-      if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
-    }
-    if (!onlyOwed || owedFiles.has(basename(REFINE_FILE))) {
-      const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true, keepAside: !onlyOwed })
-      if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
-    }
+  const readRoundFiles = async () => {
+    const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
+    const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
+    if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
   }
-  const kept = async (file, parse = JSON.parse, report = null, { isOwed = false, keepAside = true } = {}) => {
-    const read = await readKept(file, clock(), undefined, { parse, keepAside })
+  const kept = async (file, parse = JSON.parse, report = null, { isOwed = false } = {}) => {
+    const read = await readKept(file, clock(), undefined, { parse })
     // B1708: the caller may ask whether a null is a file that is not there (ENOENT), or one that is there and could not be read or was torn.
     report?.({ missing: read.missing === true })
     if (isOwed) owe(file, typeof read.code === 'string' ? read.code : null)
@@ -3500,9 +3499,9 @@ async function main(args) {
   /** Clear after each step: the mod asks to keep the conversation before it clears a worker (`save-log`, `stepId`). */
   const saveLog = async (body, checked, state) => {
     if (chatLogs === null) return { ok: false, status: 503, why: 'This board keeps no chat logs.' }
-    // B529: the journal is written by the board process that runs the loops only. B1721: and not while the start's read is owed (the
-    // gate says no then, also on a board without the lock). B1864: the words in one order (`loopNo`): the holder's, then the owed read.
-    if (!(await ownsLoops())) return { ok: false, status: 503, why: await loopNo('chat-logs') }
+    // B529: the journal is written by the board process that runs the loops only
+    // B1721: the real reason while the start's read is owed. B1864: behind mayWrite's guard of its route; the words in one order (`loopNo`).
+    if (LOOP_LOCK === null ? owedNow().length > 0 : !(await ownsLoops())) return { ok: false, status: 503, why: await loopNo('chat-logs') }
     lastLogAt = clock()
     loggedAt.set(String(checked.chat), lastLogAt)
     const session = String(body.session ?? '').trim()
@@ -4288,9 +4287,12 @@ async function main(args) {
     // B529: a board process that does not run the loops takes no write of its page: its words would wait in an outbox
     // no chat takes from. It names the page of the one that runs them.
     mayWrite: async () => {
-      // B1721: a board that could not read its start's files takes no write (the gate says no while it is owed, also without the lock).
+      // B1721: a board that could not read its start's files takes no write. B1864: but another process that holds the loops comes
+      // first (`loopNo`'s one order): a second board process that owes a file names the holder's page. A board without the lock asks
+      // no gate (its owed read is the gate's, run by its loops): its owed files alone decide.
+      if (LOOP_LOCK === null) return owedNow().length > 0 ? loopNo('write') : null
       if (await ownsLoops()) return null
-      // B1862, B1864: another process's words only when it holds the loops, then the owed read's; any other no is this board's own (loopNo).
+      // B1862: another process's words only when it holds the loops; any other no is this board's own (loopNo).
       return loopNo('write')
     },
     newProject: async body => {
@@ -5488,13 +5490,11 @@ async function main(args) {
    * B1721: the files read only at their first use (the work calls' answers, the clicks, the journal of the chat logs), read at the
    * start, so one that can't be read is owed before anything uses it.
    */
-  const readLazyFiles = async ({ onlyOwed = false } = {}) => {
+  const readLazyFiles = async () => {
     if (isDemo || historyFrom !== undefined) return
-    // B1864: `onlyOwed`, the owed read of a process without the loops: only the files still owed (their loads read, never write).
-    const due = file => !onlyOwed || owedFiles.has(basename(file))
-    if (due(REQUESTS_FILE)) await loadOwed(REQUESTS_FILE, () => requests.reload())
-    if (!isShowOnly && workWriters !== null && due(CLICKS_FILE)) await loadOwed(CLICKS_FILE, () => clicks.load())
-    if (chatLogs !== null && due(CHAT_LOGS_FILE)) await loadOwed(CHAT_LOGS_FILE, async () => {
+    await loadOwed(REQUESTS_FILE, () => requests.reload())
+    if (!isShowOnly && workWriters !== null) await loadOwed(CLICKS_FILE, () => clicks.load())
+    if (chatLogs !== null) await loadOwed(CHAT_LOGS_FILE, async () => {
       await chatLogs.reload()
       await chatLogs.load()
     })
@@ -5504,38 +5504,78 @@ async function main(args) {
    * them last, so what this one read at its start is old) and as the start's owed read. A file that can't be read changes nothing
    * of what is known, and is owed: the gain fails, so nothing writes over it, and the next check reads it again.
    */
-  const readStartFiles = async ({ afterOther = false, onlyOwed = false } = {}) => {
+  const readStartFiles = async ({ afterOther = false } = {}) => {
     if (isDemo || historyFrom !== undefined) return
-    // B1864: `onlyOwed`: the owed read of a board process that does not run the loops (its look, beside the store's reload). It reads
-    // only the files still owed and writes nothing: no wake save, nothing moved aside; Main's line and the clear-only sweep stay the gain's.
-    await readRoundFiles({ onlyOwed })
+    await readRoundFiles()
     // Round 2 (chat 1's review, 1): the ideas and the wake record are read again only when owed, or after another process's hold
     // (src/supervisor/loop.mjs `replacesOnGain`); a gain of its own (one failed lock check) keeps what this process holds. Round 3:
     // the ideas merge (src/ideas.mjs `reread`: one being made or not on file stays); the wake record: the file first, and it wins.
     if (typeof ideas.reread === 'function' && replacesOnGain({ isOwed: owedFiles.has(basename(IDEAS_FILE)), afterOther })) {
-      const value = await kept(IDEAS_FILE, undefined, null, { isOwed: true, keepAside: !onlyOwed })
+      const value = await kept(IDEAS_FILE, undefined, null, { isOwed: true })
       if (!owedFiles.has(basename(IDEAS_FILE))) ideas.reread(value)
     }
     const readsWakes = wakesSave !== null && replacesOnGain({ isOwed: owedFiles.has(basename(WAKES_FILE)), afterOther })
     // A gain of its own: a change not saved yet (the saver waits a moment, or its save failed) is saved; the file is not read.
-    if (wakesSave !== null && !readsWakes && !onlyOwed) await wakesSave.flush()
+    if (wakesSave !== null && !readsWakes) await wakesSave.flush()
     if (readsWakes) {
       // Round 3 (chat 1's check, 2): the file first, never this process's record written over the other's before it is read.
-      const read = await readWakes(WAKES_FILE, clock(), undefined, { keepAside: !onlyOwed })
+      const read = await readWakes(WAKES_FILE, clock())
       if (typeof read.code === 'string') owe(WAKES_FILE, read.code)
       else {
         owe(WAKES_FILE, null)
         if (read.setAside !== null) setAside.push({ file: basename(WAKES_FILE), aside: basename(read.setAside), why: null })
-        // A change of its own not saved yet: the file wins (no merge of spells is simple), and one line names what goes.
-        if (!wakesSave.isSaved()) console.error(`Wake record: the change this board had not saved yet is dropped, the other board's file wins (${wakesDiff(wakes, read.record)}).`)
-        // In place: the wake pass and the state hold this object.
-        for (const key of Object.keys(wakes)) delete wakes[key]
-        Object.assign(wakes, read.record)
-        wakesSave.forget()
-        if (Number.isFinite(wakes.courierAt) && !(lastCourierAt > wakes.courierAt)) lastCourierAt = wakes.courierAt
+        takeWakes(read.record)
       }
     }
-    await readLazyFiles({ onlyOwed })
+    await readLazyFiles()
+  }
+  /** B1721 round 3: the wake record read from the file takes the place of this process's (B1864: one place, the gain's and the owed read's). */
+  const takeWakes = record => {
+    // A change of its own not saved yet: the file wins (no merge of spells is simple), and one line names what goes.
+    if (!wakesSave.isSaved()) console.error(`Wake record: the change this board had not saved yet is dropped, the other board's file wins (${wakesDiff(wakes, record)}).`)
+    // In place: the wake pass and the state hold this object.
+    for (const key of Object.keys(wakes)) delete wakes[key]
+    Object.assign(wakes, record)
+    wakesSave.forget()
+    if (Number.isFinite(wakes.courierAt) && !(lastCourierAt > wakes.courierAt)) lastCourierAt = wakes.courierAt
+  }
+  /**
+   * B1864: the owed read of a board process that does not run the loops (its look, beside the store's reload; src/owedRead.mjs): only
+   * the start files still owed, each applied only while still owed and another process holds the loops, so a gain that lands meanwhile
+   * reads them itself. It writes nothing: no wake save, nothing moved aside (a torn file stays owed, `keepAside` false); Main's line,
+   * the clear-only sweep and the start-up check stay the gain's. The lazy files' keepers read into themselves as they load (a read only).
+   */
+  const readOwedFiles = async () => {
+    if (isDemo || historyFrom !== undefined || owedFiles.size === 0) return
+    const json = file => async () => {
+      const read = await readKept(file, clock(), undefined, { keepAside: false })
+      return typeof read.code === 'string' ? { code: read.code } : { value: read.value }
+    }
+    const load = run => async () => {
+      await run()
+      return { value: null }
+    }
+    await readOwed({
+      isOwed: file => owedFiles.has(basename(file)),
+      mayApply: () => ownsLoops.heldByOther(),
+      owe,
+      reads: [
+        { file: ROUNDS_FILE, read: json(ROUNDS_FILE), apply: value => { roundsKept = value } },
+        { file: REFINE_FILE, read: json(REFINE_FILE), apply: value => { refineKept = value } },
+        ...(typeof ideas.reread === 'function' ? [{ file: IDEAS_FILE, read: json(IDEAS_FILE), apply: value => ideas.reread(value) }] : []),
+        ...(wakesSave === null ? [] : [{
+          file: WAKES_FILE,
+          read: async () => {
+            const read = await readWakes(WAKES_FILE, clock(), undefined, { keepAside: false })
+            return typeof read.code === 'string' ? { code: read.code } : { value: read.record }
+          },
+          apply: takeWakes,
+        }]),
+        { file: REQUESTS_FILE, read: load(() => requests.reload()) },
+        ...(!isShowOnly && workWriters !== null ? [{ file: CLICKS_FILE, read: load(() => clicks.load()) }] : []),
+        ...(chatLogs === null ? [] : [{ file: CHAT_LOGS_FILE, read: load(async () => { await chatLogs.reload(); await chatLogs.load() }) }]),
+      ],
+    })
   }
   /** B1721 round 3: what a wake record has that another has not, in a few words: the chats whose spells differ, and the facts. */
   const wakesDiff = (mine, theirs) => {
@@ -5693,10 +5733,10 @@ async function main(args) {
         try {
           await store.reload?.()
         } finally {
-          // B1864: and the start's other files it still owes, once per look and only while one is owed: a process without the loops
-          // never gains, so its owed read is this one (it writes nothing). A file still held stays owed, with its code.
+          // B1864: and the start's other files it still owes, once per look, only while one is owed and another process holds the
+          // loops (`readOwedFiles`): a process without the loops never gains, so this is its owed read. It writes nothing.
           try {
-            if (owedFiles.size > 0) await readStartFiles({ onlyOwed: true })
+            if (owedFiles.size > 0 && ownsLoops.heldByOther()) await readOwedFiles()
           } finally {
             readState.reset()
           }

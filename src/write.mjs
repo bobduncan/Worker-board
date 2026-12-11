@@ -219,6 +219,9 @@ export const stampOf = ms => {
   return `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
 }
 
+/** B1864: the code of a torn file that a read which writes nothing left where it was (`readKept` with `keepAside` false). */
+export const TORN = 'torn'
+
 /**
  * A JSON file the board keeps and reads at its start: `{ value, setAside, unread }`. Not there: value null, nothing
  * else. One that does not parse (torn by a restart or a power cut) is kept aside as `<file>.broken-<time>` and the
@@ -230,9 +233,6 @@ export const stampOf = ms => {
  * B1864: `keepAside` false (the owed read of a board process that does not run the loops, which writes nothing): a torn file is not
  * moved aside but is `code` TORN, so it stays owed and the process that runs the loops keeps it aside as before.
  */
-/** B1864: the code of a torn file that a read which writes nothing left where it was (`readKept` with `keepAside` false). */
-export const TORN = 'torn'
-
 export async function readKept(file, now, fs = files, { parse = JSON.parse, keepAside = true } = {}) {
   let text
   try {

@@ -394,6 +394,17 @@ test("B1862: the gate's no names another board process only while one holds the 
   assert.equal(loopNoWhy({ heldByOther: true, site: 'chat-logs' }), 'Another board process of this project keeps the chat logs: try again in a moment.')
 })
 
+test('B1864: recheck ends the gate\'s held answer: the next call asks the owner again', async () => {
+  let asks = 0
+  const gate = loopGate({ owner: async () => { asks += 1; return true }, now: () => 0, holdMs: 1000 })
+  assert.equal(await gate(), true)
+  assert.equal(await gate(), true)
+  assert.equal(asks, 1, 'held for a second')
+  gate.recheck()
+  await gate()
+  assert.equal(asks, 2)
+})
+
 test('B1864: one order at every place: the holder\'s words first, then this board\'s owed read, then "not yet"', () => {
   const owed = "this board can't read its messages: wakes.json, EBUSY; it keeps trying"
   for (const site of ['write', 'wake', 'chat-logs', 'start', 'check']) {

@@ -795,6 +795,8 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   }
   /** True while the last no was another board process's holding the loop; false after a failed or busy check, or a yes. */
   gate.heldByOther = () => other
+  /** B1864 (chat 1's review): the held answer ends: the next call checks again (server.mjs `owe`: a file owed now ends a yes at once). */
+  gate.recheck = () => { last = null }
   return gate
 }
 
