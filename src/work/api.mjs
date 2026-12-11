@@ -47,7 +47,7 @@ import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRef
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
 import { appendHistory, nextId, oneRead, putBack, readActivitiesText, readItemFile, readStore, removeItem, writeActivities, writeItem } from './store.mjs'
 import { openNaming, renamedItem } from './names.mjs'
-import { readAutopilotClearedFile, readNamesFile, readObsoleteFile, readPartnerAnswersFile, readPauseFile, writeAutopilotClearedFile, writeNames, writeObsoleteFile, writePartnerAnswers, writePause } from './store.mjs'
+import { readAutopilotClearedFile, readLeavingFile, readNamesFile, readObsoleteFile, readPartnerAnswersFile, readPauseFile, writeAutopilotClearedFile, writeNames, writeObsoleteFile, writeLeaving, writePartnerAnswers, writePause } from './store.mjs'
 import { KEPT_WORDS, MOVED_WORDS, NON_BLOCKING_WORDS, REOPENED_WORDS, SHOWN_MS, UNDONE_WORDS, UNDO_ROUTE_LINE, addedCleared, clearedItem, parseAutopilotCleared, startedCleared, undoWords } from './autopilotCleared.mjs'
 import { checkWords, isLate, obsoletePointsOf, openItemsOf } from './obsolete.mjs'
 import { NOTE_LINE, PARTNER_ANSWER_MS, isDecidedForYou, isRoutedToPartner, routesToPartner, takenBackWords } from './partnerAnswers.mjs'
@@ -67,6 +67,7 @@ import { RETIRED_WATCH_RULES, TIMED_STATES, continuationOf, givenBackRefusal, go
 import { ACTIVE, isNoBranch, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
 import { REMOVE_TOOL } from './worktrees.mjs'
 import { routingAction } from './routing/api.mjs'
+import { isRemovalOpen, lastStepAt, leavesWords, markOf, mayGet } from './leaving.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
@@ -503,8 +504,11 @@ function steady(body, w, chat) {
     .sort((a, b) => rank(a) - rank(b) || fixFirst(a, b) || byId(valueOf(a, 'Id'), valueOf(b, 'Id')))
   const all = [...told, ...mine]
   const open = openOf(chat, w)
+  // B1619: a leaving worker is told so first.
+  const leaving = markOf(w.store.leaving, chat, w.prefix)
+  const leaves = leaving === null ? '' : `You ${leavesWords(leaving).replace(/^leaves/, 'leave')} (the person's "Finish its step, then remove"): take nothing new; the board removes you once it is done.\n\n`
   if (all.length === 0) return { ok: true, result: { text: `Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
-  const text = `Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
+  const text = `${leaves}Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
   return { ok: true, result: { text, items: all.map(item => valueOf(item, 'Id')), id: valueOf(all[0], 'Id'), open, changed: false } }
 }
 
@@ -700,6 +704,11 @@ async function take(body, w) {
   // Signals change 3: a step the board gave back from this worker is not its to take, until it is given to it again.
   const givenBack = givenBackRefusal(item, w.who, w.prefix)
   if (givenBack !== null) return refuse(409, givenBack)
+  // B1619 (chat 1's review, finding 90): a leaving worker takes nothing new, before the claim branch: only its last step and the fix rounds
+  // of it (leaving.mjs `mayGet`); its own step under way (F143's late branch) is its own already.
+  const isOwnUnderWay = ['taken', 'in progress'].includes(state) && owner !== null && isOwner(item, w.who, w.prefix)
+  const leaves = isOwnUnderWay ? null : leavingRefusal(w.who, item, w)
+  if (leaves !== null) return refuse(409, `${id}: ${leaves}.`)
   if (HELD.includes(state) && owner !== null && !isOwner(item, w.who, w.prefix)) return refuse(409, `${id}: ${owner} holds it (${state}).`)
   if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return lateBranch(item, found.text, line(body.branch, 120), w)
   // Review 2: a step the backlog showed in progress without naming its worker is the first taker's.
@@ -870,6 +879,8 @@ const NO_PUT_DOWN = { done: false, words: '' }
 async function putDownWaiting(item, w) {
   const id = valueOf(item, 'Id')
   if (!TIMED_STATES.includes(stateOf(item)) || valueOf(item, 'Owner') === null || !isOwner(item, w.who, w.prefix)) return NO_PUT_DOWN
+  // B1619: a leaving worker's waiting step stays with it (no put-down): it would only get new work it may not take.
+  if (markOf(w.store.leaving, w.who, w.prefix) !== null) return NO_PUT_DOWN
   // The one judgement (parked.mjs `putDownCheck`): the record, its writer (the holder's own), the go-live words, the landing lock, a fresh checkpoint.
   // The landing lock unreadable: not known whether a landing runs: no put-down this time (chat 1's re-check: catch its errors).
   let landing = null
@@ -949,6 +960,73 @@ async function pauseWrite(body, w) {
   const done = await writePause(w.dir, record, w.fs, { expected: now.text })
   if (!done.ok) return refuse(/could not be written/.test(done.why) ? 500 : 409, `${done.why}; try again.`)
   return { ok: true, result: { text: `The pause state is ${to} since ${stamp(w.now).slice(11)}.`, pause: record, changed: true } }
+}
+
+/**
+ * B1619 (the person, 2026-11-30: "worker 7,8,9,10 need to finish their current work but dont pick up new things so i can remove them"):
+ * the person's "Finish its step, then remove" (`leave-after`, from Remove's warning or the limit box, `origin` button or limit). In the
+ * store's one queue, the mark is written FIRST (leaving.json, leaving.mjs): its last step is the step it holds, else in the go-live line,
+ * else in review with a check owed or back with it (`lastStepAt`; a take that came first makes that step the last one). Then a step given
+ * to it and not taken goes back to the list, and every step pinned to it is unpinned, each with a History line. A worker that holds no
+ * step is refused: Remove takes it out at once. A leaving.json that can't be read is never written over.
+ */
+async function leaveAfter(body, w) {
+  const named = chatName(line(body.chat, 80), w)
+  const chat = named.name
+  if (chat === '') return refuse(400, 'Name the worker: chat <name>.')
+  if (w.roleOf !== undefined && (w.roleOf(chat) ?? null) !== 'worker') return refuse(409, `${chat} is no worker of the list.`)
+  const file = await readLeavingFile(w.dir, w.fs)
+  if (file.record.broken !== null) return refuse(409, `${file.record.broken}: mend or remove the file first; nothing was written.`)
+  const was = markOf(file.record, chat, w.prefix)
+  if (was !== null) return { ok: true, result: { text: `${chat} ${leavesWords(was)} already.`, mark: was, changed: false } }
+  const lastStep = lastStepAt(w.store.items, chat, w.prefix)
+  if (lastStep === null) return refuse(409, `${chat} holds no step: remove it at once instead.`)
+  const appSession = typeof body.appSession === 'string' && /^local_[\w-]{1,80}$/.test(body.appSession) ? body.appSession : null
+  const mark = { chat, lastStep, at: w.now, by: w.role, origin: body.origin === 'limit' ? 'limit' : 'button', appSession, filed: null }
+  const written = await writeLeaving(w.dir, [...file.record.marks, mark], w.fs, { expected: file.text })
+  if (!written.ok) return refuse(/could not be written/.test(written.why) ? 500 : 409, `${written.why}; try again.`)
+  const back = []
+  const unpinned = []
+  for (const item of [...w.store.items.values()].filter(one => kindOf(one) === 'step' && valueOf(one, 'Id') !== lastStep)) {
+    const id = valueOf(item, 'Id')
+    const found = await load(id, w, { kind: ['step'] })
+    if (!found.ok) continue
+    if (stateOf(found.item) === 'queued' && isOwner(found.item, chat, w.prefix)) {
+      const moved = move(found.item, 'refined', 'server', w, flowCtx(w, [found.item]), ` (back on the list: ${chat} leaves after ${lastStep})`)
+      if (!moved.ok) continue
+      const done = await save(ordered(put(put(moved.item, 'Owner', null), 'Waits on', null)), found.text, w)
+      if (done.ok) back.push(id)
+    } else if (['new', 'refined'].includes(stateOf(found.item)) && valueOf(found.item, 'Pinned') !== null && plain(valueOf(found.item, 'Pinned'), w.prefix) === plain(chat, w.prefix)) {
+      const done = await save(ordered(said(put(copy(found.item), 'Pinned', null), w, `unpinned from ${chat}: it leaves after ${lastStep}`)), found.text, w)
+      if (done.ok) unpinned.push(id)
+    }
+  }
+  const more = [back.length === 0 ? '' : ` Back on the list: ${back.join(', ')}.`, unpinned.length === 0 ? '' : ` Unpinned: ${unpinned.join(', ')}.`].join('')
+  return { ok: true, result: { text: `${chat} ${leavesWords(mark)}: it gets nothing new.${more}`, mark, back, unpinned, changed: true } }
+}
+
+/**
+ * B1619: the end of a mark. `leave-undo` (the person's Undo: the server closes a filed word first, server.mjs), and `leave-end` (the
+ * board: its leave came, `why`), both by the chat's name; `leave-filed` (the board) keeps the id and time of the remove word it filed, for
+ * the row. Never over a leaving.json that can't be read.
+ */
+async function leaveChange(body, w) {
+  const file = await readLeavingFile(w.dir, w.fs)
+  if (file.record.broken !== null) return refuse(409, `${file.record.broken}: nothing was written.`)
+  const name = line(body.chat, 80)
+  const mark = markOf(file.record, name, w.prefix)
+  if (mark === null) return { ok: true, result: { text: `${name || 'That chat'} is not marked to leave.`, changed: false } }
+  const others = file.record.marks.filter(one => one !== mark)
+  if (w.action === 'leave-filed') {
+    const id = line(body.word, 80)
+    if (id === '') return refuse(400, 'Name the remove word: word <id>.')
+    const written = await writeLeaving(w.dir, [...others, { ...mark, filed: { id, at: w.now } }], w.fs, { expected: file.text })
+    return written.ok ? { ok: true, result: { text: `${mark.chat}: its remove word ${id} is filed.`, changed: true } } : refuse(409, `${written.why}; try again.`)
+  }
+  const written = await writeLeaving(w.dir, others, w.fs, { expected: file.text })
+  if (!written.ok) return refuse(409, `${written.why}; try again.`)
+  const why = w.action === 'leave-undo' ? 'kept by your Undo: it stays and gets work again' : line(body.why, 200) || 'its leave came'
+  return { ok: true, result: { text: `${mark.chat} is no longer marked to leave (${why}).`, mark, changed: true } }
 }
 
 /** B299: a picture's name in a few words: its file's name without the folder and the extension. */
@@ -4527,6 +4605,9 @@ async function pin(body, w) {
   const role = w.roleOf?.(chat) ?? null
   if (role === 'helper') return refuse(409, helperNoTask(chat))
   if (role !== 'worker') return refuse(409, `${chat} is no worker of the list: a task is pinned to a worker.`)
+  // B1619: never to a worker that leaves after its last step.
+  const leaving = markOf(w.store.leaving, chat, w.prefix)
+  if (leaving !== null) return refuse(409, `${chat} ${leavesWords(leaving)}: no task is pinned to it.`)
   // T9.1.1: a Quality Assurance task is never pinned to a chat that built the step it checks (or a fix of it): the give would refuse it.
   if (isQaTask(found.item) && barredFrom(found.item, w.store.items).some(name => plain(name, w.prefix) === plain(chat, w.prefix))) {
     return refuse(409, `${id} is a Quality Assurance task: ${chat} built ${valueOf(found.item, 'Checks')} (or a fix of it), so it is not pinned to ${chat}.`)
@@ -5965,6 +6046,21 @@ async function retireQueue(body, w) {
   return done.ok ? changed(next) : done
 }
 
+/**
+ * B1619: why `chat` may not get `item` because it leaves (leaving.mjs `mayGet`, the one rule: its mark in this call's read of the store,
+ * leaving.json; or its removal under way, the lane's `removal`), in plain words; null when it may. `broken`: a leaving.json that can't be
+ * read refuses too (the marks are not known: a give could reach a leaving worker).
+ */
+function leavingRefusal(chat, item, w, { broken = false } = {}) {
+  const leaving = w.store.leaving ?? { marks: [], broken: null }
+  if (broken && leaving.broken !== null) return `${leaving.broken}: no step is given until it is mended`
+  const mark = markOf(leaving, chat, w.prefix)
+  const removalOpen = isRemovalOpen((w.lanes ?? []).find(one => plain(one?.name, w.prefix) === plain(chat, w.prefix)))
+  if (mark === null && !removalOpen) return null
+  if (mayGet(mark, item, w.store.items, { prefix: w.prefix, removalOpen })) return null
+  return `${chat} ${removalOpen ? 'is being removed' : leavesWords(mark)}: it gets nothing new`
+}
+
 /** Redesign Part 2: the states in which a worker holds a task for the give: given (queued) or under way. */
 const HOLDS_FOR_GIVE = ['queued', 'taken', 'in progress']
 
@@ -5990,6 +6086,10 @@ async function give(found, body, w) {
   if (isQaTask(found.item) && barredFrom(found.item, w.store.items).some(name => plain(name, w.prefix) === plain(chat, w.prefix))) return refuse(409, `${id} is a Quality Assurance task: ${chat} built ${valueOf(found.item, 'Checks')} (or a fix of it), so it does not check it.`)
   const holds = [...w.store.items.values()].find(one => kindOf(one) === 'step' && HOLDS_FOR_GIVE.includes(stateOf(one)) && isOwner(one, chat, w.prefix))
   if (holds !== undefined) return refuse(409, `${chat} holds ${valueOf(holds, 'Id')} (${stateOf(holds)}): no second task.`)
+  // B1619 (chat 1's review, finding 89): the authoritative check: the click and the hand-over run in two queues, so a mark written between
+  // the hand-over's read and this give refuses it here; handOver's retry decides again from a fresh read.
+  const leaves = leavingRefusal(chat, found.item, w, { broken: true })
+  if (leaves !== null) return refuse(409, `${id}: ${leaves}.`)
   const hold = w.standardHold?.(found.item) ?? null
   if (hold !== null) return refuse(409, hold)
   const ctx = flowCtx(w, [found.item])
@@ -6044,6 +6144,14 @@ async function rename(body, w) {
     const done = await save(said(next, w, `${nameInLine(from)} renamed to ${nameInLine(to)}${same}`), found.text, w)
     if (done.ok) moved.push(id)
     else failed.push(done.why)
+  }
+  // B1619 (chat 1's review, findings 76 and 88): a leaving worker's mark follows its name, in the same queue turn.
+  const leavingFile = await readLeavingFile(w.dir, w.fs)
+  const leavingMark = leavingFile.record.broken === null ? markOf(leavingFile.record, from, w.prefix) : null
+  if (leavingMark !== null && markOf(leavingFile.record, to, w.prefix) === null) {
+    const written = await writeLeaving(w.dir, leavingFile.record.marks.map(one => (one === leavingMark ? { ...one, chat: to } : one)), w.fs, { expected: leavingFile.text })
+    if (written.ok) moved.push('its leave mark')
+    else failed.push(`its leave mark: ${written.why}`)
   }
   if (w.role !== 'server') {
     const names = await readNamesFile(w.dir, w.fs)
@@ -6424,6 +6532,10 @@ const CHANGE = {
   undo,
   touches,
   rename,
+  'leave-after': leaveAfter,
+  'leave-undo': leaveChange,
+  'leave-filed': leaveChange,
+  'leave-end': leaveChange,
   'pause-all': pauseWrite,
   'resume-all': pauseWrite,
   resumed: pauseWrite,

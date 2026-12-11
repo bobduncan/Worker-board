@@ -13,7 +13,7 @@ import { isFix, sinceMs, valueOf } from './item.mjs'
 import { barredFrom, isQaTask, notDueWhy } from './qaTask.mjs'
 import { isReturned, lineBuilderOf } from './goliveLine.mjs'
 import { givenToOf, moveOf, ownWordsOf } from './reportLines.mjs'
-import { failedFixesOf, isSendBackLine } from './resultCheck.mjs'
+import { isCheckFix, isSendBackLine } from './resultCheck.mjs'
 
 /**
  * The settings' defaults (config.mjs): minutes a follow-up is kept for its worker (0: a preference only, the review of
@@ -222,7 +222,8 @@ export const isNearlyFinished = (item, items) => {
   const root = rootId === null ? undefined : items.get(rootId)
   if (root === undefined || !['review', 'done'].includes(stateOf(root))) return false
   // The person's Send back writes its words on the FIX (api.mjs `acceptAnswer`: "made by your Send back in Q<n>"), the check's on the root.
-  return failedFixesOf(root).includes(idOf(item)) || historyOf(item).some(isSendBackLine)
+  // B1619: the check's half is the one rule resultCheck.mjs `isCheckFix` (leaving.mjs reads it without the Send back).
+  return isCheckFix(item, items) || historyOf(item).some(isSendBackLine)
 }
 
 /**

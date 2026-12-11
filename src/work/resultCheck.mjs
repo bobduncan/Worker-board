@@ -126,6 +126,19 @@ export function failedFixesOf(item) {
 }
 
 /**
+ * B1619 (chat 1's review, finding 85): whether a step is a fix ROUND that a failed result check made: its direct parent (`Fix of`) is a
+ * step in review or done whose failed result check named it (`failedFixesOf`). The one rule: handOut.mjs `isNearlyFinished` (with the
+ * person's Send back besides) and leaving.mjs `mayGet` (without it) read it. A Send back fix is none: it goes to any worker.
+ */
+export function isCheckFix(item, items) {
+  const id = valueOf(item, 'Id')
+  const parentId = String(valueOf(item, 'Fix of') ?? '').match(/\bB\d+\b/)?.[0] ?? null
+  const parent = parentId === null ? undefined : items?.get(parentId)
+  if (parent === undefined || !['review', 'done'].includes(valueOf(parent, 'State'))) return false
+  return failedFixesOf(parent).includes(id)
+}
+
+/**
  * Where the step's last result check since its last report stands: 'passed', 'failed', 'waits' (for the person), or
  * null (none yet).
  */
