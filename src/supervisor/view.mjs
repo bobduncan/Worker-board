@@ -112,9 +112,10 @@ export function buildView({ state = {}, items = new Map(), outbox = [], keep = n
     workCalls: state.workCalls !== null && typeof state.workCalls === 'object' ? Object.freeze({ ...state.workCalls }) : null,
     // B1535: what the slow work calls of the last 10 min waited on (callTrace.mjs `slowCause`, with the build's way), or null.
     slowCause: state.slowCause !== null && typeof state.slowCause === 'object' && Number.isFinite(state.slowCause.calls) ? Object.freeze({ ...state.slowCause }) : null,
-    lateCalls: Object.freeze((Array.isArray(state.lateCalls) ? state.lateCalls : []).filter(one => Number.isFinite(one?.at) && Number.isFinite(one?.ms)).map(one => Object.freeze({ at: one.at, ms: one.ms, ...(typeof one.popup === 'string' ? { popup: one.popup } : {}) }))),
-    // B1891: the late calls held in their chats' own processes (hearing.mjs `heldCalls`, `[{ at, ms }]`): board-slow counts none of them.
-    heldCalls: Object.freeze((Array.isArray(state.heldCalls) ? state.heldCalls : []).filter(one => Number.isFinite(one?.at) && Number.isFinite(one?.ms)).map(one => Object.freeze({ at: one.at, ms: one.ms }))),
+    lateCalls: Object.freeze((Array.isArray(state.lateCalls) ? state.lateCalls : []).filter(one => Number.isFinite(one?.at) && Number.isFinite(one?.ms)).map(one => Object.freeze({ at: one.at, ms: one.ms, ...(typeof one.popup === 'string' ? { popup: one.popup, chat: typeof one.chat === 'string' ? one.chat : null } : {}) }))),
+    // B1891: the late calls held in their chats' own processes (hearing.mjs `heldCalls`, `[{ at, ms, sent, chat }]`): board-slow counts none of
+    // them, and each takes away the one popup ask its own chat filed for it.
+    heldCalls: Object.freeze((Array.isArray(state.heldCalls) ? state.heldCalls : []).filter(one => Number.isFinite(one?.at) && Number.isFinite(one?.ms)).map(one => Object.freeze({ at: one.at, ms: one.ms, sent: Number.isFinite(one.sent) ? one.sent : one.at - one.ms, chat: typeof one.chat === 'string' ? one.chat : null }))),
     since: statesSince(timeline, lanes),
     repairs: Object.freeze([...repairs]),
     // B1302 (X211): the PC's test queue (src/testQueue.mjs): `runs` `[{ cwd, label, state, since, ahead }]` that wait or run now, and `seen`

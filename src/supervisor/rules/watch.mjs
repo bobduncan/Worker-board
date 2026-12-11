@@ -1533,6 +1533,8 @@ const SLOW_PAIR_MS = 2 * MIN
 const SLOW_LOOK_MS = 10 * MIN
 /** F9's review: a late answer this long before a popup ask's filing (the call had waited a minute then) is that popup's own call. */
 const POPUP_BEFORE_MS = MIN
+/** B1891: how far a held call's send and answer may stand off its popup ask's minute and filing (the mod's tick and the filing's write). */
+const POPUP_SLACK_MS = 5000
 /** A call sent this close after a sleep began (or before) still counts as sent before it. */
 const SLEEP_SLACK_MS = 5000
 /** Round 3: a stall of the loop can be a hang with the PC awake only under this long, and only for a call sent this long before its end. */
@@ -1559,11 +1561,20 @@ function boardSlow(view) {
   // F9's review: a popup ask for a slow board call (state.mjs, work/lists.mjs `boardCallPopups`) and the late answer of that same call are
   // one slow call: a popup counts only when no call was answered late from a minute before its filing to 10 minutes after.
   const answered = (view.lateCalls ?? []).filter(one => typeof one.popup !== 'string')
-  const near = (popup, call) => call.at >= popup.at - POPUP_BEFORE_MS && call.at <= popup.at + SLOW_LOOK_MS
-  // B1891 (the result check of B1767): a call held in its chat's own process (view `heldCalls`) is no late call, and the popup ask its chat
-  // filed for it once it waited a minute is its own too: a held call answered near the popup that waited at least as long takes it away.
-  const isTwice = popup => answered.some(call => near(popup, call)) || (view.heldCalls ?? []).some(call => near(popup, call) && call.ms >= popup.ms)
-  const recent = (view.lateCalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS && !duringSleep(one) && !(typeof one.popup === 'string' && isTwice(one))).sort((a, b) => a.at - b.at)
+  const isTwice = popup => answered.some(call => call.at >= popup.at - POPUP_BEFORE_MS && call.at <= popup.at + SLOW_LOOK_MS)
+  // B1891 (the result check of B1767, chat 1's review): a call held in its chat's own process (view `heldCalls`) is no late call, and the popup
+  // ask its chat filed for it once it waited a minute is its own too. Tied to its own call: the same chat, sent by the popup's minute
+  // (`popup.at - popup.ms`, give or take POPUP_SLACK_MS), still waiting at the filing (answered from POPUP_SLACK_MS before it to 10 min after);
+  // one held call takes away at most one popup, the oldest it fits.
+  const heldLeft = [...(view.heldCalls ?? [])]
+  const ownHeld = new Set((view.lateCalls ?? []).filter(one => typeof one.popup === 'string').sort((a, b) => a.at - b.at).filter(popup => {
+    const index = heldLeft.findIndex(call => typeof popup.chat === 'string' && call.chat === popup.chat && call.sent <= popup.at - popup.ms + POPUP_SLACK_MS
+      && call.at >= popup.at - POPUP_SLACK_MS && call.at <= popup.at + SLOW_LOOK_MS)
+    if (index === -1) return false
+    heldLeft.splice(index, 1)
+    return true
+  }))
+  const recent = (view.lateCalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS && !duringSleep(one) && !(typeof one.popup === 'string' && (isTwice(one) || ownHeld.has(one)))).sort((a, b) => a.at - b.at)
   if (!recent.some((one, index) => index > 0 && one.at - recent[index - 1].at <= SLOW_PAIR_MS)) return []
   const worst = Math.max(...recent.map(one => one.ms))
   const inLook = (view.stalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS).sort((a, b) => a.at - b.at)

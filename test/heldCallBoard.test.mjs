@@ -120,22 +120,32 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
   await pause(WAITED_MS + 2_000)
 
   // Ash's quick call (sent now), then Lead's call sent 11 s ago: all its wait was before the board took it, and Ash's arrived meanwhile.
-  const quick = `${NAMES.Ash}-${Date.now()}-2`
-  assert.equal((await work('Ash', { action: 'pause-state' }, quick)).status, 200)
-  const heldRequest = `${NAMES.Lead}-${Date.now() - WAITED_MS}-3`
-  assert.equal((await work('Lead', { action: 'pause-state' }, heldRequest)).status, 200)
-  // Ash's own late call: only Lead's (11 s before the board, never quick) and Ash's own arrived inside its wait: the board's.
-  const lateRequest = `${NAMES.Ash}-${Date.now() - WAITED_MS}-4`
-  assert.equal((await work('Ash', { action: 'pause-state' }, lateRequest)).status, 200)
-
-  const lines = await until(async () => {
-    const all = await trace()
-    return [heldRequest, lateRequest].every(request => all.some(one => one.request === request)) ? all : null
-  }, 'both late calls\' trace lines')
-  const lineOf = request => lines.find(one => one.request === request)
+  // Ash's own late call after it: only Lead's (11 s before the board, never quick) and Ash's own arrived inside its wait: the board's.
+  // Chat 1's review: under a full gate the board's loop may block a moment inside the wait (then the tracer rightly calls Lead's call the
+  // board's): the trio is tried once more after a pause, never more.
+  const trio = async round => {
+    const quick = `${NAMES.Ash}-${Date.now()}-${round * 10 + 2}`
+    assert.equal((await work('Ash', { action: 'pause-state' }, quick)).status, 200)
+    const heldRequest = `${NAMES.Lead}-${Date.now() - WAITED_MS}-${round * 10 + 3}`
+    assert.equal((await work('Lead', { action: 'pause-state' }, heldRequest)).status, 200)
+    const lateRequest = `${NAMES.Ash}-${Date.now() - WAITED_MS}-${round * 10 + 4}`
+    assert.equal((await work('Ash', { action: 'pause-state' }, lateRequest)).status, 200)
+    const lines = await until(async () => {
+      const all = await trace()
+      return [heldRequest, lateRequest].every(request => all.some(one => one.request === request)) ? all : null
+    }, 'both late calls\' trace lines')
+    const lineOf = request => lines.find(one => one.request === request)
+    return { held: lineOf(heldRequest), late: lineOf(lateRequest) }
+  }
+  let calls = await trio(0)
+  const retried = calls.held.held !== 'chat'
+  if (retried) {
+    await pause(WAITED_MS + 2_000)
+    calls = await trio(1)
+  }
   // The tracer's own verdicts (the precondition of the wiring under test).
-  assert.equal(lineOf(heldRequest).held, 'chat', JSON.stringify(lineOf(heldRequest)))
-  assert.equal(lineOf(lateRequest).held ?? null, null, JSON.stringify(lineOf(lateRequest)))
+  assert.equal(calls.held.held, 'chat', JSON.stringify(calls.held))
+  assert.equal(calls.late.held ?? null, null, JSON.stringify(calls.late))
 
   // A write, so the next state is built anew with the hearing log as it stands now.
   assert.equal((await work('Lead', { action: 'note', to: 'main', text: 'after the calls' })).status, 200)
@@ -144,8 +154,11 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
     return Array.isArray(read.lateCalls) && read.lateCalls.length > 0 ? read : null
   }, 'the state names a late call')
   const waits = list => (Array.isArray(list) ? list : []).filter(one => typeof one.popup !== 'string').map(one => one.ms)
-  assert.equal(waits(state.lateCalls).length, 1, `late calls: ${JSON.stringify(state.lateCalls)}`)
+  // The board's own late call (a first trio whose Lead call the board held adds its two, never a held one).
+  assert.equal(waits(state.lateCalls).length, retried ? 3 : 1, `late calls: ${JSON.stringify(state.lateCalls)}`)
   assert.ok(waits(state.lateCalls)[0] >= WAITED_MS, 'the board\'s own late call is counted')
-  assert.equal(waits(state.heldCalls).length, 1, `held calls: ${JSON.stringify(state.heldCalls)}`)
-  assert.ok(waits(state.heldCalls)[0] >= WAITED_MS, 'the held call stands apart')
+  const heldNow = state.heldCalls.filter(one => one.ms >= WAITED_MS)
+  assert.ok(heldNow.length >= 1, `held calls: ${JSON.stringify(state.heldCalls)}`)
+  // B1891 (chat 1's review): with its chat and its send, so a popup ask is tied to its own chat's call.
+  assert.deepEqual([heldNow.at(-1).chat, heldNow.at(-1).sent], ['Lead', heldNow.at(-1).at - heldNow.at(-1).ms])
 })

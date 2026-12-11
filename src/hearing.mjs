@@ -44,14 +44,14 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
       last = Math.max(last ?? -Infinity, at)
       forget(at)
     },
-    answered(request, at, { held = null } = {}) {
+    answered(request, at, { held = null, chat = null } = {}) {
       const sent = sentAtOf(request)
       if (sent === null || !Number.isFinite(at) || at - sent <= lateMs) return
       // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
-      // answer of the board's, so board-slow never counts it. B1891: it is kept apart (`heldCalls`), so board-slow knows a popup ask
-      // its chat filed for it is that held call's, not the board's.
+      // answer of the board's, so board-slow never counts it. B1891: it is kept apart (`heldCalls`), with its chat and its send, so
+      // board-slow knows the popup ask that chat filed for it is that held call's, not the board's (chat 1's review: tied to its own call).
       const list = held === 'first' || held === 'chat' ? kept : late
-      list.push({ at, ms: at - sent, ...(list === kept ? { held } : {}) })
+      list.push({ at, ms: at - sent, ...(list === kept ? { held, sent, chat: typeof chat === 'string' ? chat : null } : {}) })
       if (list.length > 200) list.shift()
     },
     view(now) {
@@ -61,6 +61,31 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
       return { deaf: deaf.map(one => ({ ...one })), open, lateCalls: late.map(one => ({ ...one })), heldCalls: kept.map(one => ({ ...one })) }
     },
   }
+}
+
+/** B1891: how far back the call trace seeds the held calls at the board's start (board-slow looks back as far). */
+export const HELD_SEED_MS = 10 * 60_000
+
+/**
+ * B1891 (chat 1's review): the held calls live in memory only, so a board started anew within 10 minutes of a popup ask for a held call
+ * would count that popup as its own slow call. At its start the board feeds the hearing log (`log.answered`) the held calls of the call
+ * trace's last HELD_SEED_MS (`text`, data/call-trace.jsonl: each line `{ request, sent, total, held, chat }`); every other line is left.
+ * Returns how many held lines it fed (the log keeps only the late ones). PURE but for the log.
+ */
+export function seedHeldCalls(log, text, now) {
+  if (log === null || typeof log?.answered !== 'function' || typeof text !== 'string') return 0
+  let fed = 0
+  for (const raw of text.split('\n')) {
+    if (!raw.includes('"held":"')) continue
+    let line = null
+    try { line = JSON.parse(raw) } catch { continue }
+    if (line?.held !== 'first' && line?.held !== 'chat') continue
+    const at = Number.isFinite(line.sent) && Number.isFinite(line.total) ? line.sent + line.total : null
+    if (at === null || now - at > HELD_SEED_MS || at > now) continue
+    log.answered(line.request, at, { held: line.held, chat: typeof line.chat === 'string' ? line.chat : null })
+    fed += 1
+  }
+  return fed
 }
 
 /**
