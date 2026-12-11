@@ -123,7 +123,8 @@ async function makeBoard(t) {
   const env = { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000', WORKER_BOARD_KEY: KEY }
   return {
     port, second, project, data, file,
-    // The start files other than the store's (server.mjs `readStartFiles`): those this fix reads on a process without the loops.
+    // The start files other than the store's (server.mjs `roundReads`, `lazyReads`, the ideas and the wake record, walked by the gain's
+    // read and the owed read alike): those this fix reads on a process without the loops.
     startFiles: ['ideas.json', 'rounds.json', 'refine-gate.json', 'wakes.json', 'work-requests.json', 'clicks.jsonl', 'chat-logs.json'].map(file),
     lock: join(project, '.claude', 'sync-loop.json'),
     hold: async files => {
@@ -147,8 +148,10 @@ async function pageOf(port) {
     return { status: res.status, text: (await res.text()).trim() }
   }
   const bridge = (path, body, more = {}) => send(path, body, { 'X-Board-Key': KEY, 'X-Workers-Mod': '0.43.0', ...more })
+  const state = async () => (await fetch(`http://127.0.0.1:${port}/api/state`, { headers })).json()
   return {
     unread,
+    state,
     say: () => send('/api/say', { to: 'Main', text: 'Hello' }),
     wake: () => send('/api/say', { command: 'wake-again', chat: 'Units' }),
     saveLog: () => bridge('/api/bridge/work', { chat: 'Units', session: 'units-id', action: 'save-log', stepId: 'B1' }, { 'X-Work-Request': `units-req-${Date.now()}` }),
@@ -190,6 +193,8 @@ test('B1864: a second board process whose start files are held names the holder\
   await held.free()
   await until(async () => (await b.unread()).length === 0, 'the second read its owed files while the other holds', 20_000)
   assert.equal(JSON.parse(await readFile(one.lock, 'utf8')).pid, holder.child.pid, 'the first still holds the loops')
+  // What it read is applied, not only no longer owed: the person's idea shows on its page before any gain.
+  assert.deepEqual((await b.state()).design.ideas.map(idea => idea.name), ['Shield'], 'the idea read by the owed read shows')
   // The holder ends: the second takes over, and Main gets the one line of its owed read.
   await stop(holder.child)
   await until(async () => JSON.parse(await readFile(join(one.project, '.claude', 'board.json'), 'utf8').catch(() => '{}')).url === `http://127.0.0.1:${one.second}`, 'the second runs the loops', 60_000)

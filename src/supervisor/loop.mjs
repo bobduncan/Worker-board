@@ -762,9 +762,12 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   let other = false
   /** B1721 round 2: another process held the loops since this process's last good gain. */
   let afterOther = false
+  /** B1864 (chat 1's delta review): how many rechecks were asked; one asked while a check ran (in its gain) keeps its yes from being held. */
+  let rechecks = 0
   const gate = () => {
     if (last !== null && now() - last.at < holdMs) return Promise.resolve(last.owns)
     asking ??= (async () => {
+      const seen = rechecks
       let owns = false
       other = false
       try {
@@ -788,7 +791,8 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
         }
       }
       was = owns
-      last = { at: now(), owns }
+      // B1864: a recheck asked meanwhile (a file owed during the gain) is no held yes: the next call checks again.
+      last = owns && rechecks !== seen ? null : { at: now(), owns }
       return owns
     })().finally(() => { asking = null })
     return asking
@@ -796,7 +800,10 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
   /** True while the last no was another board process's holding the loop; false after a failed or busy check, or a yes. */
   gate.heldByOther = () => other
   /** B1864 (chat 1's review): the held answer ends: the next call checks again (server.mjs `owe`: a file owed now ends a yes at once). */
-  gate.recheck = () => { last = null }
+  gate.recheck = () => {
+    rechecks += 1
+    last = null
+  }
   return gate
 }
 

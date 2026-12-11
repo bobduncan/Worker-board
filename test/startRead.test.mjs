@@ -405,6 +405,29 @@ test('B1864: recheck ends the gate\'s held answer: the next call asks the owner 
   assert.equal(asks, 2)
 })
 
+test('B1864: a recheck asked during a gain (a file owed meanwhile) is not lost: that yes is not held, the next call checks again', async () => {
+  let asks = 0
+  let gate = null
+  let oweNow = false
+  gate = loopGate({
+    owner: async () => { asks += 1; return true },
+    now: () => 0,
+    holdMs: 1000,
+    isOwed: () => oweNow,
+    onGained: async () => {
+      // server.mjs `owe`: a file owed during the gain's read asks the gate to check again.
+      gate.recheck()
+    },
+  })
+  oweNow = true
+  assert.equal(await gate(), true)
+  oweNow = false
+  await gate()
+  assert.equal(asks, 2, 'the yes given while a recheck came in is not held')
+  await gate()
+  assert.equal(asks, 2, 'a yes with no recheck meanwhile is held as ever')
+})
+
 test('B1864: one order at every place: the holder\'s words first, then this board\'s owed read, then "not yet"', () => {
   const owed = "this board can't read its messages: wakes.json, EBUSY; it keeps trying"
   for (const site of ['write', 'wake', 'chat-logs', 'start', 'check']) {

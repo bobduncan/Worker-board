@@ -3136,7 +3136,7 @@ files until it has read them; its start never ends on it (the page would be down
    B1864: one order, in that one place: another process that holds the loops first (its page), then this board's own owed read
    ("can't read its messages: ...: try again in a moment."), then "not yet"; no site checks the owed files before it, so a second
    board process whose start could not read a file names the holder's page, never only "not read yet" for ever. A file owed
-   anew (a clicks record that could not be read) ends the gate's held yes at once (`recheck`), so no write gets through in its second.
+   anew (a clicks record that could not be read) ends the gate's held yes at once (`recheck`; one asked during a gain keeps that yes from being held), so no write gets through in its second.
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -3155,7 +3155,9 @@ files until it has read them; its start never ends on it (the page would be down
    waits: a result is applied only while its file is still owed and another process still holds the loops, else the gain's own
    read decides. Once read, its page drops the line while the other holds the loops. A clicks record that can't be read is owed and counts as none in the state, so the state
    (and this reason) still shows; no click is settled while a file is owed.
-7. **The other files of the start, one list**: read by one function (server.mjs `readStartFiles`) at each gain,
+7. **The other files of the start**, in two tables and two named entries (B1864: `roundReads` { file, set }, `lazyReads` { file,
+   load }, the ideas and the wake record), walked alike by the gain's read and the owed read of a process without the loops (point 6):
+   read by one function (server.mjs `readStartFiles`) at each gain,
    and as the start's owed read. Each that is there but can't be read is owed as the outbox is (the loops wait, the writes get
    the 409), and its memory is never replaced by none. The ones read only at first use (work-requests.json, clicks.jsonl,
    chat-logs.json) are read at the start as well, before the server answers. Their keepers keep the rule themselves too:

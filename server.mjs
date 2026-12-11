@@ -2510,11 +2510,16 @@ async function main(args) {
    * B1721: the rounds and the refine gate, read at the start and at each gain (`readStartFiles`), one read: a file that can't be read
    * is owed and what was known stays.
    */
+  /** B1864 (one rule, one place): the rounds' files, `{ file, set }`, walked by the gain's read (`readRoundFiles`) and the owed read (`readOwedFiles`). */
+  const roundReads = [
+    { file: ROUNDS_FILE, set: value => { roundsKept = value } },
+    { file: REFINE_FILE, set: value => { refineKept = value } },
+  ]
   const readRoundFiles = async () => {
-    const rounds = await kept(ROUNDS_FILE, undefined, null, { isOwed: true })
-    if (!owedFiles.has(basename(ROUNDS_FILE))) roundsKept = rounds
-    const refine = await kept(REFINE_FILE, undefined, null, { isOwed: true })
-    if (!owedFiles.has(basename(REFINE_FILE))) refineKept = refine
+    for (const { file, set } of roundReads) {
+      const value = await kept(file, undefined, null, { isOwed: true })
+      if (!owedFiles.has(basename(file))) set(value)
+    }
   }
   const kept = async (file, parse = JSON.parse, report = null, { isOwed = false } = {}) => {
     const read = await readKept(file, clock(), undefined, { parse })
@@ -5473,7 +5478,9 @@ async function main(args) {
   // outbox and the notes of what was sent and seen), so it sends nothing twice and writes no old state over a new
   // one, and the mod finds it at once.
   // B529: and the journal of the chat logs, whose open logs it finishes (a holder that died left them).
-  // B1721: and every file of the start (`readStartFiles`, the one list): the start's read that failed is owed, and is this read.
+  // B1721: and every file of the start (`readStartFiles`): the start's read that failed is owed, and is this read. B1864: the files are
+  // in two tables (`roundReads`, `lazyReads`) and two named entries (the ideas, the wake record), walked by the gain's read and by the
+  // owed read of a process without the loops (`readOwedFiles`) alike.
   const REQUESTS_FILE = join(HERE, 'data', 'work-requests.json')
   const CLICKS_FILE = join(HERE, 'data', 'clicks.jsonl')
   const CHAT_LOGS_FILE = join(HERE, 'data', 'chat-logs.json')
@@ -5490,14 +5497,21 @@ async function main(args) {
    * B1721: the files read only at their first use (the work calls' answers, the clicks, the journal of the chat logs), read at the
    * start, so one that can't be read is owed before anything uses it.
    */
+  /** B1864 (one rule, one place): the files read at first use, `{ file, load }` (`load` throws when it can't read), walked by both reads. */
+  const lazyReads = [
+    { file: REQUESTS_FILE, load: () => requests.reload() },
+    ...(!isShowOnly && workWriters !== null ? [{ file: CLICKS_FILE, load: () => clicks.load() }] : []),
+    ...(chatLogs === null ? [] : [{
+      file: CHAT_LOGS_FILE,
+      load: async () => {
+        await chatLogs.reload()
+        await chatLogs.load()
+      },
+    }]),
+  ]
   const readLazyFiles = async () => {
     if (isDemo || historyFrom !== undefined) return
-    await loadOwed(REQUESTS_FILE, () => requests.reload())
-    if (!isShowOnly && workWriters !== null) await loadOwed(CLICKS_FILE, () => clicks.load())
-    if (chatLogs !== null) await loadOwed(CHAT_LOGS_FILE, async () => {
-      await chatLogs.reload()
-      await chatLogs.load()
-    })
+    for (const { file, load } of lazyReads) await loadOwed(file, load)
   }
   /**
    * B1721: reads every file of the start but the store's into the memory again: at each gain (the board that ran the loops wrote
@@ -5560,8 +5574,7 @@ async function main(args) {
       mayApply: () => ownsLoops.heldByOther(),
       owe,
       reads: [
-        { file: ROUNDS_FILE, read: json(ROUNDS_FILE), apply: value => { roundsKept = value } },
-        { file: REFINE_FILE, read: json(REFINE_FILE), apply: value => { refineKept = value } },
+        ...roundReads.map(({ file, set }) => ({ file, read: json(file), apply: set })),
         ...(typeof ideas.reread === 'function' ? [{ file: IDEAS_FILE, read: json(IDEAS_FILE), apply: value => ideas.reread(value) }] : []),
         ...(wakesSave === null ? [] : [{
           file: WAKES_FILE,
@@ -5571,9 +5584,7 @@ async function main(args) {
           },
           apply: takeWakes,
         }]),
-        { file: REQUESTS_FILE, read: load(() => requests.reload()) },
-        ...(!isShowOnly && workWriters !== null ? [{ file: CLICKS_FILE, read: load(() => clicks.load()) }] : []),
-        ...(chatLogs === null ? [] : [{ file: CHAT_LOGS_FILE, read: load(async () => { await chatLogs.reload(); await chatLogs.load() }) }]),
+        ...lazyReads.map(({ file, load: run }) => ({ file, read: load(run) })),
       ],
     })
   }
