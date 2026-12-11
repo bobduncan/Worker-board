@@ -148,7 +148,7 @@ test('the card keeps the keyboard focus over a redraw, says its standing in its 
   const card = script.slice(script.indexOf('function drawAdvisorLane'), script.indexOf('function drawLanes'))
   // B307: the time column says its time while it works, nothing else; its pill says how it stands.
   assert.ok(!card.includes("el('span', 'state', standing.label)"))
-  assert.ok(card.includes("el('span', `pill is-${standing.key}`, standing.label)"))
+  assert.ok(card.includes("el('span', `pill is-${standing.key}${isLateStatus(laneStatus(advisor)) ? ' is-late' : ''}`, standing.label)"))
   // Nothing waiting, or a server without the count: the column stays empty.
   assert.ok(card.includes('if (queued !== null)'))
   assert.ok(!card.includes("'Nothing waits for it'"))

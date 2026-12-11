@@ -306,3 +306,22 @@ test('a hold counts only by its own whole History line, whatever its writer\'s n
   assert.equal(Number.isNaN(heldAtMs(quoted)), true)
   assert.equal(heldAtMs(real), new Date(2026, 9, 17, 9, 40).getTime())
 })
+
+test('B1720: a look put under ANOTHER step as it was kept counts as freed, with the minute of its routed line; one put under this step never held it', () => {
+  // The routed line (api.mjs `routeAsk`) is followed by "put under <step>" only for an ask that was under no step, and the ask's `Of` becomes
+  // that very step: so no real call leaves an open ask under this step whose "put under" line names another one. The case is made
+  // up, as the mutant of `isPutUnder` without the step's id needs it (the real "put under this step" case is askHoldsRefinedReal's).
+  const kept = (under, id = 'Q1') => {
+    const look = ask(id, 'B20', { asks: 'look', route: 'recap', routeLines: [KEPT_LOOK_WORDS] })
+    look.sections.set('History', [...look.sections.get('History'), '- 2026-10-17 09:50 server: autopilot: routed to recap', `- 2026-10-17 09:50 server: autopilot: put under ${under}, the step its picture names`])
+    return storeWith([look])
+  }
+  const freed = work => stepAsks.freedAsksOf(work.items, work.items.get('B20'))
+  // Ids that begin alike: the line's comma ends the id, so "B2" and "B200" are other steps than B20, and B21 is one.
+  for (const other of ['B2', 'B200', 'B21']) assert.deepEqual(freed(kept(other)), [{ id: 'Q1', since: '2026-10-17 09:50' }], `put under ${other}`)
+  assert.deepEqual(freed(kept('B20')), [], 'put under this step')
+  // The same line after a routed line of a look kept at its filing (same minute as its "asked" line) changes nothing: it held nothing either way.
+  const atFiling = ask('Q2', 'B20', { asks: 'look', route: 'recap', routeLines: [KEPT_LOOK_WORDS] })
+  atFiling.sections.set('History', [atFiling.sections.get('History')[0], '- 2026-10-17 09:30 server: autopilot: routed to recap', '- 2026-10-17 09:30 server: autopilot: put under B2, the step its picture names'])
+  assert.deepEqual(freed(storeWith([atFiling])), [])
+})

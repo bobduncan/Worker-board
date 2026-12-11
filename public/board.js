@@ -135,6 +135,12 @@ function statusBeneath(lane, status) {
   return typeof lane.statusBeneath === 'string' && Object.hasOwn(STATUS_VIEW, lane.statusBeneath) ? lane.statusBeneath : status
 }
 
+/**
+ * B1720: whether the lane's pill draws amber (`is-late`): the status that needs a look and says so by its tone (laneStatus): an Unknown one
+ * past its age, a Working one the server marked, a late restart (Restarting, whose restart did not happen). One rule for the lane pill, the
+ * simple view's row and the Workers pane.
+ */
+const isLateStatus = found => found !== null && found.tone === 'attention' && ['Unknown', 'Working', 'Restarting'].includes(found.status)
 // chatstatus:end
 
 // waitline:start
@@ -2511,7 +2517,7 @@ function fillSimpleColumns(steps, workers) {
   const workersHead = el('h2', 'simple-col-head', 'Workers')
   workersHead.append(el('small', 'muted', workers.busy))
   const rowOf = row => {
-    const line = el('div', `simple-row simple-worker is-${row.tone}`)
+    const line = el('div', `simple-row simple-worker is-${row.tone}${row.isLate === true ? ' is-late' : ''}`)
     const middle = el('div', 'simple-task')
     // F9's review: a chat that waits because it asks in its chat: "Open its chat" beside its status words (askChatHref).
     const askLink = drawAskChatLink(row.chat ?? null, row.name, 'simple-chat-link chat-link')
@@ -3593,7 +3599,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
         name: lane.name, code: held?.id ?? null, task: held === null ? null : held.title, percent: time?.share == null ? null : Math.round(time.share * 100),
         left: held === null || !isWorking ? simpleIdle(lane) : time.main, leftOf: held === null || !isWorking ? '' : time.of, isOverdue: time?.isOverdue === true,
         hover: [held === null ? null : `${held.id} ${held.title}`, ...heldHover(held, now)].filter(Boolean).join('\n'),
-        tone: laneStatus(lane)?.key ?? lane.state, ...(run === null ? {} : { run }),
+        tone: laneStatus(lane)?.key ?? lane.state, ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}), ...(run === null ? {} : { run }),
       }
     }
     const task = lane.task ?? null
@@ -3610,6 +3616,7 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
       percent: hasSteps ? Math.round(Math.max(0, Math.min(1, task.step / task.steps)) * 100) : null,
       left: waitsForPartner ? simpleIdle(lane) : simpleLeft(lane, now) ?? simpleIdle(lane),
       tone: laneStatus(lane)?.key ?? lane.state,
+      ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}),
       ...(run === null ? {} : { run }),
     }
   }
@@ -4017,7 +4024,7 @@ function drawLane(lane, state) {
 
   const who = el('div', 'who')
   const names = el('div', 'who-names')
-  const pill = el('span', `pill is-${found?.key ?? lane.state}${(found?.status === 'Unknown' || found?.status === 'Working') && found.tone === 'attention' ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
+  const pill = el('span', `pill is-${found?.key ?? lane.state}${isLateStatus(found) ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
   if (found !== null) pill.dataset.status = found.status
   // Where the status needs words of its own: an asleep chat's process ended and a message wakes it; one that does not run waits
   // until its chat is opened (B315). They are the pill's tooltip, not a second status.
@@ -4678,7 +4685,7 @@ function drawAdvisorLane(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', advisor.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(advisor))
+  names.append(el('h3', '', advisor.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(advisor)) ? ' is-late' : ''}`, standing.label), ...standingParts(advisor))
   const runChip = drawRunChip(runChipOf(advisor))
   if (runChip !== null) names.append(runChip)
   who.append(sign, names)
@@ -4805,7 +4812,7 @@ function drawHelperCard(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', helper.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(helper))
+  names.append(el('h3', '', helper.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(helper)) ? ' is-late' : ''}`, standing.label), ...standingParts(helper))
   const runChip = drawRunChip(runChipOf(helper))
   if (runChip !== null) names.append(runChip)
   who.append(sign, names)
@@ -4868,7 +4875,7 @@ function drawOwnerCard(state) {
   sign.setAttribute('aria-hidden', 'true')
   sign.append(icon('advisor'))
   const names = el('div', 'who-names')
-  names.append(el('h3', '', owner.name), el('span', `pill is-${standing.key}`, standing.label), ...standingParts(owner), el('small', 'owner-role', view.label))
+  names.append(el('h3', '', owner.name), el('span', `pill is-${standing.key}${isLateStatus(laneStatus(owner)) ? ' is-late' : ''}`, standing.label), ...standingParts(owner), el('small', 'owner-role', view.label))
   if (view.setting !== null) {
     const chip = el('small', `owner-setting${view.setting.isSet ? '' : ' is-unset'}`, view.setting.text)
     chip.title = view.setting.isSet ? 'The board holds it at this model and effort' : 'The board is setting it to this model and effort'
@@ -21284,7 +21291,10 @@ function advisorRefine(backlog) {
   const status = answered.stepStatus ?? null
   // refine-stop-tone: a held step's line is its hold, quiet, with no Send again (`stepStatus.stop`).
   if (status?.stop !== null && typeof status?.stop === 'object' && typeof status.stop.text === 'string') return { step: answered.id, text: status.stop.text, tone: status.stop.tone, canSend: status.stop.canSend === true }
-  return { step: answered.id, text: status?.line ?? `${answered.id}: answers in`, tone: 'answered' }
+  // B1720: a step on the ready list with its round left open has no `line` (only a new step has one): its status's own words say
+  // where it stands ("B9: held: its refine is not ready"); "answers in" only for a step with no status.
+  const words = typeof status?.words === 'string' && status.words !== '' ? `${answered.id}: ${status.words}` : null
+  return { step: answered.id, text: status?.line ?? words ?? `${answered.id}: answers in`, tone: 'answered' }
 }
 // advisorrefine:end
 

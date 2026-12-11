@@ -10,7 +10,7 @@
 // (the mod refreshes `at` with every 5 s ping, so a live chat's age is seconds). Times are the board's own clock (`now`).
 
 import { STATUSES } from './statusNames.mjs'
-import { BAN_WHY_MARK, REFUSED_MARK, UNANSWERED_WHY } from './work/handover.mjs'
+import { BAN_WHY_MARK, REFUSED_MARK, RESTART_LATE_WHY, UNANSWERED_WHY } from './work/handover.mjs'
 import { chatWaitWords, isChatWait, isRecapWait, recapSuspensionWords } from './work/waitsOn.mjs'
 import { assetWaitWords, isAssetWait } from './work/assetWait.mjs'
 import { MOD_GONE_WHY } from './modGone.mjs'
@@ -171,7 +171,11 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   if (isPersonPause && !isUnexpected && (state === 'free' || state === 'interrupted')) return out(STATUSES.PAUSED, 'you paused the chats')
   // 8. Restarting: the hand-over's restart, a Workers-mod rollout asked of the chat, or a new conversation (a clear) that has not
   // reported yet, for two minutes after the clear.
-  if (hand === 'restarting' || (modRun !== null && (modRun.status === 'asked' || modRun.status === 'due'))) return out(STATUSES.RESTARTING, 'the new Workers mod')
+  // B1720: a worker on an older mod whose restart was asked over RESTART_NET_MS ago still reports: Restarting, saying its restart did not
+  // happen (it was Unknown, which says there is no report). Only the person's restart of the chat ends it, so it asks for a look once UNKNOWN_ATTENTION_MS of the board's running time passed since it went late (`handover.lateMs`); a lane that is off or unknown keeps its own status (rules 12, 13).
+  const isLateRestart = hand === 'restarting' && handover.why === RESTART_LATE_WHY
+  if (isLateRestart && state !== 'off' && state !== 'unknown' && lane.isRunning !== false) return { ...out(STATUSES.RESTARTING, RESTART_LATE_WHY), attention: finite(handover.lateMs) && handover.lateMs > UNKNOWN_ATTENTION_MS }
+  if ((hand === 'restarting' && !isLateRestart) || (modRun !== null && (modRun.status === 'asked' || modRun.status === 'due'))) return out(STATUSES.RESTARTING, 'the new Workers mod')
   const isNewConversation = finite(clearedAt) && now - clearedAt <= RESTART_SHOWN_MS && !(reportAt !== null && reportAt >= clearedAt)
   if (isNewConversation) return out(STATUSES.RESTARTING, 'a new conversation', clearedAt)
   // Rule 15: a step held with an ask held for the person's words: its chat re-checks that ask; quiet, not a stopped worker.
@@ -252,7 +256,7 @@ export function statusesOf(state, now = null) {
       name: chat.name.slice(0, NAME_CHARS),
       status: chat.status,
       why: typeof chat.why === 'string' ? chat.why.slice(0, STATUS_WHY_CHARS) : null,
-      tone: toneOf(chat.status, chat.age ?? null),
+      tone: chat.attention === true ? 'attention' : toneOf(chat.status, chat.age ?? null),
       since: finite(chat.since) ? chat.since : null,
       reportAt: finite(chat.reportAt) ? chat.reportAt : null,
       ...(holds(chat) ? { held: heldEntry(chat.held, now) } : {}),
