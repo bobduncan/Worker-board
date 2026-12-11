@@ -13372,6 +13372,10 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
   otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
   not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
+  Chat 1, 2026-12-11 (B1643's gate, the PC on Low): taskkill /T's 255 (some process of the tree it could not end, also one that ended by
+  itself meanwhile) counts as finished once node sees the browser itself ended (closeLeft looks up to 10 s): every process of a real Edge
+  or Chrome holds its profile, so the sweep ends the rest. Another code, or a browser still running, stays why. (Measured: 2 of 8 real
+  Edge trees ended so answered 255, each with the browser ended and nothing of its profile left.)
 - **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
 - **F163, the reviews' small points** (2026-12-10, chat 2; .claude/overview/chat2/f160/smalls.md): the sweep knows the profile quoted too
   (`user-data-dir="<profile>"`, as Chromium writes its children's command lines); the deadline ends the shot itself (every waiting call

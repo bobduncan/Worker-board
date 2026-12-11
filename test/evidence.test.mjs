@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import test, { describe } from 'node:test'
@@ -139,6 +140,15 @@ test('B569: Before | After: both pictures, labelled, no points; the ticked list 
 
 const browser = findBrowser()
 
+/**
+ * Chat 1, 2026-12-11 (B1643's gate, the PC on Low: idle priority on two cores): a real browser of this case got no screenshot answer within
+ * the shot's 60 s, while its other shots took about 8 s. This case checks the picture's layout, not the stall (the F160 cases do, with
+ * stand-ins): so it waits on the browser's answer, its shots' limit twice the 60 s that ran out (WAIT_MS), not the 60 s clock. A browser that
+ * truly hangs still ends: the shot's own second try (F160), once its clean-up finished.
+ */
+const WAIT_MS = 120_000
+const waits = options => renderEvidence({ ...options, timeoutMs: WAIT_MS })
+
 together('it renders: reference left, result right at the same height, never above the result\'s own size, ticks below', { skip: browser === null && 'no Edge or Chrome on this PC' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'evidence-render-'))
   try {
@@ -147,7 +157,7 @@ together('it renders: reference left, result right at the same height, never abo
     await writeFile(join(dir, 'small.png'), png(200, 100, [30, 200, 30]))
     const points = [{ text: 'First point', verdict: 'pass' }, { text: 'Second point', verdict: 'fail' }, { text: 'Third point', verdict: 'ask' }]
 
-    const one = await renderEvidence({ browser, step: 'B9', title: 'A unit', reference: join(dir, 'ref.png'), result: join(dir, 'big.png'), points, score: 70, target: 75, height: 720, out: join(dir, 'one.png') })
+    const one = await waits({ browser, step: 'B9', title: 'A unit', reference: join(dir, 'ref.png'), result: join(dir, 'big.png'), points, score: 70, target: 75, height: 720, out: join(dir, 'one.png') })
     assert.equal(one.layout.reference.height, 720)
     assert.equal(one.layout.result.height, 720)
     assert.equal(one.layout.result.width, 1280)
@@ -159,7 +169,7 @@ together('it renders: reference left, result right at the same height, never abo
     const size = pngSize(await readFile(join(dir, 'one.png')))
     assert.deepEqual(size, { width: one.layout.width, height: one.layout.height })
 
-    const two = await renderEvidence({ browser, step: 'B9', title: 'A unit', reference: join(dir, 'ref.png'), result: join(dir, 'small.png'), points, height: 720, out: join(dir, 'two.png') })
+    const two = await waits({ browser, step: 'B9', title: 'A unit', reference: join(dir, 'ref.png'), result: join(dir, 'small.png'), points, height: 720, out: join(dir, 'two.png') })
     assert.equal(two.layout.result.height, 100, 'a small result is never enlarged')
     assert.equal(two.layout.reference.height, 100)
 
@@ -167,7 +177,7 @@ together('it renders: reference left, result right at the same height, never abo
     await assert.rejects(renderEvidence({ browser, step: 'B9', title: 'A rule', points, height: 720, out: join(dir, 'three.png') }), /none \(nothing on screen\)/)
 
     // B569: Before | After, at one height, with no points below.
-    const four = await renderEvidence({ browser, step: 'B9', title: 'A card', before: join(dir, 'ref.png'), after: join(dir, 'big.png'), height: 720, out: join(dir, 'four.png') })
+    const four = await waits({ browser, step: 'B9', title: 'A card', before: join(dir, 'ref.png'), after: join(dir, 'big.png'), height: 720, out: join(dir, 'four.png') })
     assert.equal(four.layout.reference.height, 720)
     assert.equal(four.layout.result.height, 720)
     assert.ok(four.layout.reference.x + four.layout.reference.width <= four.layout.result.x, 'before stands left of after')
@@ -326,7 +336,7 @@ together('F149b: a start that fails twice says so', { timeout: 60_000 }, async t
   assert.deepEqual(await readdir(temp), [])
 })
 
-together('F149b review 3: a DevTools upgrade that never answers ends within the start\'s bound, "No DevTools connection."', { timeout: 60_000 }, async t => {
+together('F149b review 3: a DevTools upgrade that never answers ends within the start\'s bound, "No DevTools connection."', { timeout: 90_000 }, async t => {
   const temp = await tempDir(t, 'f149b-shake-')
   const profiles = []
   // A browser stand-in: /json names a page whose upgrade is taken and never answered (the case a stalled Edge leaves on Node 24).
@@ -348,10 +358,17 @@ together('F149b review 3: a DevTools upgrade that never answers ends within the 
     writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
     return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
   }
-  const began = Date.now()
-  // The start's bound: 4 tries, 1 s.
-  await assert.rejects(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 4 }), /No DevTools connection\./)
-  assert.ok(Date.now() - began < 20_000, `took ${Date.now() - began} ms`)
+  // The start's bound: 40 tries, 10 s for each of its waits (the port, /json, the handshake). Chat 1, 2026-12-11 (the PC on Low, a gate at
+  // idle priority on two cores): with 4 tries (1 s) this case took 5 to 6 s, its process starved for seconds, and the stand-in, which
+  // answers in this same process, lost to the bound: its /json answer came after the fetch's ("The browser has no page."), or the
+  // handshake's timer ran before the upgrade was read. The port and /json answer at once, so their 10 s are only room for a starved
+  // process; the handshake never answers, so its 10 s are waited, by design: the shot ends there.
+  const shot = shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 40 })
+  const ended = await within(shot, 60_000)
+  assert.notEqual(ended, 'no end', 'the shot ends by itself: the handshake has a bound')
+  assert.match(ended?.message ?? '', /^No DevTools connection\.$/)
+  // The upgrade was sent before the handshake's bound; the stand-in may read it a moment after the shot ended.
+  for (const end = Date.now() + 10_000; sockets.length === 0 && Date.now() < end;) await sleep(50)
   assert.equal(sockets.length, 1, 'the upgrade reached the stand-in')
   assert.ok(foldersGone(profiles), 'its folder gone')
   assert.deepEqual(await readdir(temp), [])
@@ -703,6 +720,27 @@ test('F163 (small 7): closeLeft waits for each of its calls: the sweep only afte
   assert.equal(settled, false, 'closeLeft waits for the sweep')
   held[1].answer({ code: 0, stdout: '', stderr: '', error: null })
   assert.equal(await closing, null)
+})
+
+test('chat 1, 2026-12-11 (B1643\'s gate, the PC on Low): taskkill\'s 255 with the browser seen ended after it counts as finished, so a stall is tried again; with the browser still running, or another code, it does not', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only' }, async () => {
+  const done = code => ({ code, stdout: '', stderr: '', error: null })
+  // 4242 is no multiple of 4, so never a Windows pid. The browser ends a moment after taskkill answered, as node sees a killed tree's root.
+  const endsAfter = (code, how, sweep = 0) => {
+    const child = { pid: 4242, exitCode: null, signalCode: null }
+    return closeLeft(child, 'C:/nowhere/profile', async file => {
+      if (file === 'taskkill') setTimeout(() => Object.assign(child, how), 200)
+      return done(file === 'taskkill' ? code : sweep)
+    })
+  }
+  assert.equal(await endsAfter(255, { exitCode: 1 }), null, 'ended by its exit code')
+  assert.equal(await endsAfter(255, { signalCode: 'SIGKILL' }), null, 'ended by a signal')
+  // Seen running for as long as closeLeft looks (here 400 ms): the tree may live.
+  const running = { pid: 4242, exitCode: null, signalCode: null }
+  assert.equal(await closeLeft(running, 'C:/nowhere/profile', async file => done(file === 'taskkill' ? 255 : 0), 400), 'taskkill ended with 255')
+  // Another code than 255 stays why it did not finish, also when the browser ended.
+  assert.equal(await endsAfter(1, { exitCode: 1 }), 'taskkill ended with 1')
+  // The sweep still counts after a 255.
+  assert.equal(await endsAfter(255, { exitCode: 1 }, 1), 'the profile\'s sweep ended with 1')
 })
 
 test('F163 (small 10): the command\'s lines say where the picture is, and that a second try ran when one did', () => {
