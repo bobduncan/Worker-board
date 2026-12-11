@@ -27,7 +27,8 @@ export const STATUS_LIST = Object.freeze(Object.values(STATUSES))
 /**
  * Per status: `key` (its name in the head counts and its css class), `tone` (`quiet`: information; `attention`: needs a look,
  * the person's colour rule: attention only for what needs attention; `late`: quiet at first, attention once its age is over
- * `UNKNOWN_ATTENTION_MS`), `busy` (counted among the busy chats: only a chat that really works).
+ * `UNKNOWN_ATTENTION_MS`), `busy` (counted among the busy chats, "N of M busy": only a chat that really works: Working, and B1643's Running tests and Waiting
+ * for a test slot, which a row shows in place of a quiet Working or of its own go-live's wait on a chat).
  */
 export const STATUS_FACTS = Object.freeze({
   [STATUSES.WORKING]: { key: 'working', tone: 'quiet', busy: true },
@@ -230,7 +231,7 @@ export const GOLIVE_WHY = 'for its go-live'
  * line ("Waiting for a test slot"), or null. DISPLAY ONLY: the lane keeps its own status (`statusOf`), and everything that decides
  * (the hand-out, the wakes, the wait lines' pick-up, the rules, the row's bar and time) reads that one. PURE.
  * - `shown`: the lane's own status (`statusOf`); a test status replaces only a quiet Working, or a Paused that is the worker's own wait
- *   on a chat (outside the person's pause); every other status goes first (Waiting for you, Held, Stopped, Link gone, a limit...);
+ *   on a chat (outside the person's pause) while its own go-live's gate runs or waits; every other status goes first (Waiting for you, Held, Stopped, Link gone, a limit...);
  * - `test`: `{ run, place, at }`, the worker's run (testQueue.mjs `workerRunsOf`) and when the queue was read, or null: a read older than
  *   TEST_READ_FRESH_MS, or none, gives none;
  * - `isTurn`: a turn of the chat runs (pause.mjs `runsTurn`): a run that waits shows only once the turn ended; one that runs shows also in it.
@@ -244,6 +245,9 @@ export function testStatusOf({ shown, lane, test = null, isTurn = false, isPerso
   const isOwnChatWait = shown?.status === STATUSES.PAUSED && !isPersonPause && lane?.state === 'suspended' && isChatWait(lane.suspended)
   if (!isQuietWorking && !isOwnChatWait) return null
   const isGoLive = typeof run.gate === 'string' && run.gate !== ''
+  // Chat 1's review (2): under its own wait on a chat only the worker's own go-live's gate shows (the run the landing lock names); any
+  // other run of its step (chat 1's own, a builder's background run on a checker's row) leaves it Paused, and not counted busy.
+  if (isOwnChatWait && !isGoLive) return null
   const own = typeof shown.why === 'string' && shown.why !== '' && shown.why !== 'background' ? shown.why : null
   const why = [isGoLive ? GOLIVE_WHY : null, own].filter(one => one !== null).join(' · ') || null
   const since = finite(run.since) ? run.since : null

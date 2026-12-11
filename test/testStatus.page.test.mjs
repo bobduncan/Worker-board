@@ -78,7 +78,7 @@ test('the head counts each test status only when there is one, and all of them a
 })
 
 test('the simple row: the test status in Working\'s green, its time stays; a paused wait on a chat says the test status with its words', async () => {
-  const chats = [...CHATS, worker('Waiter', { state: 'suspended', status: STATUSES.PAUSED, why: 'waits for chat 1 (its go to land) since 14:40', suspended: { by: 'parked', kind: 'chat', on: ['chat 1'], since: NOW - 20 * MIN }, testStatus: runningTests({ why: 'waits for chat 1 (its go to land) since 14:40' }) })]
+  const chats = [...CHATS, worker('Waiter', { state: 'suspended', status: STATUSES.PAUSED, why: 'waits for chat 1 (its go to land) since 14:40', suspended: { by: 'parked', kind: 'chat', on: ['chat 1'], since: NOW - 20 * MIN }, testStatus: runningTests({ why: 'for its go-live · waits for chat 1 (its go to land) since 14:40', isGoLive: true }) })]
   const page = await openPage({ state: stateOf(chats), now: NOW })
   try {
     const runner = rowOf(page, 'Runner')
@@ -86,7 +86,7 @@ test('the simple row: the test status in Working\'s green, its time stays; a pau
     assert.equal(runner.querySelector('.simple-test')?.textContent, 'Running tests · 4 min')
     assert.match(runner.querySelector('.simple-left').textContent, /40 min/, 'its time left stays')
     assert.equal(rowOf(page, 'Plain').querySelector('.simple-test'), null)
-    assert.match(rowOf(page, 'Waiter').textContent, /Running tests · 4 min · waits for chat 1/)
+    assert.match(rowOf(page, 'Waiter').textContent, /Running tests · 4 min · for its go-live · waits for chat 1/)
     assert.equal(pillOf(page, 'Waiter').textContent, 'Running tests · 4 min')
   } finally { await page.close() }
 })

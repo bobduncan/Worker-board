@@ -6990,7 +6990,7 @@ decides on, **status** is what the pill shows.
   (the board's own "Asked you a question in its chat" card stands).
   A real popup's hands entry, "Waiting for you" (the worker rows, the Advisor's, its helper's and the Product owner's cards, the
   Simple view: "Open its chat") and window link to its chat in the app.
-  A leftover has no status. Only Working counts busy:
+  A leftover has no status. Only Working (and B1643's Running tests and Waiting for a test slot, shown in its place) counts busy:
   "N of M workers busy" does not grow.
 - **Running tests and Waiting for a test slot (B1643, 2026-12-11; the person's pick B of 2026-11-30: "an additional green status
   like running tests, or waiting for test spot ... if we scale it, back from 1 to 2-3 or even 5 the visual wont change much").** Two
@@ -7004,8 +7004,9 @@ decides on, **status** is what the pill shows.
   shown as Running tests is never "picked up"), and on the page the card's class, the bar, the time, the links, the window, the clicks
   and the remove warning. The test status is a field of its own, `testStatus` `{ status, why, since, place, isGoLive }`
   (chatStatus.mjs `testStatusOf`, state.mjs per worker lane): it replaces only a quiet Working (not one marked for attention) or a
-  Paused that is the worker's own wait on a chat (outside the person's pause), with that status's words beside it (never
-  "background"); every other status goes first (Waiting for you, Held, Did not answer, Stopped, Link gone, a limit, the person's
+  Paused that is the worker's own wait on a chat (outside the person's pause) while its own go-live's gate runs or waits (the run the
+  landing lock names, asLandingRun; chat 1's review: any other run of the step, chat 1's own or a builder's on a checker's row, leaves
+  it Paused and not busy), with that status's words beside it (never "background"); every other status goes first (Waiting for you, Held, Did not answer, Stopped, Link gone, a limit, the person's
   pause...). What shows it: the pill (board.js `shownStatus`), the simple row (its colour, and a quiet line under a Working row's
   task, whose time stays), the head's counts (`countsOf` counts the shown status: each test status only when there is one), the busy
   numbers (`isBusyStatus`, on the page `STATUS_VIEW`'s `busy`, held equal by a test) and the Workers pane: the take's `statuses` carry
@@ -7014,8 +7015,9 @@ decides on, **status** is what the pill shows.
   **Which run is a worker's:** testQueue.mjs `workerRunsOf` over `readTestQueue`'s runs, by the run's folder or label and the step the
   worker holds (handover.mjs `holdingOf`) with the step it checks: `stepRunOf`, matched by `isRunOf` as the Supervisor's `testQueueOf`
   matches. The run that holds a slot counts, else the first in the line, so its place is its own. The Supervisor keeps its own pick, the
-  oldest waiting run (chat 1's review: an alarm does not change as a side effect of a display step); the two differ only for a run that
-  gave way and came back. A run that fits no worker (a chat's own, the big suite) or more than one shows on no row.
+  oldest waiting run (chat 1's review: an alarm does not change as a side effect of a display step); the two differ wherever the line's
+  order is not the order the runs came in: a run that gave way and came back, a gate's ticket of the same step that goes first within
+  its lead (FIRST_LEAD_MS), an old copy's ticket (not fair). A run that fits no worker (a chat's own, the big suite) or more than one shows on no row.
   **The read:** the server keeps one read of the queue (testQueue.mjs `testQueueKeeper`), made on a timer of its own every 15 s
   (`TEST_READ_EVERY_MS`), never inside a state build or a work call; the build takes the kept `{ runs, at }` as its option
   `testQueue`. A read that failed keeps nothing, and one over 60 s old (`TEST_READ_FRESH_MS`) gives no test status: the rows show

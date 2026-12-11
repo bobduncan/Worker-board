@@ -111,15 +111,28 @@ test('a run that waits for an idle PC changes nothing', () => {
   assert.equal(placeOf(line, [running(folder('B2'), 1), { ...idle, ahead: 0 }, line]), 1)
 })
 
-test('a worker that waits on chat 1: its own Paused wait shows the test status, its words beside it', () => {
+test('a worker that waits on chat 1: its own go-live\'s gate shows the test status, its words beside it', () => {
   const held = { by: 'parked', kind: 'chat', on: ['chat 1'], since: NOW - 20 * MIN }
   const shown = { status: STATUSES.PAUSED, why: 'waits for chat 1 (its go to land) since 14:40', since: NOW - 20 * MIN, reportAt: null, age: null }
-  const found = testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(running(folder('B1'), 3)), now: NOW })
+  const gate = running('b1-step', 3, { gate: 'C:\\Temp\\land-gate-0a1b2c3d' })
+  const found = testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(gate), now: NOW })
   assert.equal(found.status, STATUSES.RUNNING_TESTS)
-  assert.equal(found.why, 'waits for chat 1 (its go to land) since 14:40')
+  assert.equal(found.why, `${GOLIVE_WHY} · waits for chat 1 (its go to land) since 14:40`)
+  const waits = testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(waiting('b1-step', 2, 4, { gate: 'C:\\Temp\\land-gate-0a1b2c3d' }), 1), now: NOW })
+  assert.equal(waits.status, STATUSES.TEST_WAIT)
   // the person's pause goes first, as does a Paused for the limit
-  assert.equal(testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(running(folder('B1'), 3)), now: NOW, isPersonPause: true }), null)
-  assert.equal(testStatusOf({ shown: { ...shown, why: 'paused for the session limit' }, lane: lane('suspended', { suspended: { by: 'note', limit: 'fiveHour' } }), test: fresh(running(folder('B1'), 3)), now: NOW }), null)
+  assert.equal(testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(gate), now: NOW, isPersonPause: true }), null)
+  assert.equal(testStatusOf({ shown: { ...shown, why: 'paused for the session limit' }, lane: lane('suspended', { suspended: { by: 'note', limit: 'fiveHour' } }), test: fresh(gate), now: NOW }), null)
+})
+
+test('chat 1\'s review: under its wait on a chat any other run of its step (chat 1\'s own, a builder\'s on a checker\'s row) leaves it Paused, not busy', () => {
+  const held = { by: 'parked', kind: 'chat', on: ['chat 1'], since: NOW - 20 * MIN }
+  const shown = { status: STATUSES.PAUSED, why: 'waits for chat 1 (its review) since 14:40', since: NOW - 20 * MIN, reportAt: null, age: null }
+  for (const run of [running('C:\\Work\\project', 3, { label: 'yield:b1-review' }), running(folder('B1'), 3), waiting(folder('B1'), 1, 2)]) {
+    assert.equal(testStatusOf({ shown, lane: lane('suspended', { suspended: held }), test: fresh(run, run.state === 'waiting' ? 1 : null), now: NOW }), null, run.label)
+  }
+  const chat = { status: STATUSES.PAUSED }
+  assert.equal(isBusyStatus(shownStatusOf(chat)), false)
 })
 
 test('every status that goes first stays: Waiting for you, Held, Did not answer, Stopped, Link gone, Not running, Unknown, Free, an attention Working', () => {

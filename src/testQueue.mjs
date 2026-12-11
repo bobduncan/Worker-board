@@ -146,7 +146,8 @@ const aheadOf = one => (Number.isFinite(one?.ahead) ? one.ahead : 0)
  * them (`isRunOf`, `ids`: the step's own id and the one its Quality Assurance task checks), or null: one that holds a slot first, then the
  * first in the line (the fewest runs ahead of it, so its place is the one it has), then one that waits for an idle PC; the oldest of equals.
  * The Supervisor keeps its own pick (the oldest waiting run, chat 1's review: an alarm's behaviour does not change for a display step);
- * the two differ only for a run that gave way and came back. PURE.
+ * the two differ wherever the line's order is not the order the runs came in: a run that gave way and came back, a gate's ticket of the
+ * same step that goes first within its lead (FIRST_LEAD_MS), an old copy's ticket (not fair). PURE.
  */
 export function stepRunOf(runs, ids) {
   const named = (ids ?? []).filter(id => typeof id === 'string' && id.trim() !== '')
