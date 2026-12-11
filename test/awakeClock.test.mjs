@@ -193,7 +193,7 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Restore-HandOffPlace', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Restore-HandOffPlace', 'Write-StopTime', 'Invoke-GateCommand'].map(fn),
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
       // What was stopped may hold its log a moment longer. $letGo: -1 does not hold it, 0 never lets go, 3 lets go at land.ps1's third wait.
       '$script:held = $null; $script:letGo = -1; $script:naps = 0; $script:log = $null',

@@ -280,3 +280,13 @@ test('work health answers while a change waits in the store\'s queue', async t =
   assert.equal((await slow).ok, true)
   assert.equal(first, 'The board\'s health at 21:28.')
 })
+
+test('B1767: a call held in its chat\'s own process is no late answer; the board\'s late one still is', () => {
+  const log = hearingLog({ startedAt: 0, quietMs: 30_000 })
+  const sent = 1_796_463_843_386
+  log.answered(`Worker_5-${sent}-1`, sent + 27_067, { held: 'first' })
+  log.answered(`Worker_6-${sent}-4`, sent + 15_000, { held: 'chat' })
+  log.answered(`Main-${sent}-56`, sent + 19_464, { held: null })
+  log.answered(`Main-${sent}-57`, sent + 12_000)
+  assert.deepEqual(log.view(sent + 30_000).lateCalls.map(one => one.ms), [19_464, 12_000])
+})

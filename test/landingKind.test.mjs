@@ -157,3 +157,10 @@ test('the gate verdict\'s cause: tests only when the run\'s own summary counts f
   assert.equal(gatePassed(pass, 'board', 1).cause, 'pc', 'an exit code over a summary of fail 0')
   assert.equal(gatePassed(pass, 'board', 0).cause, undefined, 'a pass has no cause')
 })
+
+test('B1768: land.ps1 writes the time of the stop before it ends a gate at either limit, and takes an old one away at the start', () => {
+  const run = SCRIPT.slice(SCRIPT.indexOf('function Invoke-GateCommand('))
+  assert.match(run, /Remove-Item -LiteralPath "\$Events\.stopat"/)
+  assert.equal([...run.slice(0, run.indexOf('\n}')).matchAll(/Write-StopTime \$Events\r?\n\s+Stop-GateTree \$process/g)].length, 2)
+  assert.match(SCRIPT, /WriteAllText\("\$Events\.stopat", \[string\]\[DateTimeOffset\]::UtcNow\.ToUnixTimeMilliseconds\(\)\)/)
+})
