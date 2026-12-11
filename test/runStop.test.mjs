@@ -676,3 +676,15 @@ test('B1768: stopKind says in its words when the age was measured at the read', 
   assert.doesNotMatch(stopKind(given).why, /measured when/)
   assert.equal(stopKind({ ...given, quietMs: 6 * 60_000 }).kind, 'own-gate')
 })
+
+test('B1768: after a slow teardown and a sleep of the PC before the read, a run whose own test hung stays own-gate', () => inFolder((dir) => {
+  const file = join(dir, 'events.jsonl')
+  writeFileSync(file, eventLine(dir, 'start', 'a.mjs'))
+  writeFileSync(`${file}.quiet`, String(6 * 60_000))
+  writeOpen(file, readFileSync(file), { stopping: false, everyMs: 30_000, at: 1_000_000 })
+  writeFileSync(`${file}.stopat`, '1020000')
+  for (const [after, what] of [[2 * 60_000, 'a slow teardown'], [8 * 60 * 60_000, 'a sleep of the PC']]) {
+    const { open, quietMs, oldLook } = stoppedRun(file, dir, 1_020_000 + after)
+    assert.equal(stopKind({ main: true, by: 'limit', open: open.map(one => one.file), changed: ['a.mjs'], quietMs, oldLook }).kind, 'own-gate', what)
+  }
+}))
