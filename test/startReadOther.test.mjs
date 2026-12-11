@@ -201,8 +201,11 @@ test('B1864: a second board process whose start files are held names the holder\
   assert.equal((await b.say()).status, 200, 'a write goes now')
 })
 
-test('B1864: the owed read of a board process without the loops writes nothing: every file of the data folder stays as it was, byte for byte', WINDOWS_ONLY, async t => {
+test('B1864: the owed read of a board process without the loops writes nothing: every file of the data folder stays as it was, byte for byte; a torn one stays owed where it is', WINDOWS_ONLY, async t => {
   const one = await makeBoard(t)
+  // The rounds are torn (a write cut off by the other board's end): a read that writes nothing leaves them, owed.
+  const TORN_ROUNDS = '{"morning":17969'
+  await writeFile(one.file('rounds.json'), TORN_ROUNDS)
   // Another board process holds the loops (made up: a live sleeper named in a fresh lock), so nothing else writes the files.
   const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { windowsHide: true })
   const beat = () => writeFile(one.lock, JSON.stringify({ pid: other.pid, port: 1, at: Date.now() }))
@@ -224,10 +227,17 @@ test('B1864: the owed read of a board process without the loops writes nothing: 
   assert.deepEqual(await b.unread(), START_FILES, 'a file still held stays owed')
   const before = { ...await folderOf(one.data), ...startBytes }
   await held.free()
-  await until(async () => (await b.unread()).length === 0, 'the owed read paid by its look', 20_000)
-  // A few more looks: still nothing written.
+  await until(async () => (await b.unread()).join() === 'rounds.json', 'the owed read paid by its look, but for the torn rounds', 20_000)
+  // A few more looks: still nothing written, nothing moved aside, and the torn file stays owed.
   await wait(4000)
   assert.deepEqual(await folderOf(one.data), before, 'no file of the data folder changed, none came or went')
+  assert.deepEqual(await b.unread(), ['rounds.json'], 'the torn file stays owed')
+  // The other board writes it whole: the next look reads it, and still writes nothing.
+  const whole = JSON.stringify({ morning: NOW, weekly: NOW, nextWeekly: null, skipped: null })
+  await writeFile(one.file('rounds.json'), whole)
+  await until(async () => (await b.unread()).length === 0, 'the rounds read once whole', 20_000)
+  await wait(3000)
+  assert.deepEqual(await folderOf(one.data), { ...before, 'rounds.json': Buffer.from(whole).toString('base64') }, 'still nothing written')
   // It still names the holder, not its own read.
   assert.match((await b.say()).text, /Another board process of this project runs the loops: do this on its page, http:\/\/127\.0\.0\.1:1\//)
 })
