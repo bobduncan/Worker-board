@@ -10,8 +10,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { GAVE_WAY_CODE } from '../tools/pieces.mjs'
 import { LOW_FACTOR_MAX } from '../src/landing.mjs'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, PIECES_GAVE_WAY_CODE, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -34,12 +35,15 @@ function newLock() {
  * The environment of a run: this test's lock, a short poll and say, and no HEAVY_RUN_HELD (npm test itself sets it) and no
  * HEAVY_RUN_FIRST (a landing's gate sets it, F14: the runs of this test are ordinary unless a case says otherwise).
  */
+/** F156: how often a waiting run says who it waits for (HEAVY_RUN_SAY_MS of every run here). */
+const SAY_MS = 200
+
 function envFor(lock, extra = {}) {
   // Hotfix (2026-11-27): no fence of the run around this test (a gate inside the live fence gives HEAVY_RUN_PRIORITY, _MASK, _CORES).
   // B1791 (chat 1's review): nor a go-live's cap of a level run (125 minutes): a case about the hold cap goes by the queue's own.
   const { HEAVY_RUN_HELD: _held, HEAVY_RUN_FIRST: _first, HEAVY_RUN_PRIORITY: _priority, HEAVY_RUN_MASK: _mask, HEAVY_RUN_CORES: _cores, HEAVY_RUN_MAX_MS: _maxMs, ...plain } = process.env
   // One slot unless a test asks for more: the older cases are about one run at a time.
-  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: '200', HEAVY_RUN_SLOTS: '1', ...extra }
+  return { ...plain, HEAVY_RUN_LOCK: lock, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SAY_MS: String(SAY_MS), HEAVY_RUN_SLOTS: '1', ...extra }
 }
 
 /** Starts the helper as the package scripts do; `done` resolves to its exit code and what it wrote. */
@@ -65,7 +69,7 @@ async function until(check, what, ms = 15000) {
     if (found) return found
     await new Promise((resolve) => setTimeout(resolve, 20))
   }
-  assert.fail(`timed out waiting for ${what}`)
+  assert.fail(`timed out waiting for ${typeof what === 'function' ? what() : what}`)
 }
 
 const lockText = (over = {}) => JSON.stringify({ pid: process.pid, label: 'someone', cwd: 'C:/elsewhere', startedAt: new Date().toISOString(), ...over })
@@ -172,15 +176,21 @@ test('F14: a first-class run (HEAVY_RUN_FIRST=1, a landing\'s gate) goes ahead o
 test('it says who it waits for once in a while, not at every look', async () => {
   const lock = newLock()
   writeFileSync(lock, lockText())
+  // F156: the cap is the span the helper could wait (its spawn to its close), not a fixed sleep a loaded PC outran (~1.6 s, 8 lines).
+  const from = performance.now()
   const waiting = start(lock, 'second', quick)
+  const said = (err) => err.split('\n').filter((line) => line.startsWith('waiting for'))
   await until(() => /waiting for someone in C:\/elsewhere \(since \d\d:\d\d\)/.test(waiting.err), 'the waiting line')
-  await new Promise((resolve) => setTimeout(resolve, 450))
+  // F156: the lock goes once a second line was said, so there are surely two looks with a say between them.
+  await until(() => said(waiting.err).length >= 2, 'the second waiting line')
   rmSync(lock)
   const result = await waiting.done
+  const span = performance.now() - from
   assert.equal(result.code, 0)
   assert.match(result.out, /ran/)
-  const lines = result.err.split('\n').filter((line) => line.startsWith('waiting for'))
-  assert.ok(lines.length >= 1 && lines.length <= 5, `${lines.length} lines in 450 ms with a look every 50 ms`)
+  const lines = said(result.err)
+  const most = Math.floor(span / SAY_MS) + 1
+  assert.ok(lines.length >= 1 && lines.length <= most, `${lines.length} lines in ${Math.round(span)} ms with a say every ${SAY_MS} ms and a look every 50 ms (at most ${most})`)
 })
 
 test('a lock whose process is gone, that is too old or that cannot be read is taken over', async (t) => {
@@ -818,10 +828,191 @@ test('P4, core review 4: a run that gave way three times in a row says so with s
   const [gateEnd, end] = await Promise.all([gate.done, run.done])
   assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
   assert.equal(startsOf(marks).length, 4, 'not stopped in its kept turn')
-  assert.match(end.err, /one-at-a-time: yield:big keeps this turn: it gave way to a gate 3 times in a row, so a gate that comes now waits for it/)
+  assert.match(end.err, /one-at-a-time: yield:big keeps this turn: it gave way to a gate 3 times in a row without keeping a piece, so a gate that comes now waits for it/)
   assert.doesNotMatch(end.err.split('\n').filter((line) => /gives way/.test(line)).slice(0, 2).join('\n'), /in a row/, 'once or twice is no news')
   assert.match(end.err, /yield:big gives way to a gate \(its command starts over at its next turn; gave way to a gate 3 times in a row, not finished since \d\d:\d\d\)/)
   assert.match(end.err, /waiting for (?:the gates to settle \()?gate in .*; gave way to a gate 3 times in a row, not finished since \d\d:\d\d/, 'its waiting lines say it too')
+})
+
+test('B1901, the real case of 2026-12-11: in its kept turn a run that is no pieces job gives way to a gate at the bound, and its next kept turn is whole, so it ends', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:round', startsOver(marks, 5, 8000), { ...settle, HEAVY_RUN_KEPT_MS: '1500' })
+  for (let time = 1; time <= 3; time += 1) {
+    await until(() => startsOf(marks).length === time && holding(lock, 'yield:round'), `start ${time}`, 40000)
+    assert.equal((await start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' }).done).code, 0)
+  }
+  await until(() => startsOf(marks).length === 4 && holding(lock, 'yield:round'), 'its kept turn', 40000)
+  const came = Date.now()
+  const gate = await start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' }).done
+  const waited = Number(gate.out.trim()) - came
+  assert.ok(waited >= 1400 && waited < 6000, `the gate waited ${waited} ms: the bound, not the whole run`)
+  await until(() => startsOf(marks).length === 5 && holding(lock, 'yield:round'), 'its next turn', 40000)
+  const second = await start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' }).done
+  const end = await run.done
+  assert.deepEqual([second.code, end.code], [0, 0], end.err)
+  assert.equal(startsOf(marks).length, 5, 'the whole turn is not stopped, so the run ends')
+  assert.match(end.err, /yield:round ends its kept turn: a gate waited 0 min and its command is no pieces job/)
+  assert.match(end.err, /any other run keeps this one whole, as it gave way at the bound last time/)
+  assert.equal(gaveWayLog(lock, 'yield:round').length, 4)
+})
+
+test('B1901: a first-class run never gives way, whatever the bound', async () => {
+  const lock = newLock()
+  const marks = join(scratch, `marks-${++counter}.txt`)
+  const run = start(lock, 'yield:first', startsOver(marks, 1, 1500), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_KEPT_MS: '1' })
+  await until(() => startsOf(marks).length === 1 && holding(lock, 'yield:first'), 'the first-class run holding the slot')
+  const gate = await start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' }).done
+  const end = await run.done
+  assert.deepEqual([gate.code, end.code], [0, 0], end.err)
+  assert.equal(startsOf(marks).length, 1)
+  assert.doesNotMatch(end.err, /gives way/)
+})
+
+const PIECES = new URL('../tools/pieces.mjs', import.meta.url).href
+/**
+ * B1806: a pieces job (tools/pieces.mjs) in a repository of its own, with a control and `count` pieces. Each waits for its go-file (`release`):
+ * the control of start k for `control-<k>`, piece n for `p<n>` (at most 30 s), so a test decides where a gate finds it, whatever the PC's
+ * speed. Its log says each start of the control, each start and end of a piece, and its exit code; its results stay between its starts.
+ */
+function piecesJob({ count = 4 } = {}) {
+  const top = join(scratch, `job-${++counter}`)
+  const repo = join(top, 'repo')
+  const go = join(top, 'go')
+  mkdirSync(repo, { recursive: true })
+  mkdirSync(go)
+  const git = (...args) => assert.equal(spawnSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], { windowsHide: true }).status, 0, args.join(' '))
+  git('init', '-q')
+  writeFileSync(join(repo, 'a.txt'), 'a\n')
+  git('add', '-A')
+  git('commit', '-q', '-m', 'a')
+  const log = join(top, 'log.txt')
+  const script = join(top, 'job.mjs')
+  writeFileSync(script, `import { appendFileSync, existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { setTimeout as nap } from 'node:timers/promises'
+const { runPieces } = await import(${JSON.stringify(PIECES)})
+const log = ${JSON.stringify(log)}
+const mark = (line) => appendFileSync(log, line + '\\n')
+const until = async (what) => { for (const end = Date.now() + 30000; !existsSync(join(${JSON.stringify(go)}, what)) && Date.now() < end;) await nap(20) }
+const control = async () => {
+  mark('control')
+  await until('control-' + readFileSync(log, 'utf8').split('\\n').filter((line) => line === 'control').length)
+  return { answer: true, ok: true, text: 'control' }
+}
+const pieces = Array.from({ length: ${count} }, (_, n) => ({ name: 'p' + (n + 1), run: async () => { mark('start p' + (n + 1)); await until('p' + (n + 1)); mark('end p' + (n + 1)); return { answer: true, ok: true, text: 'right' } } }))
+// A test's own child: its job runs as a job of its own would, outside a test.
+const { NODE_TEST_CONTEXT: _test, ...env } = process.env
+const out = await runPieces({ folder: ${JSON.stringify(repo)}, results: ${JSON.stringify(join(top, 'results'))}, script: import.meta.filename, control, pieces, say: () => {}, env })
+mark('code ' + out.code)
+process.exitCode = out.code
+`)
+  const lines = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean) : [])
+  const times = (line) => lines().filter((one) => one === line).length
+  const release = (...whats) => whats.forEach((what) => writeFileSync(join(go, what), ''))
+  return { command: ['node', script], lines, times, release }
+}
+const gaveWayLog = (lock, label) => readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.label === label && one.stopped === 'gave way to a gate')
+/** B1806: what a test that waits on a pieces job says when it times out: the run's last lines and the job's log. */
+const seen = (run, job) => `the run: ${run.err.trim().split('\n').slice(-5).join(' | ')}; the job: ${job.lines().join(', ')}`
+/**
+ * B1806: until's wait, with other words when the thing never comes. What these tests wait for comes in seconds (each piece waits for its
+ * go-file), so a miss is the queue's fault, not a slow PC: "timed out" would make a pieces job's mutant run (pieces.mjs answerOf) read it as
+ * a time limit and give no answer.
+ */
+async function seenWithin(check, what, ms) {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (await check()) return
+    await pause(20)
+  }
+  assert.fail(`never came in ${ms / 1000} s: ${what()}`)
+}
+/** B1806: a gate that comes now, and must take the slot while the job waits where it is. */
+async function gateNow(lock, run, job, what) {
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `${what} (${seen(run, job)})`, 40000)
+  assert.equal((await gate.done).code, 0)
+}
+
+test('B1806: a pieces job gives way with 75 as pieces.mjs says, the code the queue reads', () => {
+  assert.equal(PIECES_GAVE_WAY_CODE, GAVE_WAY_CODE)
+})
+
+test('B1806, the real case of 2026-12-06: a pieces job that gave way three times without keeping a piece keeps its turn, but a gate that comes in it waits for the running piece only; the job then ends with every piece, none run twice', async () => {
+  const lock = newLock()
+  const label = 'yield:b1737-proof'
+  const job = piecesJob({ count: 4 })
+  // B1901: a bound far under the wait below, so it must not apply to a pieces job.
+  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '200' })
+  // Each of the first three gates finds the job in its control, before it keeps a piece.
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}`)
+  }
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  job.release('control-4')
+  await seenWithin(() => job.times('start p1') === 1, () => `the first piece of its kept turn (${seen(run, job)})`, 40000)
+  assert.match(run.err, new RegExp(`${label} keeps this turn: it gave way to a gate 3 times in a row without keeping a piece`))
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  await pause(500)
+  assert.doesNotMatch(gate.err, /gate runs now/, 'in its kept turn the gate waits for the running piece')
+  job.release('p1')
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate taking the slot (${seen(run, job)})`, 40000)
+  const then = job.lines()
+  assert.ok(then.includes('end p1') && !then.includes('start p2'), `the gate waited for the running piece and no more: ${then.join(', ')}`)
+  job.release('control-5', 'p2', 'p3', 'p4')
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  const all = job.lines()
+  assert.equal(all.at(-1), 'code 0', all.join(', '))
+  for (let n = 1; n <= 4; n += 1) assert.equal(job.times(`end p${n}`), 1, `p${n} ran to its end once: ${all.join(', ')}`)
+  assert.equal(job.times('start p1'), 1, 'the piece it kept is not run again')
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
+})
+
+test('B1806: give-ways in which a pieces job kept a piece do not count towards a turn of its own: after four of them a gate still gets the slot at once', async () => {
+  const lock = newLock()
+  const label = 'yield:b1806-keeps'
+  const job = piecesJob({ count: 6 })
+  const run = start(lock, label, job.command, settle)
+  for (let time = 1; time <= 4; time += 1) {
+    // Each start keeps one more piece; the gate comes in the next one and stops it there.
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
+    job.release(`control-${time}`, `p${time}`)
+    await seenWithin(() => job.times(`end p${time}`) === 1 && job.times(`start p${time + 1}`) >= 1, () => `start ${time}, its piece ${time + 1} running (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}, while piece ${time + 1} waits`)
+    assert.equal(job.times(`end p${time + 1}`), 0, `gate ${time} did not wait for piece ${time + 1}`)
+  }
+  job.release('control-5', 'p5', 'p6')
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  assert.doesNotMatch(end.err, /keeps this turn/, 'it never needed a turn of its own')
+  assert.equal(job.lines().at(-1), 'code 0')
+  for (let n = 1; n <= 6; n += 1) assert.equal(job.times(`end p${n}`), 1, `p${n} ran to its end once`)
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [1, 1, 1, 1])
+})
+
+test('B1806: a give-way that kept a piece starts the count over: two without, one with, two without, and the next turn is still no turn of its own', async () => {
+  const lock = newLock()
+  const label = 'yield:b1806-reset'
+  const job = piecesJob({ count: 3 })
+  const run = start(lock, label, job.command, settle)
+  for (let time = 1; time <= 6; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} (${seen(run, job)})`, 40000)
+    if (time === 3) {
+      job.release('control-3', 'p1')
+      await seenWithin(() => job.times('end p1') === 1 && job.times('start p2') >= 1, () => `start 3 keeping p1 (${seen(run, job)})`, 40000)
+    }
+    // A gate that comes while the job waits in its control (or, in start 3, in its second piece): it gets the slot at once, every time.
+    await gateNow(lock, run, job, `gate ${time}${time === 6 ? ' (its sixth start is no turn of its own)' : ''}`)
+  }
+  job.release('control-7', 'p2', 'p3')
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  assert.equal((end.err.match(/keeps this turn/g) ?? []).length, 1, 'only its seventh start, after three give-ways in a row without a piece, was its own')
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 1, 0, 0, 0])
 })
 
 test('P4 (nit of the core review): after a give-way a run takes no slot in the gap between a gate and its rerun (the settle time)', async () => {

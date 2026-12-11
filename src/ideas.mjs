@@ -148,9 +148,11 @@ export async function placeReferences(project, paths, folder) {
 /**
  * The ideas over their file. The file is replaced whole, by way of a second file, so a write never leaves half of it.
  * B406: `kept`, the file as the board read it at its start (null: not there, or set aside when torn); without it the
- * file is read here.
+ * file is read here. B1721: `unread`, why the start could not read it (held, too many open files): the ideas are then none, and
+ * nothing is written over the file until `reread(kept)` gives them (the start's owed read, server.mjs): the person's older
+ * ideas are never replaced by an empty list.
  */
-export async function ideasFile(file, { pictures = null, kept } = {}) {
+export async function ideasFile(file, { pictures = null, kept, unread = null } = {}) {
   let text = ''
   if (kept !== undefined) text = kept === null ? '' : JSON.stringify(kept)
   else {
@@ -160,9 +162,32 @@ export async function ideasFile(file, { pictures = null, kept } = {}) {
       // No ideas yet.
     }
   }
-  return ideasOver(parseIdeas(text), async next => {
+  let owed = unread
+  const ideas = parseIdeas(text)
+  const over = ideasOver(ideas, async next => {
     await mkdir(dirname(file), { recursive: true })
     // B406: flushed beside and put in place, tried again while Windows holds the file.
     await writeAtomic(file, next)
   }, { pictures })
+  // B1721 round 3: while the file is not read no change is made at all (not even in memory): the person's word is refused, never
+  // kept to be written later over ideas this board does not know.
+  const refusing = Object.fromEntries(Object.entries(over).map(([name, run]) => [name, name === 'all' ? run : async (...given) => {
+    if (owed !== null) throw Object.assign(new Error(`the ideas could not be read (${owed}): nothing is written over them until they are`), { code: 'EUNREAD' })
+    return run(...given)
+  }]))
+  return {
+    ...refusing,
+    /** B1721: why the file is not read yet, or null. */
+    unread: () => owed,
+    /**
+     * B1721: the file as read at last (`kept`, as above): its ideas take the place of those known (none while it was owed), and writes go
+     * again. Round 3 (chat 1's check, 3): never drops one of this process's own that is being made (a version `making`) or not on file.
+     */
+    reread(value) {
+      const merged = new Map(parseIdeas(value === null ? '' : JSON.stringify(value)).map(idea => [idea.id, idea]))
+      for (const own of ideas) if (!merged.has(own.id) || own.versions.some(version => version.state === 'making')) merged.set(own.id, own)
+      ideas.splice(0, ideas.length, ...merged.values())
+      owed = null
+    },
+  }
 }

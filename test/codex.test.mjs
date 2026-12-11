@@ -162,3 +162,78 @@ test('a picture Codex drew but could not copy is kept from its own folder; none,
   assert.ok(none.why.includes(generated) && /no picture/.test(none.why), none.why)
   assert.deepEqual((await readdir(out)).sort(), ['1.png', '1.prompt.txt'])
 })
+
+test('F156: the reason Codex gave is read to its end, also when Node gives the exit before the error stream is read', async t => {
+  const out = await folder(t)
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdin: new PassThrough(), stderr: new PassThrough() })
+  let given = null
+  const spawnChild = (file, args, options) => {
+    given = options
+    setImmediate(async () => {
+      child.emit('exit', 3)
+      child.stderr.end('I could not make that.\n')
+      await new Promise(resolve => setImmediate(resolve))
+      child.emit('close', 3)
+    })
+    return child
+  }
+  const made = await makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild })
+  assert.equal(made.ok, false)
+  assert.match(made.why, /made no picture \(it ended with code 3\)\. It said: I could not make that\./)
+  // F156 (review): the seam starts Codex hidden (no console window pops up, 758178e5).
+  assert.equal(given.windowsHide, true)
+})
+
+test('F156 (review): a Codex that ends just before its time limit, its streams closing just after it, is not late: its picture is kept', async t => {
+  const out = await folder(t)
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const { writeFile: write } = await import('node:fs/promises')
+  const child = Object.assign(new EventEmitter(), { pid: 1, killed: 0, stdin: new PassThrough(), stderr: new PassThrough() })
+  child.kill = () => { child.killed += 1 }
+  let given = null
+  const spawnChild = (file, args, options) => {
+    given = options
+    const dir = args[args.indexOf('-C') + 1]
+    // The limit is 300 ms: the picture and the exit at ~150 ms, the close at ~450 ms (after the limit).
+    setTimeout(async () => {
+      await write(join(dir, 'picture.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a]))
+      child.emit('exit', 0)
+      setTimeout(() => {
+        child.stderr.end()
+        child.emit('close', 0)
+      }, 300)
+    }, 150)
+    return child
+  }
+  const to = join(out, 'v1.png')
+  const made = await makePicture({ command: ['codex'], prompt: 'x', images: [], to, seconds: 0.3, spawnChild })
+  assert.equal(made.ok, true, made.why)
+  assert.equal(child.killed, 0, 'never stopped for its time')
+  assert.equal((await readFile(to)).subarray(1, 4).toString('latin1'), 'PNG')
+  assert.equal(given.windowsHide, true)
+})
+
+// F156 (clean-up E1): a grandchild may keep Codex's error stream open after it ended, so 'close' never comes: 2 s after 'exit' it answers.
+test('F156: a Codex that exits and never closes its streams still answers, about 2 s after its exit', { timeout: 10_000 }, async t => {
+  const out = await folder(t)
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdin: new PassThrough(), stderr: new PassThrough() })
+  const spawnChild = () => {
+    setImmediate(() => {
+      child.stderr.write('I could not make that.\n')
+      setImmediate(() => child.emit('exit', 3))
+    })
+    return child
+  }
+  const began = Date.now()
+  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
+  const made = await Promise.race([makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild }), deadline])
+  assert.notEqual(made, 'no answer')
+  assert.ok(Date.now() - began < 4000, `answered after ${Date.now() - began} ms`)
+  assert.equal(made.ok, false)
+  assert.match(made.why, /made no picture \(it ended with code 3\)\. It said: I could not make that\./)
+})

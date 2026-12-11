@@ -17,6 +17,9 @@
 
 import { UNMARKED } from '../rebuildMarks.mjs'
 import { BUSY } from '../write.mjs'
+import { tmpdir } from 'node:os'
+import { fileURLToPath } from 'node:url'
+import { heavyRoot } from '../heavyRoot.mjs'
 import { browserMemory, watchBrowsers } from './browsers.mjs'
 import { CHECKS, REPAIR_RULES } from './rules/repair.mjs'
 import { buildView } from './view.mjs'
@@ -476,7 +479,7 @@ export function syncRunner(ports, rules = REPAIR_RULES, watch = []) {
     let watched = { findings: [], failed: [], states: [] }
     if (watch.length > 0) {
       const looked = []
-      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked }, { pause, mark })
+      watched = await runRulesApart(watch, Object.freeze({ ...view, repairs: Object.freeze([...memory.repairs]) }), { seen: memory.seen, observed: looked, noted: new Set(noted) }, { pause, mark })
       memory.seen = new Map(looked.map(key => [key, memory.seen.get(key) ?? now]))
     }
     // Each rule as it stood in this run, and how often it tripped in the last day.
@@ -552,12 +555,16 @@ async function lookLeftovers(ports, items, now) {
  * samples and closes): `{ found }`, or `{ error }` when the
  * listing failed (one row, Left, not the end of the run); undefined without the port (not Windows: no such check).
  */
+// S12: the temp folders a leaked browser's profile may stand in (browsers.mjs watchBrowsers): read once, at the first look.
+let browserTemps = null
+const tempsOfBoard = () => (browserTemps ??= [...new Set([tmpdir(), heavyRoot(fileURLToPath(new URL('.', import.meta.url)))])])
+
 async function lookBrowsers(ports, memory, now) {
   if (typeof ports.processes !== 'function') return undefined
   try {
     const list = await ports.processes()
     // The samples are stamped with the listing's moment, not the run's start (chat 1's review, 13).
-    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now }) }
+    return { found: watchBrowsers(list, memory, { now: typeof ports.now === 'function' ? ports.now() : now, temps: ports.temps ?? tempsOfBoard() }) }
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) }
   }
@@ -698,6 +705,42 @@ export function loopOwner({ read, write, claim, alive, pid, port, now }) {
 const OTHERS = Symbol('another process holds the claim')
 
 /**
+ * B1721 round 2 (chat 1's review, 1): whether a gain reads a kept file (the wake record, the ideas) again: only when the file was owed
+ * (never read: the memory has nothing of it), or when the gain follows another process's hold (its file is newer: round 3, chat 1's
+ * check, it is read first and its own unsaved change goes on top only where that is simple). A gain after one failed lock check is
+ * this process's own: its memory is the newest, and a read of the file would put back an older record. PURE.
+ */
+export const replacesOnGain = ({ isOwed, afterOther }) => isOwed === true || afterOther === true
+
+/**
+ * B1721: the stretch in which a start file was owed, for Main's one line once every file is read. `note(owed)` adds what is owed now
+ * (`[{ file, code, since }]`): the stretch starts at the first failure and keeps every file that failed in it, with its last code (a
+ * file may come free and be held again meanwhile). `end(tell)` hands the stretch, `{ since, files: [{ file, code }] }`, to `tell` and
+ * ends it only once `tell` worked (round 2, chat 1's review, 4: a line that could not be made is tried at the next gain); without a
+ * stretch it tells nothing. `open()`: whether one runs.
+ */
+export function owedStretch() {
+  let span = null
+  return {
+    note(owed) {
+      for (const one of owed) {
+        span ??= { since: one.since, files: new Map() }
+        span.since = Math.min(span.since, one.since)
+        span.files.set(one.file, one.code)
+      }
+    },
+    since: () => span?.since ?? null,
+    open: () => span !== null,
+    async end(tell) {
+      if (span === null) return false
+      await tell({ since: span.since, files: [...span.files].map(([file, code]) => ({ file, code })) })
+      span = null
+      return true
+    },
+  }
+}
+
+/**
  * B488: the lock for every loop of the board, not the list alone. `owner` is `loopOwner`'s check; the gate answers from
  * it at most once in `holdMs` (the loops ask at every run, the answer of a second ago stands), and a check that fails is
  * a no, told to `onFailed`. When this process gains the lock after it was refused it (another board process held it,
@@ -706,29 +749,40 @@ const OTHERS = Symbol('another process holds the claim')
  * next check. `onSucceeded` runs after every check that answered (yes or no): the loop record's "loop-lock" is healthy
  * again after a failure (2026-11-13: a rename that failed once at 20:59 showed as failing for over an hour, nothing cleared it).
  * Gives a function answering true while this process may run the loops.
+ * B1721: `isOwed()`, true while the board's start could not read a file it needs (src/store.mjs `unread`): the start counts as a
+ * failed gain, so `onGained` runs at the first yes too (`was` is null then) and the gate answers no until it works; the lock is held
+ * meanwhile, as after a failed gain. B1721 round 2 (chat 1's review, 1): `onGained({ afterOther })`: true while the gain follows another
+ * process's hold (its no, until a gain after it worked): only then are the files that one wrote newer than this process's memory.
  */
-export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucceeded }) {
+export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucceeded, isOwed = () => false }) {
   let last = null
   let asking = null
   let was = null
   // B1708 (chat 1's review, R1): whether the last no was another process's (the check answered, and said no), not a failed or busy check.
   let other = false
+  /** B1721 round 2: another process held the loops since this process's last good gain. */
+  let afterOther = false
+  /** B1864 (chat 1's delta review): how many rechecks were asked; one asked while a check ran (in its gain) keeps its yes from being held. */
+  let rechecks = 0
   const gate = () => {
     if (last !== null && now() - last.at < holdMs) return Promise.resolve(last.owns)
     asking ??= (async () => {
+      const seen = rechecks
       let owns = false
       other = false
       try {
         const answer = await owner()
         owns = answer === true
         other = answer === false
+        if (other) afterOther = true
         onSucceeded?.()
       } catch (error) {
         onFailed?.(error)
       }
-      if (owns && was === false) {
+      if (owns && (was === false || isOwed())) {
         try {
-          await onGained?.()
+          await onGained?.({ afterOther })
+          afterOther = false
         } catch (error) {
           onFailed?.(error)
           // B1717: the gain's reload is owed: until it works this process runs no loop and takes nothing (it answers no, and `was`
@@ -737,14 +791,45 @@ export function loopGate({ owner, now, holdMs = 1000, onGained, onFailed, onSucc
         }
       }
       was = owns
-      last = { at: now(), owns }
+      // B1864: a recheck asked meanwhile (a file owed during the gain) is no held yes: the next call checks again.
+      last = owns && rechecks !== seen ? null : { at: now(), owns }
       return owns
     })().finally(() => { asking = null })
     return asking
   }
   /** True while the last no was another board process's holding the loop; false after a failed or busy check, or a yes. */
   gate.heldByOther = () => other
+  /** B1864 (chat 1's review): the held answer ends: the next call checks again (server.mjs `owe`: a file owed now ends a yes at once). */
+  gate.recheck = () => {
+    rechecks += 1
+    last = null
+  }
   return gate
+}
+
+/** B1862: the words of a no of this board's own (the owed read just paid and the gate's next check not yet run, a gain that failed, a lock check that failed). */
+export const LOOP_NOT_YET = 'This board does not run its loops yet: try again in a moment.'
+
+/**
+ * B1862 (chat 1's review: one rule, one place): why this board refuses what only the process that runs the loops may do, once the
+ * gate said no. Only a no that is another process's (`heldByOther`, loopGate's) names that one, with the words of the place that
+ * asks (`site`: `write` the page's and the chats' writes, `wake` the wake-again, `chat-logs` the chat logs' save, `start` the start's
+ * console line, `check` the Check now's sweep) and its port; any other no is this board's own, never "another board process" with this
+ * board's own address (as after B1721's owed read, for about a second). The status codes stay the places' own.
+ * B1864 (one order, one place): another process that holds the loops first, then this board's own owed read (`owed`, src/store.mjs
+ * `unreadWhy` of the files it could not read yet, or null), then LOOP_NOT_YET. A second board process whose start could not read a
+ * file names the holder's page, never only "not read yet": the holder runs the loops meanwhile, and this one reads it on its look.
+ */
+export function loopNoWhy({ heldByOther, owed = null, site = 'write', port = null, host = '127.0.0.1' }) {
+  if (heldByOther !== true) {
+    if (typeof owed !== 'string' || owed === '') return LOOP_NOT_YET
+    return site === 'start' ? `The worker board: ${owed}. It shows the page, and sends and writes nothing until it has read them.` : `${owed}: try again in a moment.`
+  }
+  if (site === 'wake') return 'Another board process of this project wakes the chats: use its page.'
+  if (site === 'start') return 'Another board process of this project runs the loops (.claude/sync-loop.json): this one shows the page and reads.'
+  if (site === 'check') return 'another board process of this project runs its checks: use its page'
+  if (site === 'chat-logs') return `Another board process of this project keeps the chat logs${port === null ? '' : ` (port ${port})`}: try again in a moment.`
+  return `Another board process of this project runs the loops: do this on its page${port === null ? '' : `, http://${host}:${port}/`}.`
 }
 
 /**

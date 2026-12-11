@@ -28,8 +28,9 @@ import { isLegacyId } from './line.mjs'
 import { heldLine } from './names.mjs'
 import { stamp } from './migrate.mjs'
 import { PAUSE_FILE, parsePause } from './pause.mjs'
+import { LEAVING_FILE, leavingText, parseLeaving } from './leaving.mjs'
 import { PARTNER_FILE, parsePartnerAnswers } from './partnerAnswers.mjs'
-import { writerName } from './reportLines.mjs'
+import { wordsOf, writerName, writerOf } from './reportLines.mjs'
 import { CLEARED_FILE, parseAutopilotCleared } from './autopilotCleared.mjs'
 import { OBSOLETE_FILE, parseObsolete } from './obsolete.mjs'
 
@@ -37,7 +38,12 @@ const files = { readFile, writeFile, rename, rm, mkdir, readdir, open, stat }
 const ITEM_FILE = /^([A-Z]\d+|L-[0-9a-f]{8})\.md$/
 const CLAIM_FILE = /^([A-Z]\d+)\.claim$/
 const NUMBERED = /^[A-Z]\d+$/
-const MIGRATED = /server: migrated from the backlog$/
+/**
+ * The migration's own line (migrate.mjs: "server: migrated from the backlog"), read by `carried`, which only tools/migrate-backlog.mjs
+ * runs. B1715 (entry 30): the whole line, the board's words exactly by "server", never a checkpoint that ends so. Failing would look
+ * like: a carried step whose file lacks the real line does not get it (a checkpoint counted as it), or gets it twice.
+ */
+const isMigratedLine = line => writerOf(line) === 'server' && wordsOf(line).trimEnd() === 'migrated from the backlog'
 
 // B467: `fallback` only for a file that is not there. One Windows holds is tried again; one that stays held, or cannot
 // be read, fails the read: a step is never lost from the store, nor delivered.json read as empty (every line again).
@@ -315,10 +321,14 @@ async function readStoreNow(dir, fs = files, { mark = UNMARKED } = {}) {
   }
   // Pause and resume (spec 2026-10-18): the person's pause.json, null while there is none (or it cannot be read).
   const pause = parsePause(await readOr(fs, join(dir, PAUSE_FILE), null))
+  // B1619: the marks of the workers that leave after their last step (leaving.json beside pause.json). One that can't be read is a
+  // problem line and `leaving.broken`: the hand-out then holds, never reads it as "no marks".
+  const leaving = parseLeaving(await readOr(fs, join(dir, LEAVING_FILE), null))
+  if (leaving.broken !== null) problems.push({ file: LEAVING_FILE, line: leaving.broken })
   // Partner answers (2026-10-19): whether the partner answers detail questions first; on unless switched off.
   const partnerAnswers = parsePartnerAnswers(await readOr(fs, join(dir, PARTNER_FILE), null))
   // P3 (chat 1's re-check): `flowFile` says whether the person's own flow.json is there (the default flow stands in for a missing one).
-  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers }
+  return { exists: true, items, ...listed, lastIds, flow: read.flow, flowFile: flowText !== null, problems, viewKept, pause, partnerAnswers, leaving }
 }
 
 /** Writes one item to `<dir>/<Id>.md`; with `expected` (the file's text the change was made from) only while it holds that. */
@@ -398,7 +408,7 @@ export function appendHistory(item, who, what, now) {
  * A freshly migrated item over the file that is there: while its state stays, the file's Since and History stay
  * (lines the migration adds that the file lacks are added); a state that changed gets Since now and a History line.
  */
-function carried(item, before, now) {
+export function carried(item, before, now) {
   if (before === null) return item
   const old = parseItem(before)
   // Only ever within one step: a file that holds another step (or another line, for a step without an id) is not
@@ -408,10 +418,10 @@ function carried(item, before, now) {
   const oldState = valueOf(old, 'State')
   const state = valueOf(item, 'State')
   const history = [...(old.sections.get('History') ?? [])]
-  for (const line of item.sections.get('History') ?? []) if (!MIGRATED.test(line) && !history.includes(line)) history.push(line)
+  for (const line of item.sections.get('History') ?? []) if (!isMigratedLine(line) && !history.includes(line)) history.push(line)
   if (oldState === state && old.head.has('Since')) head.set('Since', old.head.get('Since'))
   else if (oldState !== null) history.push(`- ${valueOf(item, 'Since') ?? stamp(now)} server: ${oldState} → ${state} (the backlog says so)`)
-  if (!history.some(line => MIGRATED.test(line))) history.unshift(...(item.sections.get('History') ?? []).filter(line => MIGRATED.test(line)))
+  if (!history.some(isMigratedLine)) history.unshift(...(item.sections.get('History') ?? []).filter(isMigratedLine))
   const sections = new Map(item.sections)
   sections.set('History', history)
   return { ...item, head, sections }
@@ -570,6 +580,18 @@ export async function writePause(dir, record, fs = files, { expected } = {}) {
   await fs.mkdir(dir, { recursive: true })
   return putInPlace(join(dir, PAUSE_FILE), `${JSON.stringify(record)}
 `, fs, expected)
+}
+
+/** B1619: `<dir>/leaving.json` as it is now (`record`, leaving.mjs `parseLeaving`: `{ marks, broken }`) with its text (null for none). */
+export async function readLeavingFile(dir, fs = files) {
+  const text = await readOr(fs, join(dir, LEAVING_FILE), null)
+  return { record: parseLeaving(text), text }
+}
+
+/** B1619: writes leaving.json (leaving.mjs `leavingText`), only while the file still holds `expected` (the text it was read from). */
+export async function writeLeaving(dir, marks, fs = files, { expected } = {}) {
+  await fs.mkdir(dir, { recursive: true })
+  return putInPlace(join(dir, LEAVING_FILE), leavingText(marks), fs, expected)
 }
 
 /** Partner answers (2026-10-19): `<dir>/partner-answers.json` as it is now (`record`, `{ on }` when there is none) with its text. */

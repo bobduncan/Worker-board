@@ -588,3 +588,23 @@ test('the page, clicked: a server that says ok but did not write leaves the slid
     for (const plan of plans) await rm(plan.dir, { recursive: true, force: true })
   }
 })
+
+// B1670 (chat 1's review): the Vision tab's note on why the buttons are off says it in the settings' words.
+for (const [hasPartner, words] of [[true, 'Your partner\'s chat is not in the app\'s list now.'], [false, 'No partner chat is on the board: the setting advisor names none.']]) {
+  test(`the Vision tab with no partner chat on the list says why, hasPartner ${hasPartner}`, async () => {
+    const plan = await planFile(PAGE)
+    const GOALS = ['Last id: G6', 'Focus: G6', '', '- [~] G6 The polish', '    Done when: you judge a fight fun', ''].join(String.fromCharCode(10))
+    const base = asSent({ ...build([], undefined, GOALS), goalsEdit: { canWrite: true } })
+    const state = async () => ({ ...base, advisor: null, hasPartner, plan: withPlanWork(planState(await plan.text(), [], 'docs/product-plan.md'), [], NOW - 60_000, NOW + 5000) })
+    const page = await openPage({ state, now: NOW + 5000 })
+    try {
+      await page.click('[data-tab="vision"]')
+      const note = page.all('#view-vision .vision-note').map(one => one.textContent).join(' ')
+      assert.ok(note.includes(`The buttons that ask your partner are off here. ${words}`), note)
+    } finally {
+      await page.close()
+      // F153: F149's line named its plan folder left behind, one per case.
+      await rm(plan.dir, { recursive: true, force: true })
+    }
+  })
+}

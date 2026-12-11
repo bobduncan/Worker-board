@@ -15,6 +15,7 @@ import { goFileOf, goFor, parseGos, readGos, takenBackAfter, withGo, withWithdra
 import { lineFileOf, readLine } from '../../src/work/goliveLine.mjs'
 import { DEFAULT_FLOW } from '../../src/work/flow.mjs'
 import { valueOf } from '../../src/work/item.mjs'
+import { copyTemplate, templateOf } from '../gitFixture.mjs'
 import { LAMP, fresh, item, remove } from '../qaKit.mjs'
 import { queueFor } from '../queueFor.mjs'
 
@@ -47,6 +48,12 @@ async function commit(cwd, file, words, message) {
 async function repos(t) {
   const root = await mkdtemp(join(tmpdir(), 'golive-git-'))
   t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }))
+  // F147 part 1 (G1): built once per file, copied per case (test/gitFixture.mjs).
+  await copyTemplate(await templateOf('golive-git', buildRepos), root)
+  return { root, origin: join(root, 'origin.git'), author: join(root, 'author'), board: join(root, 'board') }
+}
+/** The repositories of `repos`, in `root`: the template every case copies. */
+async function buildRepos(root) {
   const origin = join(root, 'origin.git')
   await must(['init', '-q', '--bare', '-b', 'main', origin])
   const author = join(root, 'author')
@@ -57,7 +64,6 @@ async function repos(t) {
   await must(['push', '-q', '-u', 'origin', 'main'], author)
   const board = join(root, 'board')
   await must(['clone', '-q', origin, board])
-  return { root, origin, author, board }
 }
 /** The branch `name` from main's head in the author's clone, with one commit of its own, pushed: its head. */
 async function branchOf(author, name, file = `src/${name}.mjs`) {
@@ -715,7 +721,9 @@ test('last check, 6c, real git: a git that could not start or was cut off answer
   const noFolder = await gitCall(['--version'], { cwd: join(board, 'no-such-folder') })
   assert.equal(noFolder.code, -1, JSON.stringify(noFolder))
   assert.match(noFolder.err, /gave no answer/)
-  const cut = await gitCall(['--version'], { cwd: board, timeout: 1 })
+  // F156: a git that cannot end by itself (execFile leaves its stdin open, so `hash-object --stdin` waits for it): only the 1 ms
+  // limit ends it. `--version` raced the timer, and on a loaded PC git sometimes won with { code: 0, out: '' }.
+  const cut = await gitCall(['hash-object', '--stdin'], { cwd: board, timeout: 1 })
   assert.equal(cut.code, -1, JSON.stringify(cut))
   assert.match(cut.err, /gave no answer \(ended after 1 ms\)/)
   // The runner: a go on H0, the builder pushed a clean merge of main; the first merge-base gives no answer.
@@ -761,3 +769,18 @@ test('last check, 6d, real git: "warning" inside DESIGN.md\'s own lines is file 
   void h0
 })
 
+
+test('F156: a git cut by its limit or its output just as it ended with 0 answers NO_ANSWER, never code 0 with a cut output', async () => {
+  const asked = []
+  const answering = answer => async (file, args, options) => {
+    asked.push([file, args, options.timeoutMs])
+    return answer
+  }
+  const late = await gitCall(['merge-base', '--is-ancestor', 'a', 'b'], { cwd: '.', timeout: 500, run: answering({ code: 0, stdout: '', stderr: '', error: 'timeout' }) })
+  assert.deepEqual(late, { code: -1, out: '', err: 'git merge-base gave no answer (ended after 500 ms):' })
+  const cut = await gitCall(['log'], { cwd: '.', run: answering({ code: 0, stdout: 'abc', stderr: '', error: 'maxBuffer' }) })
+  assert.equal(cut.code, -1)
+  const no = await gitCall(['merge-base', '--is-ancestor', 'a', 'b'], { cwd: '.', run: answering({ code: 1, stdout: '', stderr: '', error: null }) })
+  assert.deepEqual(no, { code: 1, out: '', err: '' })
+  assert.deepEqual(asked[0], ['git', ['--no-optional-locks', 'merge-base', '--is-ancestor', 'a', 'b'], 500])
+})

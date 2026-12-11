@@ -18,7 +18,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { startEnv } from '../src/keeper.mjs'
 import { GONE_LOOKS, LOOK_MS, ownerRule, ownerWord, watchOwner } from '../src/testOwner.mjs'
+import { sharedPs } from './psHost.mjs'
 import { removeDir } from './tempDir.mjs'
+
+/** F147 part 1 (P2): a look through this file's one PowerShell (test/psHost.mjs); the handle holder below keeps a PowerShell of its own. */
+const look = command => sharedPs().run(command)
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false, timeout: 240_000 }
@@ -134,10 +138,44 @@ test('signal 0 on this PC: "there" while it runs; "no such process" once it has 
   assert.equal(isThere(pid), 'ESRCH', 'it has ended, and no handle is held')
 })
 
-/** The node processes with a file of the folder `dir` on their command line. */
-const runningIn = async dir => JSON.parse(await ps(`ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Replace('/', '\').Contains('${join(dir, 'server.mjs').replaceAll("'", "''")}') } | ForEach-Object { [int]$_.ProcessId })`)).flat()
+/**
+ * F159 (b), chat 1's rule: whether a node command line runs the server.mjs of the copy `dir`. Only a copy under this PC's temporary
+ * folder counts, by its own absolute path: never a line that only says server.mjs, another copy, or the live board's folder (4310, 4314).
+ */
+function ofCopy(line, dir) {
+  const norm = path => String(path).replaceAll('/', '\\').toLowerCase()
+  return typeof line === 'string' && norm(dir).startsWith(`${norm(tmpdir())}\\`) && norm(line).includes(norm(join(dir, 'server.mjs')))
+}
+/** This PC's node processes: `{ pid, parent, line }`. */
+const nodeProcesses = async () => [].concat(JSON.parse(await look("ConvertTo-Json -Compress @(Get-CimInstance Win32_Process -Filter \"Name='node.exe'\" | ForEach-Object { @{ pid = [int]$_.ProcessId; parent = [int]$_.ParentProcessId; line = [string]$_.CommandLine } })") || '[]')).flat()
+/** The node processes that run the server.mjs of the copy `dir` (ofCopy). */
+const runningIn = async dir => (await nodeProcesses()).filter(one => ofCopy(one.line, dir)).map(one => one.pid)
+/**
+ * F159 (a): why a copy's board is still up after its keeper and board have ended: each server.mjs of the copy that runs (its parent and
+ * command line) and the copy's data/board.log lines around a crash restart or a keeper's disconnect. For the failing check's words.
+ */
+async function whyLeft(board, known) {
+  const left = (await nodeProcesses()).filter(one => ofCopy(one.line, board))
+  const lines = existsSync(join(board, 'data', 'board.log')) ? readFileSync(join(board, 'data', 'board.log'), 'utf8').split(/\r?\n/) : []
+  const near = new Set()
+  lines.forEach((line, at) => { if (/crash|disconnect|keeper/i.test(line)) for (let one = Math.max(0, at - 2); one <= Math.min(lines.length - 1, at + 2); one += 1) near.add(one) })
+  return [
+    `known: ${known.join(', ')}; still running: ${left.map(one => `${one.pid} (parent ${one.parent}): ${one.line}`).join(' | ') || 'none'}`,
+    `board.log (${lines.length} lines), around crash/disconnect/keeper:`,
+    ...[...near].sort((a, b) => a - b).map(at => `  ${at + 1}: ${lines[at]}`),
+  ].join('\n')
+}
 /** Ends what still runs of a made-up board's own temporary folder. */
 const endIn = async dir => { for (const pid of await runningIn(dir)) try { process.kill(pid) } catch {} }
+
+test('F159 (b): the clean-up ends only a copy\'s own server.mjs: never a line with server.mjs alone, another copy, or the live board', () => {
+  const dir = join(tmpdir(), 'board-owner-x', 'stays')
+  for (const line of [`"C:\\Program Files\\nodejs\\node.exe" ${join(dir, 'server.mjs')} --demo --port 5000`, `node ${join(dir, 'server.mjs').replaceAll('\\', '/')} --demo`]) assert.equal(ofCopy(line, dir), true, line)
+  // The live board's folder as the guard sees one: a checkout outside the temporary folder (this one), and a made-up trial board.
+  const live = ROOT
+  for (const line of [`"C:\\Program Files\\nodejs\\node.exe" ${join(live, 'server.mjs')} --port 4310`, 'node D:\\trial\\worker-board\\server.mjs --port 4314', 'node server.mjs --port 4310', `node ${join(`${dir}2`, 'server.mjs')}`, `node ${join(dir, 'start-board.mjs')}`, '', null, undefined]) assert.equal(ofCopy(line, dir), false, String(line))
+  assert.equal(ofCopy(`node ${join(live, 'server.mjs')} --port 4310`, live), false, 'a folder outside the temporary folder is never a copy, even its own line')
+})
 
 /** A pid that has just ended (a process of this test's own). */
 async function endedPid() {
@@ -195,7 +233,11 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
   }
 
   before(async () => { dir = await mkdtemp(join(tmpdir(), 'board-owner-')) })
-  after(() => removeDir(dir))
+  after(async () => {
+    // F159 (b): a board that came up after its test's own clean-up ran (a crash restart) is ended here, by its copy's own path.
+    for (const name of existsSync(dir) ? readdirSync(dir) : []) await endIn(join(dir, name))
+    await removeDir(dir)
+  })
 
   test('a demo made by WMI ends, keeper and board, after its owner was ended as the queue ends a run (taskkill /T /F), and nothing starts it again', windows, async t => {
     const board = await copy(t, 'left')
@@ -210,7 +252,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     const keeper = Number(/^0 The worker board runs: .*\(process (\d+)/.exec(said)?.[1])
     assert.ok(Number.isInteger(keeper), said)
     assert.doesNotMatch(said, /started as a child, not through WMI/)
-    assert.match(await ps(`(Get-CimInstance Win32_Process -Filter ('ProcessId=' + (Get-CimInstance Win32_Process -Filter 'ProcessId=${keeper}').ParentProcessId)).Name`), /^WmiPrvSE\.exe$/, 'made by WMI: in nobody\'s tree')
+    assert.match(await look(`(Get-CimInstance Win32_Process -Filter ('ProcessId=' + (Get-CimInstance Win32_Process -Filter 'ProcessId=${keeper}').ParentProcessId)).Name`), /^WmiPrvSE\.exe$/, 'made by WMI: in nobody\'s tree')
     const pids = await runningIn(board)
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `the keeper and its board: ${pids}`)
     // The owner lives: the board stays, also past some looks.
@@ -225,7 +267,8 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.ok(await until(() => pids.every(pid => isThere(pid) === 'ESRCH')), 'keeper and board have ended')
     t.diagnostic(`keeper and board were gone ${Date.now() - began} ms after the owner's end`)
     await sleep(3000)
-    assert.deepEqual([await runningIn(board), await listens(port)], [[], false], 'nothing is left, and nothing started it again')
+    const leftAfterOwner = [await runningIn(board), await listens(port)]
+    assert.deepEqual(leftAfterOwner, [[], false], leftAfterOwner[1] || leftAfterOwner[0].length > 0 ? `nothing is left, and nothing started it again\n${await whyLeft(board, pids)}` : 'nothing is left, and nothing started it again')
     assert.match(readFileSync(join(board, 'data', 'board.log'), 'utf8'), new RegExp(`keeper: The process that asked for this demo board \\(${run.pid}\\) has gone: the keeper ends its board and itself\\.`))
   })
 
@@ -237,13 +280,14 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.deepEqual([started.status, Number.isInteger(keeper)], [0, true], started.said)
     const pids = await runningIn(board)
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `keeper and board: ${pids}`)
-    const withWord = await ps(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${pid}`).join(' or ')}" | Where-Object { $_.CommandLine -like '*--owner*' } | ForEach-Object { $_.ProcessId }`)
+    const withWord = await look(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${pid}`).join(' or ')}" | Where-Object { $_.CommandLine -like '*--owner*' } | ForEach-Object { $_.ProcessId }`)
     assert.equal(withWord, String(keeper), 'only the keeper has the word, never its board')
     await sleep(4 * LOOK_MS)
     assert.deepEqual([await answers(port), pids.map(isThere)], [true, ['there', 'there']], 'this test lives: it stays up')
     process.kill(keeper)
     assert.ok(await until(() => pids.every(pid => isThere(pid) === 'ESRCH')), 'the board ended with its keeper')
-    assert.deepEqual([await runningIn(board), await listens(port)], [[], false])
+    const leftAfterKeeper = [await runningIn(board), await listens(port)]
+    assert.deepEqual(leftAfterKeeper, [[], false], leftAfterKeeper[1] || leftAfterKeeper[0].length > 0 ? `the keeper's end took everything along\n${await whyLeft(board, pids)}` : undefined)
   })
 
   test('an owner that had gone before the start: the keeper ends by itself with 0, and its board with it', windows, async t => {

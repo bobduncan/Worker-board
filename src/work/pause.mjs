@@ -10,6 +10,11 @@ import { compactingAt, latestTurnStart } from '../chatReport.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { keptRecapWaitOf, waitsOnOf } from './waitsOn.mjs'
 import { assetWaitOf } from './assetWait.mjs'
+import { isNoBranch } from './noBranch.mjs'
+import { buildsResumeList } from '../keptState.mjs'
+
+/** B1833: a held step's own branch for the resume and the mod, or null when it names none (`None`, `-` too: noBranch.mjs). */
+const ownBranchName = branch => (isNoBranch(branch) ? null : String(branch).trim())
 
 export const PAUSE_FILE = 'pause.json'
 export const PAUSE_STATES = ['pausing', 'resuming', 'running']
@@ -144,7 +149,7 @@ export function holdersOf(items, prefix = '') {
   const byId = (a, b) => a.localeCompare(b, 'en', { numeric: true })
   return [...(items?.values?.() ?? [])]
     .filter(item => valueOf(item, 'Kind') === 'step' && HELD.includes(valueOf(item, 'State')) && (valueOf(item, 'Owner') ?? '') !== '')
-    .map(item => ({ id: valueOf(item, 'Id'), owner: valueOf(item, 'Owner'), state: valueOf(item, 'State'), checkpoint: checkpointOf(item), branch: valueOf(item, 'Branch') ?? null, history: historyOf(item) }))
+    .map(item => ({ id: valueOf(item, 'Id'), owner: valueOf(item, 'Owner'), state: valueOf(item, 'State'), checkpoint: checkpointOf(item), branch: ownBranchName(valueOf(item, 'Branch')), history: historyOf(item) }))
     .sort((a, b) => byId(a.id, b.id))
     .map(({ id, owner, ...rest }) => {
       const name = String(owner).trim()
@@ -363,7 +368,8 @@ export function pauseAnswer({ pause, items, lanes = [], prefix = '', chat, role,
     .map(holder => ({ id: holder.id, checkpoint: withMark(holder.checkpoint), branch: holder.branch, history: holder.history }))
   const laneOf = name => lanes.find(lane => plain(lane.name, prefix) === plain(name, prefix))
   // T8.5: a task given to a worker is no step to resume: the resume decides its hand-over anew.
-  const resumeList = state !== 'resuming' || role !== 'main' ? [] : holdersOf(items, prefix)
+  // B1767: who gets one is keptState.mjs's one rule, which also has the state read fresh for it.
+  const resumeList = !buildsResumeList(state, role) ? [] : holdersOf(items, prefix)
     .filter(holder => plain(holder.chat, prefix) !== plain(chat, prefix) && laneOf(holder.chat) !== undefined && isResumed(items, holder, assets, prefix))
     .map(holder => {
       const lane = laneOf(holder.chat)

@@ -390,13 +390,21 @@ test('tests bite: what counts as a test file', () => {
   for (const path of ['src/testing.mjs', 'docs/latest.md', 'contest/a.js', 'src/attest.mjs']) assert.equal(isTestFile(path), false, path)
 })
 
-test('tests bite: the worker\'s role and the protocol say how, in a scratch copy and never on the branch', async () => {
+test('tests bite: the worker\'s role and the protocol say how, in a mutant copy and never on the branch', async () => {
   const { readFile } = await import('node:fs/promises')
   const worker = await readFile(new URL('../../roles/worker.md', import.meta.url), 'utf8')
   const protocol = await readFile(new URL('../../roles/protocol.md', import.meta.url), 'utf8')
   assert.match(worker, /Tests bite: <what was undone in a copy> → <the assertion that\s+failed>/)
-  assert.match(worker, /scratch copy\s+\(never on your branch\)/)
-  assert.match(protocol, /Tests bite: <what was undone in a copy> → <the assertion that failed>/)
+  // B1640 (remark 7): the mutant copy is a git repository whose tests pass first (the queue lines name it).
+  assert.match(worker, /mutant copy \(a git repository, its tests green first: the queue lines above\)\s+\(never on your branch\)/)
+  assert.match(worker, /A mutant copy is a git repository \(a detached worktree, or a copy with its own git\), and its tests must pass unchanged before the first mutant/)
+  // F154 part 2: one mutant per behaviour point, and a file in logs/ when the lines do not fit; the protocol points to the rule
+  // (one rule, one place).
+  assert.match(worker, /one mutant per point that changes behaviour/)
+  assert.match(worker, /`Tests bite: <the point's first words> · <what was undone in a copy> → <the assertion that failed>`/)
+  assert.match(worker, /`Tests bite: <n> behaviour points, each in logs\/b<id>-bite\.txt → all caught`/)
+  assert.match(protocol, /its form, one per behaviour point: roles\/worker\.md, the Tests bite rule/)
+  assert.doesNotMatch(protocol, /Tests bite: <what was undone in a copy>/, 'the form stands in the worker\'s role only')
 })
 
 test('B818, T8: the worker\'s role, the protocol and DESIGN tell a step already built elsewhere to be reported as no change, with the steps that built it', async () => {
@@ -407,4 +415,13 @@ test('B818, T8: the worker\'s role, the protocol and DESIGN tell a step already 
   assert.match(await read('roles/protocol.md'), /No change: <the steps that built it/)
   assert.match(await read('DESIGN.md'), /What counts as finished, per kind of work/)
   assert.match(NOTHING_BUILT_LINE, /No change: <the steps that built it/)
+})
+
+// B1833 (chat 1's review, 2): a step with no branch of its own (none, None, a dash, spaces) gets true words, never "branch gone";
+// the branch facts and the worktree look go by the one no-branch rule (src/work/noBranch.mjs).
+test('B1833: a step with Branch none, None or a dash reads "worked with no branch of its own", never "branch gone"', async () => {
+  for (const branch of ['none', 'None', '-', ' NONE ']) {
+    const done = await reportCheck({ id: 'B5', branch, result: SAID + 'The lamps glow.', merged: 'c0ffee1', repos, run: git(world) })
+    assert.deepEqual(done, { passed: true, lines: ['work in board', 'main of board equals origin/main', 'worked with no branch of its own', 'worktree gone', 'result named', 'context and change named'] }, JSON.stringify(branch))
+  }
 })

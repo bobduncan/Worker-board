@@ -142,7 +142,7 @@ const LAND = readFileSync(join(ROOT, 'tools', 'land.ps1'), 'utf8').replace(/\r\n
 test('F95: what land.ps1 copies aside holds everything it imports (its own Copy-Item lines, each import followed), and those copies answer awake-gap with the queue\'s own threshold', () => {
   const copies = copiedAside()
   for (const one of copies) assert.equal(one.from, one.to, 'each keeps its place')
-  assert.deepEqual(copies.map(one => one.to).sort(), ['src/callTrace.mjs', 'src/compareWithMain.mjs', 'src/cpu.mjs', 'src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/guardFiles.mjs', 'src/landing.mjs', 'src/psText.mjs', 'src/runStop.mjs', 'src/spawnThread.mjs', 'src/testEvents.mjs', 'src/write.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
+  assert.deepEqual(copies.map(one => one.to).sort(), ['src/branchKey.mjs', 'src/callTrace.mjs', 'src/compareWithMain.mjs', 'src/cpu.mjs', 'src/goliveDaily.mjs', 'src/goliveFiles.mjs', 'src/guardFiles.mjs', 'src/landing.mjs', 'src/psText.mjs', 'src/runStop.mjs', 'src/spawnThread.mjs', 'src/testEvents.mjs', 'src/work/noBranch.mjs', 'src/write.mjs', 'tools/landing.mjs', 'tools/one-at-a-time.mjs'])
   assert.equal((LAND.match(/Join-Path \$script:work '(?:tools|src)\\[^']+\.mjs'\)/g) ?? []).length, copies.length + 1, 'every file of the folder is copied by such a line (and landing.mjs is run once)')
   const dir = mkdtempSync(join(os.tmpdir(), 'land-awake-'))
   try {
@@ -193,7 +193,7 @@ test('F95, real: land.ps1\'s own Invoke-GateCommand counts awake time only (the 
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Restore-HandOffPlace', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Invoke-Landing', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Restore-HandOffPlace', 'Write-StopTime', 'Invoke-GateCommand'].map(fn),
       "function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {}",
       // What was stopped may hold its log a moment longer. $letGo: -1 does not hold it, 0 never lets go, 3 lets go at land.ps1's third wait.
       '$script:held = $null; $script:letGo = -1; $script:naps = 0; $script:log = $null',

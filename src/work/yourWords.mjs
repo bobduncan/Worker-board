@@ -159,10 +159,17 @@ export const isPopupAsk = ask => /^a popup in its chat may wait for you\b/i.test
  * The popup asks about the board's own tools: the Workers mod's tools (`use workers (chat)`, or by its old name `use folder-branches (work)`:
  * popup.ts `plainAction` turns only `_` into spaces, so the hyphen stays; a space is taken too). The board answers those calls itself and
  * they come back at once: such a popup is the call's own slowness, never a popup the person can act on (2026-11-13, Q742 and Q744). One rule
- * for every reader.
+ * for every reader but one: the late calls of board-slow count `isBoardWorkCallPopup` alone (B1893).
  */
 export const isBoardCallPopup = ask => isPopupAsk(ask)
   && /^a popup in its chat may wait for you: it has tried to use (?:workers|folder[- ]branches) \(/i.test(oneLine(valueOf(ask, 'Title') ?? (ask.sections?.get('Text') ?? [])[0] ?? '', 200))
+
+/**
+ * B1893: the work tool's popup alone (`use workers (work)`, `use folder-branches (work)`). Only that tool calls the board; `use workers
+ * (chat)` writes local card files, so a chat held there is no slow board call. Feeds `boardCallPopups`, and nothing else.
+ */
+export const isBoardWorkCallPopup = ask => isBoardCallPopup(ask)
+  && /^a popup in its chat may wait for you: it has tried to use (?:workers|folder[- ]branches) \(work\)/i.test(oneLine(valueOf(ask, 'Title') ?? (ask.sections?.get('Text') ?? [])[0] ?? '', 200))
 
 /** The line the ask call's answer ends with, on a step with Your words; '' for none. */
 export function yourWordsLine(item) {

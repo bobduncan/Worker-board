@@ -150,13 +150,13 @@ test('refine keeps the old points in the file until refined, and never shows the
   const answer = ok(await store.partner({ ...ROUND_TWO, id }))
   assert.deepEqual(await pointsOf(store, id), POINTS, 'the file keeps them')
   assert.deepEqual(agreedPoints(await item(store.dir, id)).length, 3)
-  // Its holder is judged by them: the window, the refine's answer and what the worker reads (next, take, a block) show them, under
-  // their own label, never as this round's "What we build".
+  // Its holder is judged by them: the window and what the worker reads (next, take, a block) show them, under their own label, never
+  // as this round's "What we build". B1692: refine's own answer is short (never the record), so it shows neither.
   const work = async () => ({ ok: true, items: await items(store.dir) })
   assert.deepEqual(itemOfStep(await work(), id).what, [])
   assert.deepEqual(itemOfStep(await work(), id).kept, { title: 'Agreed points from the last round', note: 'round 2 is open; the report and its check go by these until refined', lines: ['a lamp at every bench', 'warm yellow light, never white', 'Not in it: new paths'] })
+  assert.doesNotMatch(answer.result.text, /## What we build|a lamp at every bench/, 'refine: short')
   for (const [how, text] of [
-    ['refine', answer.result.text],
     ['next', ok(await store.lamplighter({ action: 'next' })).result.text],
     ['take', ok(await store.lamplighter({ action: 'take', minutes: 30, id })).result.text],
     ['block', ok(await store.keeper({ action: 'block', id, on: 'B1' })).result.text],

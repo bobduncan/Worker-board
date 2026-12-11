@@ -7,7 +7,8 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, FsEntry, Register, Timer } from 'claude-code'
 
 import type { BoardRole, BoardStatus, ChatFile, ChatList, ChatRole, ChatRow, ChatsView, FolderRow, FoldersView } from '../types'
-import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, compactingNow, endsCompaction, isOwnCompaction, typingHeld, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import { BOARD_FILE, BOARD_NOTE, LAUNCH_FILE, MOD_HEADER, MOD_VERSION, TYPED_MOST, contextForTake, restoredDropped, takeWordsOf, typedWordsKey, MOST_CHARS, MOST_STAGES, NO_OUTCOME, GAVE_WAY_WHY, TAKEN_ALREADY_WHY, heldLineVerdict, isTurnOrPromptWhy, NO_TURN_WORDS, REPORT_PATH, REQUEST_HEADER, TAKE_PATH, TASK_ID, TYPED_PATH, WHOAMI_PATH, WORK_ACTIONS, WORK_PATH, backgroundStartOf, boardLook, parseRunRecord, recordEnd, runOf, clearTicket, launchArgv, mayStartBackground, monitorEndsAt, parsePendingClear, pendingClearKey, boardStarts, compactingNow, endsCompaction, isOwnCompaction, typingHeld, isPaused, parseBoard, parseHandover, parsePause, parseTaken, parseWhoami, pauseContexts, reportBody, reportOf, shownName, startsHelper, stopLine, stoppedTask, turnBegan, typedWhy, wordSettled, wordTyping, wordsCleared, wordsIn, workFieldsOf, workCallRefusal, takeDue, statusVerdict } from './board'
+import type { RecordEnd, RunRecord, WorkflowRun } from './board'
 import type { Board, BoardStart, ClearStage, Compacting, Envelope, Handover, Outcome, PauseState, PauseWhere, PendingClear, Running, StopAsk, TurnContext, TurnReport, TurnWords, TypedWord, Whoami } from './board'
 import {
   BEAT_MS, CHATS_DIR, LEFT_MAX_SIZE, LEFT_TEXT, LIST_FILE, afterTurn, atTurnStart, chatNote, clearWhy, clearedStart, compactKeep, compactWhy, chatText, chatsSummary, fileName,
@@ -17,7 +18,7 @@ import {
 import type { OpenInstruction, TaskChange } from './chats'
 import { clearRun } from './clearrun'
 import { blockAsksLine, forYouTail, isForYouCut, leftOutLine } from './foryou'
-import { backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
+import { KEPT_FRESH_MS, backgroundIn, beginOf, callsNamed, callsOpen, endedTasks, isCallOpen, parseKept, seqAhead } from './kept'
 import type { AtLoad, KeptCopy, KeptLine, OpenTask, SeenRow } from './kept'
 import { STUCK_SHOWN_MS, isShownForTime, popupText } from './popup'
 import { ARCHIVE_TOOL, CAN_SET_MS, CAN_TOOLS, EFFORT_TOOL, HAND_CALL_MS, HANDS_DONE_PATH, HANDS_MS, HANDS_PATH, LIST_TOOL, MODEL_TOOL, NO_SESSION_MS, NO_SESSION_WHY, NOT_TRIED_WHY, SEND_TOOL, TASK_RUN_TOOL, TASK_UPDATE_TOOL, UNARCHIVE_TOOL, USAGE_TOOL, archivedOf, canFrom, mayClaim, parseJobs, plainResult, raceJob, sendResult, setResult, spawnWhy, usageResult } from './hands'
@@ -466,13 +467,17 @@ async function readFolders($: EngineInterface, isAsked: boolean): Promise<Folder
  * but for a folder whose files do not say its branch, when `isAsked` (/git).
  */
 async function load($: EngineInterface, isAsked = false): Promise<FoldersView> {
-  const next = await readFolders($, isAsked)
+  const folders = await readFolders($, isAsked)
+  // B1640 (remark 3): a row's branches git told while the folders were read (a row opened meanwhile, `readBranches`) are newer than
+  // the list this read began with: a folder in git takes the ones read by the time it is written. What failing would look like: an
+  // opened row shows "Reading its branches…" again for up to 30 s after git answered.
+  const withRead = (view: FoldersView): FoldersView => ({ ...view, rows: view.rows.map(row => (row.branch === null ? row : { ...row, branches: branchesRead.get(row.id)?.branches ?? row.branches })) })
   const before = await read($, viewAtom)
-  if (JSON.stringify(before) !== JSON.stringify(next)) {
+  if (JSON.stringify(before) !== JSON.stringify(withRead(folders))) {
     hasOwnPanes = true
-    await update($, viewAtom, () => next)
+    await update($, viewAtom, () => withRead(folders))
   }
-  return next
+  return withRead(folders)
 }
 
 /**
@@ -856,7 +861,8 @@ const SAY_MS = 1500
 async function setReport($: EngineInterface, state: TurnReport['state'], running: Running = { background: false }): Promise<void> {
   const next = reportOf(state, turnReport.since, running)
   const isSame = turnReport.state === next.state && turnReport.background === next.background
-  if (isSame && turnReport.agents === next.agents) return
+  // B1640: a change of `unsure` alone is told too, with the time as it was (the guess ended while a task of its own runs on).
+  if (isSame && turnReport.agents === next.agents && turnReport.unsure === next.unsure) return
   turnReport = isSame ? next : { ...next, since: await $.clock.now() }
   void reportToBoard($)
   void keepCopy($)
@@ -2781,6 +2787,12 @@ async function backgroundAgain($: EngineInterface): Promise<void> {
     await readGapInTime($, isIdle())
     // Asked again after each wait: a turn may have begun while the rows or the list of agents were read.
     if (!isIdle()) return
+    // B1696: the app's own records of the workflows on the list, waited for KEPT_READ_MS at most; asked again after it. With no
+    // workflow that has a run, the ping waits for nothing more than before.
+    if (recordTasks().length > 0) {
+      await lookAtRecordsInTime($)
+      if (!isIdle()) return
+    } else recordsRead.clear()
     const running = await backgroundNow($, { isPing: true })
     if (isIdle()) await setReport($, 'idle', running)
   } catch {
@@ -2965,7 +2977,8 @@ const backgroundIds = new Set<string>()
 const helperIds = new Set<string>()
 /**
  * B1648: the helpers that a limit of ours took off the list with no end heard (`dropBackground`): they may still run, so the report
- * says nothing of helpers (`agents`) until the end's note, a TaskStop (`stoppedTask`), a /clear or a new process. Never a command or
+ * says nothing of helpers (`agents`) until the end's note, a TaskStop (`stoppedTask`), its run's record or a resume of its run
+ * (B1696, `lookAtRecords`, `keepRun`), a /clear or a new process. Never a command or
  * a Monitor.
  */
 const droppedHelpers = new Set<string>()
@@ -2986,6 +2999,9 @@ function noteBackground(e: { tool?: unknown; run_in_background?: unknown; task_i
   if (found === null) return
   backgroundIds.add(found)
   if (startsHelper(tool)) helperIds.add(found)
+  // B1696: a workflow keeps its run, and a resume of the run of one on the list ends that one.
+  const run = startsHelper(tool) ? runOf(out) : null
+  if (run !== null) keepRun(found, run)
   // The review of 0.30.0: a Monitor's id leaves the list at its deadline too (its end's note may carry no status).
   const ends = tool === 'Monitor' && now !== null ? monitorEndsAt(out, now) : null
   if (ends !== null) backgroundEnds.set(found, ends)
@@ -3009,6 +3025,9 @@ function leaveBackground(id: string): void {
 function endBackground(id: string): void {
   leaveBackground(id)
   droppedHelpers.delete(id)
+  // B1696: its run and a reading of its record go with it; a drop (`dropBackground`) keeps both.
+  helperRuns.delete(id)
+  recordEnds.delete(id)
   // Before the host's answer the record it brings may still name this task; so may the result of a call that ran at the load (B1647).
   if (!isDecided || gapCalls.size > 0) endsHeard.add(id)
 }
@@ -3025,6 +3044,10 @@ function clearBackground(): void {
       limitedIds.add(id)
     }
   }
+  for (const id of droppedHelpers) {
+    helperRuns.delete(id)
+    recordEnds.delete(id)
+  }
   droppedHelpers.clear()
 }
 
@@ -3036,13 +3059,104 @@ function dropBackground(id: string): void {
 }
 
 /**
+ * B1696 (B1648's core review, finding 2): the person stops or pauses a workflow in the app. The app's note of it is passive: it starts
+ * no turn and never reaches the mod, so the chat said that a helper runs until a /clear's limit or a new process, a pause never became
+ * safe and the board refused the chat's clear. The second source of its end is the app's own record of the run (board.ts `runOf`),
+ * read at the idle ping for each workflow on the list or dropped from it that has a run (`lookAtRecords`):
+ * - an end only for the record's own task (a resume writes over the record) and status completed, failed or killed, by the whole JSON
+ *   (`recordEnd`); a pause aborts the run's agents and writes "killed". Anything else, a missing, unreadable, cut-off or too large
+ *   file, changes nothing: the task stays as it was.
+ * - it counts only after a wait from this copy's first reading of it, in which the PC's sleep does not count (`stayAwake`): a killed
+ *   one after KILLED_WAIT_MS (its agents may still be stopping), a completed or failed one after UNSURE_MS, as its normal note may
+ *   come later than its record (a compaction) and the chat must not read as free before its result is in. The reading stays valid if
+ *   the file changes, a /clear comes or a limit drops the task; a new copy starts it again. An end heard any other way counts at once.
+ * - it looks in two folders: the start's session, and the chat's session now (the app writes it in the session of the time of
+ *   writing: after a /clear, the new one).
+ * - one look at a time, never in a turn; a late answer counts only for a task still on a list with the same run.
+ * - a workflow that starts with the run of one on the list ends that one at once (`keepRun`): the app resumes only a run that exited.
+ * Read in Claude Code 2.1.330 and 2.1.335. If a later app changes the record, nothing ends by it: the chat says a helper runs, as before.
+ * What failing would look like: more than 2 minutes after the person stopped or paused a workflow, its idle chat still says that a
+ * helper runs; or a chat reads as free, or a pause as safe, while its workflow still works or its result is still to come.
+ */
+const helperRuns = new Map<string, WorkflowRun>()
+/** The ends this copy read in a record, with when it first read each (moved by the PC's sleep). */
+const recordEnds = new Map<string, { status: RecordEnd; at: number }>()
+/** The last reading of each record that could be parsed, by its size and time: an unchanged file is not read again. */
+const recordsRead = new Map<string, { size: number; mtimeMs: number; record: RunRecord }>()
+let isRecordLooking = false
+/** How long after its first reading a killed run's record counts as its end. */
+const KILLED_WAIT_MS = 60_000
+/** A record larger than this is not read (the host's read refuses it too). */
+const RECORD_MOST_BYTES = 4 * 1024 * 1024
+
+/** A workflow's run is kept; one on the list or dropped with that same run was resumed by it and ended. */
+function keepRun(id: string, run: WorkflowRun): void {
+  for (const other of [...helperIds, ...droppedHelpers]) if (other !== id && helperRuns.get(other)?.id === run.id) endBackground(other)
+  helperRuns.set(id, run)
+}
+
+/** The workflows whose record is looked at: on the list or dropped, with a run. */
+function recordTasks(): [string, WorkflowRun][] {
+  return [...helperRuns].filter(([id]) => helperIds.has(id) || droppedHelpers.has(id))
+}
+
+/** The ends whose wait is over count now; a task no longer on a list loses its reading. */
+function settleRecordEnds(now: number): void {
+  for (const [id, one] of [...recordEnds]) {
+    if (!helperIds.has(id) && !droppedHelpers.has(id)) recordEnds.delete(id)
+    else if (now - one.at >= (one.status === 'killed' ? KILLED_WAIT_MS : UNSURE_MS)) endBackground(id)
+  }
+}
+
+/** The look at the ping, waited for KEPT_READ_MS at most: a late one still counts, and no second one starts beside it. */
+async function lookAtRecordsInTime($: EngineInterface): Promise<void> {
+  const now = await $.clock.now()
+  stayAwake(now)
+  settleRecordEnds(now)
+  if (isRecordLooking || recordTasks().length === 0) return
+  isRecordLooking = true
+  const look = lookAtRecords($).catch(() => undefined).finally(() => {
+    isRecordLooking = false
+  })
+  await withinTime($, look, KEPT_READ_MS)
+}
+
+async function lookAtRecords($: EngineInterface): Promise<void> {
+  const today = await Promise.resolve($.session.id()).catch(() => null)
+  for (const [id, run] of recordTasks()) {
+    if (recordEnds.has(id)) continue
+    for (const session of [...new Set([run.session, ...(today === null ? [] : [today])])]) {
+      const record = await readRecord($, inFolder(inFolder(inFolder(run.project, session), 'workflows'), `${run.id}.json`))
+      // Late: only for a task still on a list, with the same run.
+      if (record === null || helperRuns.get(id) !== run || !(helperIds.has(id) || droppedHelpers.has(id)) || recordEnds.has(id)) continue
+      const end = recordEnd(record, id)
+      if (end !== null) recordEnds.set(id, { status: end, at: await $.clock.now() })
+    }
+  }
+}
+
+/** A record: its stat first, read only when its size or time changed since its last reading that could be parsed; null: nothing. */
+async function readRecord($: EngineInterface, path: string): Promise<RunRecord | null> {
+  const stat = await $.fs.stat(path).catch(() => null)
+  if (stat === null || stat.kind !== 'file' || !(stat.size <= RECORD_MOST_BYTES)) return null
+  const seen = recordsRead.get(path)
+  if (seen !== undefined && seen.size === stat.size && seen.mtimeMs === stat.mtimeMs) return seen.record
+  const text = await $.fs.read(path).catch(() => null)
+  const record = text === null ? null : parseRunRecord(text)
+  if (record !== null) recordsRead.set(path, { size: stat.size, mtimeMs: stat.mtimeMs, record })
+  return record
+}
+
+/**
  * A task the rows say was started and not ended counts as a guess: GUESS_MOST_MS at most, which a PC's sleep moves, a Monitor to its
  * own deadline. Not one this copy knows already, heard end, or dropped (B1648: its time is over): then false.
  */
-function countGuess({ id, mostMs, isHelper }: OpenTask, now: number): boolean {
+function countGuess({ id, mostMs, isHelper, run }: OpenTask, now: number): boolean {
   if (endsHeard.has(id) || backgroundIds.has(id) || droppedHelpers.has(id)) return false
   backgroundIds.add(id)
   if (isHelper) helperIds.add(id)
+  // B1696: one found in the rows gets its run from its result, and ends an older task of that run.
+  if (isHelper && run !== undefined) keepRun(id, run)
   backgroundEnds.set(id, now + (mostMs ?? GUESS_MOST_MS))
   if (mostMs === null) limitedIds.add(id)
   return true
@@ -3076,9 +3190,14 @@ async function backgroundNow($: EngineInterface, { isDeciding = false, isPing = 
     isCallUnread = gapCalls.size > 0 && (callsUntil === null || now < callsUntil)
   }
   const running = list === null ? null : list.count
-  const background = backgroundIds.size > 0 || unsureUntil !== null || isCallUnread || (list === null ? !isPing || turnReport.background : (running ?? 0) > 0)
+  // What may run apart from the load's guess: a task this copy keeps, a subagent the engine lists, or one it may list (no list in time).
+  const known = backgroundIds.size > 0 || (list === null ? !isPing || turnReport.background : (running ?? 0) > 0)
+  const background = known || unsureUntil !== null || isCallUnread
   const isSure = unsureUntil === null && !isTurnDoubted && gapCalls.size === 0 && droppedHelpers.size === 0 && (isDecided || isDeciding)
-  return running === null || !isSure ? { background } : { background, agents: running > 0 || helperIds.size > 0 }
+  // B1640 (remark 2): background that is only the load's guess (`unsureUntil`, a call that ran at the load whose result is not read)
+  // says so (board.ts `Running`). A failed list stays known work: a subagent may run.
+  const guess = background && !known ? { unsure: true as const } : {}
+  return running === null || !isSure ? { background, ...guess } : { background, agents: running > 0 || helperIds.size > 0, ...guess }
 }
 
 /**
@@ -3265,6 +3384,8 @@ async function countCopy($: EngineInterface): Promise<number> {
   }
 }
 let keptText = ''
+/** B1640: the time this copy last wrote into its record (null: none yet). */
+let keptAt: number | null = null
 let seqKept = 0
 /** The writes of the record, one after the other; one is due; the due one looks whether the record is still there. */
 let keeping: Promise<void> = Promise.resolve()
@@ -3272,7 +3393,7 @@ let isKeepDue = false
 let isKeepLook = false
 
 /** What the next copy of the mod in this process needs of this one, as it stands now. */
-function copyNow(): Omit<KeptCopy, 'copy'> {
+function copyNow(): Omit<KeptCopy, 'copy' | 'at'> {
   seqKept = seqAhead(reportSeq, seqKept)
   const line = (one: { envelope: Envelope; outcome: Outcome } | null, more: Partial<KeptLine>): KeptLine | null => (
     one === null ? null : { envelope: one.envelope, outcome: one.outcome, session: null, isPauseSeen: false, isCleared: false, ...more })
@@ -3281,6 +3402,7 @@ function copyNow(): Omit<KeptCopy, 'copy'> {
     report: { state: turnReport.state, since: turnReport.since, background: turnReport.background }, word: turnWords.word, wordTurn: turnWords.turn,
     background: [...backgroundIds].map(id => ({ id, ends: backgroundEnds.get(id) ?? null, isLimit: limitedIds.has(id), ...(helperIds.has(id) ? { isHelper: true } : {}) })),
     dropped: [...droppedHelpers],
+    runs: [...helperRuns].map(([task, run]) => ({ task, run })),
     unsureUntil, isTurnDoubted,
     turn: isInTurn ? { since: turnStartedAt, isTold: isTurnEndTold, asked: hasAsked, reported: hasReported, step: reportedStep, more: moreFollows, entered: enteredThisTurn } : null,
     forms: openForms,
@@ -3324,6 +3446,10 @@ async function writeCopy($: EngineInterface): Promise<void> {
   try {
     const record = copyNow()
     const text = JSON.stringify(record)
+    // B1640 (remark 1): the record's time (kept.ts `KeptCopy.at`), the clock as the tick or a hook last read it (no clock op of its own).
+    // Its refresh is no change: at the ping (`isLook`) it is written again only once it is KEPT_FRESH_MS old.
+    const now = clockSeen ?? takenOverAt
+    const isDue = isLook && (keptAt === null || now - keptAt >= KEPT_FRESH_MS || now < keptAt)
     if (text === keptText && !isLook) return
     for (let tries = 0; tries < WRITE_TRIES; tries += 1) {
       const { value: there, version } = await $.state.get(keptRef)
@@ -3338,14 +3464,15 @@ async function writeCopy($: EngineInterface): Promise<void> {
       // rule then stops it. A 0.45.0 copy that could not count writes born 0, never none.
       const isOlderAbove = born > 0 && there !== undefined && there !== null && there.born === undefined && newest > copyNumber
       if (copyNumber > 0 && newest > copyNumber && !isOlderAbove) return
-      if (text === keptText && there !== undefined && newest === copyNumber) return
+      if (text === keptText && there !== undefined && newest === copyNumber && !isDue) return
       // B1645 (fix 3): the number is this copy's once its write went through: after a miss the next try takes one above the newest,
       // never the one another copy wrote meanwhile. What failing would look like: two copies share a number and the older one's late
       // hook writes over the newer one's record (a load then loses the background work, the turn or the question that runs).
       const mine = copyNumber > 0 && !isOlderAbove ? copyNumber : newest + 1
-      if (!(await $.state.set(keptRef, { ...record, copy: mine }, { ifVersion: version })).isSet) continue
+      if (!(await $.state.set(keptRef, { ...record, at: now, copy: mine }, { ifVersion: version })).isSet) continue
       copyNumber = mine
       keptText = text
+      keptAt = now
       return
     }
   } catch {
@@ -3448,6 +3575,9 @@ function stayAwake(now: number): void {
     const ends = backgroundEnds.get(id)
     if (ends !== undefined) backgroundEnds.set(id, ends + slept)
   }
+  // B1696: the wait after a record's end does not count while the PC sleeps either.
+  // Never past now (as `takenAt`): a look in flight over the sleep may have set it from a clock read after the sleep already.
+  for (const one of recordEnds.values()) one.at = Math.min(one.at + slept, now)
 }
 
 /** A turn may run that this copy knows nothing of: until `until`, and for as long as something is still open then (`endDoubt`). */
@@ -3518,7 +3648,9 @@ async function decide($: EngineInterface, at: AtLoad): Promise<void> {
       born = other.born + 1
       void raiseCount($, born)
     }
-    const begin = beginOf(at)
+    // B1640: the record's age is judged as of this copy's load (`takenOverAt`, which a PC's sleep before the answer moved by
+    // `sleptUndecided`): only a copy between its write and this load can have run unseen, and a late host answer adds none.
+    const begin = beginOf(at, takenOverAt - sleptUndecided)
     if (begin.how === 'goOn') await goOnFrom($, begin.kept, now)
     else await beginAnew($, begin.how === 'unsure' && begin.isHere, begin.how === 'unsure', now)
   } finally {
@@ -3549,6 +3681,8 @@ async function beginAnew($: EngineInterface, isHere: boolean, isUnsure: boolean,
 
 /** Everything the copy before kept goes on in this one, but for what this copy saw itself before the host's answer (`early`). */
 async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promise<void> {
+  // B1696: the runs of the workflows this copy heard start before the answer (the record's are not taken yet).
+  const heardRuns = [...helperRuns]
   // The same process, so the same run; the numbers go on above the old copy's, so a late report of its never counts as newer.
   reportRun = kept.run
   reportSeq += kept.seq
@@ -3581,6 +3715,10 @@ async function goOnFrom($: EngineInterface, kept: KeptCopy, now: number): Promis
     droppedHelpers.add(id)
     isGapDue = true
   }
+  // B1696: their runs, for the ones that go on; the time of a reading of a record starts again in this copy. A workflow this copy
+  // heard start before the answer with the run of one of them was its resume: that one ends (`keepRun`).
+  for (const { task, run } of kept.runs) if ((backgroundIds.has(task) && helperIds.has(task)) || droppedHelpers.has(task)) helperRuns.set(task, run)
+  for (const [task, run] of heardRuns) keepRun(task, run)
   if (!early.clear) {
     // B1647: the calls that ran at this load, and at one before whose result is not read yet (with the end time they had).
     // One that began in this copy before the host's answer is its own. The time they had is for those of a load before alone.

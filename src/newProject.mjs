@@ -7,7 +7,6 @@
 // project has no game until one is added by hand.
 
 import './gitEnv.mjs' // first (F125)
-import { spawn } from 'node:child_process'
 import { cp, mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -16,6 +15,7 @@ import { gitRunner } from './folders.mjs'
 import { boardsFile, launchEntry, registerHome, resolvePort, unregisterHome, withEntry } from './ports.mjs'
 import { writeAtomic } from './write.mjs'
 import { inUtf8, withoutMark } from './psText.mjs'
+import { runHere } from './spawnThread.mjs'
 
 /** The folder of the board's own copy inside a new project: its launch entry is named after it. */
 export const BOARD_FOLDER = 'worker-board'
@@ -130,16 +130,24 @@ export function shortcutEnv({ name, target, args, cwd, icon }) {
   }
 }
 
-/** Runs a program to its end: `{ code, out }`, its output read as UTF-8 (B1712: a character may be cut between two chunks); never throws. */
-export function runOnce(program, args, options = {}) {
-  return new Promise(done => {
-    const child = spawn(program, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], ...options })
-    let out = ''
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.once('error', error => done({ code: -1, out: error.message }))
-    child.once('exit', code => done({ code: code ?? 1, out }))
-  })
+/** F156: no time limit, as before: the most a timer takes (a larger one fires at once). */
+const NO_LIMIT_MS = 2 ** 31 - 1
+/** F156: the most a run may write, per stream (git clone --quiet, start-board.mjs and the icons' PowerShell write a few lines). */
+const RUN_MAX_BUFFER = 64 * 1024 * 1024
+
+/**
+ * Runs a program to its end: `{ code, out }`, its output read as UTF-8 (B1712: a character may be cut between two chunks); never
+ * throws. `options` `{ cwd, env }`; `run` (spawnThread.mjs `runHere`) for tests.
+ * F156: on the board's one child runner, which answers at the child's 'close'. This run answered at 'exit', which Node may give before
+ * the child's output is read (a code 0 with no output). A run cut for its output, or one that did not start, answers a non-zero
+ * code (-1, as a start error gave before), never a clean one. Its output: what it wrote, then what it said on its error stream.
+ */
+export async function runOnce(program, args, { cwd = null, env = null } = {}, run = runHere) {
+  const done = await run(program, args, { cwd, env, timeoutMs: NO_LIMIT_MS, maxBuffer: RUN_MAX_BUFFER })
+  const out = `${done.stdout ?? ''}${done.stderr ?? ''}`
+  if (done.error === null) return { code: done.code ?? 1, out }
+  if (done.error === 'timeout' || done.error === 'maxBuffer') return { code: -1, out: `${out}\n${program} was stopped (${done.error})` }
+  return { code: -1, out: String(done.error) }
 }
 
 /** Makes the icons with Windows' own PowerShell: `{ kept }`, the icons of that name that were there already. */

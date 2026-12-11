@@ -20,7 +20,7 @@ import { dirname, join, resolve, isAbsolute } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { expandEnv, loadConfig, settingsFileOf, transcriptsOf, workFolder } from '../src/config.mjs'
-import { chatFile, chatHomeOf, dataOf } from '../src/projectPaths.mjs'
+import { chatFile, chatHomeOf, claudeHomeOf, dataOf } from '../src/projectPaths.mjs'
 import { boardsFile, readBoards, readOwnPort, whoseBoard } from '../src/ports.mjs'
 import { LIST_SCRIPT, keepersOf, powershell, readProcessList } from '../src/keeperStart.mjs'
 import { landingRestarts, lockHolder } from '../src/landing.mjs'
@@ -95,7 +95,8 @@ export async function rootsOf({ boardDir = HERE, flags = {}, env = process.env, 
   const gameRepo = placed.gameRepo
   const dataDir = flags.data ? resolve(flags.data) : join(gameRepo, '.workerboard')
   const isExplicitData = Boolean(flags.data)
-  const remote = flags.remote ?? line(await git(gameRepo, ['remote', 'get-url', 'origin']))
+  // F156: a repository without origin answers code 2 ("no such remote"): no remote, said below; any failed call is no remote either.
+  const remote = flags.remote ?? await git(gameRepo, ['remote', 'get-url', 'origin']).then(asked => (asked.code === 0 ? line(asked) : ''))
   if (!remote) throw new Error(`no data remote: ${gameRepo} has no origin; say --remote <url>`)
   const recordFile = recordFileFor({ boardDir, dataDir, isExplicit: isExplicitData })
   const record = await readRecord(recordFile, fs)
@@ -105,7 +106,7 @@ export async function rootsOf({ boardDir = HERE, flags = {}, env = process.env, 
   const projectSettingsFile = rawConfig === null ? null : settingsFileOf(rawConfig, boardDir, env)
   const memoryDir = join(placed.transcripts, 'memory')
   const bridgeFile = chatFile(placed, 'board.json')
-  const userSettingsFile = join(homedir(), '.claude', 'settings.json')
+  const userSettingsFile = join(claudeHomeOf(env, homedir()), 'settings.json')
   return { boardDir, project, chatHome, dataHome, bridgeFile, projectSettingsFile, config: hasConfig ? placed : null, configGiven: placed, gameRepo, workDir: workFolder(placed), dataDir, isExplicitData, remote, picturesFolder, keepSetFile, memoryDir, userSettingsFile, recordFile }
 }
 

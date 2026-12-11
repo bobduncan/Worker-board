@@ -11,8 +11,9 @@ import { NOTE_LINE, PARTNER_ANSWER_MS, TAKE_BACK_MS, isDecidedForYou, isRoutedTo
 import { TOOK_ADVICE, autopilotRoute, formHandsOf, routedAt, standsForPerson } from './autopilot.mjs'
 import { heldAtMs, heldFrom, isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
-import { isBoardCallPopup } from './yourWords.mjs'
+import { isBoardCallPopup, isBoardWorkCallPopup } from './yourWords.mjs'
 import { isRecap } from './recap.mjs'
+import { saysOf } from './reportLines.mjs'
 
 const DAY = 24 * 60 * 60_000
 const byId = (a, b) => a.id.localeCompare(b.id, 'en', { numeric: true })
@@ -63,13 +64,14 @@ const asksOfStore = work => itemsOf(work).filter(item => valueOf(item, 'Kind') =
 /** How long a popup ask's call had been stuck when the mod filed it (the Workers mod's popup.ts `STUCK_SHOWN_MS`). */
 export const BOARD_CALL_POPUP_MS = 60_000
 /**
- * 2026-11-13 (Q742, Q744): the popup asks about the board's own tools, open or withdrawn, as the late work calls they stand for:
- * `[{ at, ms, popup }]`, `at` the time the ask was filed, `ms` how long the call had waited, `popup` the ask's id. The Supervisor's rule
+ * 2026-11-13 (Q742, Q744): the work tool's popup asks (B1893: never the chat tool's), open or withdrawn, as the late work calls they stand for:
+ * `[{ at, ms, popup, chat }]`, `at` the time the ask was filed, `ms` how long the call had waited, `popup` the ask's id, `chat` the chat that
+ * filed it (its Owner; B1891: a held call of that chat takes it away). The Supervisor's rule
  * board-slow counts them with the calls the board answered after the mod gave up.
  */
 export function boardCallPopups(work) {
-  return asksOfStore(work).filter(item => valueOf(item, 'Via') === 'form' && isBoardCallPopup(item))
-    .map(item => ({ at: askFiledMs(item), ms: BOARD_CALL_POPUP_MS, popup: valueOf(item, 'Id') }))
+  return asksOfStore(work).filter(item => valueOf(item, 'Via') === 'form' && isBoardWorkCallPopup(item))
+    .map(item => ({ at: askFiledMs(item), ms: BOARD_CALL_POPUP_MS, popup: valueOf(item, 'Id'), chat: valueOf(item, 'Owner') ?? null }))
     .filter(one => Number.isFinite(one.at))
 }
 
@@ -399,7 +401,9 @@ export function decidedTodayOf(work, now) {
     if (isDecidedForYou(item)) return isToday(sinceMs(valueOf(item, 'Since')))
     if (valueOf(item, 'Via') !== 'refine' || valueOf(item, 'State') !== 'answered') return false
     const last = (item.sections.get('History') ?? []).at(-1) ?? ''
-    return last.includes(TOOK_ADVICE) && isToday(sinceMs(last.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1]))
+    // B1728 (entry 35): the board's own line (api.mjs `decideFor` and the refine answers: "server: autopilot: took the advice: <answer>"),
+    // by its first words (reportLines.mjs `saysOf`); before, the words anywhere in the last line, also the person's own answer quoting them.
+    return saysOf(last, TOOK_ADVICE, 'server') && isToday(sinceMs(last.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1]))
   }).length
 }
 

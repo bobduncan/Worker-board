@@ -12,15 +12,17 @@
 // the item first and tries again later, and three in a row stop the line with a note to Main.
 
 import './gitEnv.mjs' // first (F125)
-import { execFile, spawn } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { heavyRoot } from './heavyRoot.mjs'
+import { runHere } from './spawnThread.mjs'
 import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
+import { isNoBranch } from './work/parked.mjs'
 import { goAt, goBackWords, goFileOf, goFor, goWords, readGosStrict, takenBackAfter, waitsGoWords } from './work/goliveGo.mjs'
 import { LINE_FILES, ROLLBACK_FAILED_WORDS, awakeMsOf, awakeRecordOf, clearsForNewHead, itemFor, landHeadOf, leftLineByHistory, shortWhy, lineBy, landingOf, landingResult, landingsOf, lineFileOf, parseLine, readLine as readLineOf, startHold, stoppedWords, updateLine as updateLineOf, withChange, withFault, withLineFault, withSettled, withoutItem } from './work/goliveLine.mjs'
 
@@ -95,7 +97,7 @@ export function lineReads({ pauseFile = null, readItem = async () => null, loops
         const file = await again(() => readItem(id)).catch(absentAs(null))
         loops.succeeded('golive-step')
         const branch = file?.item?.head?.get('Branch') ?? null
-        return typeof branch === 'string' && branch.trim() !== '' && branch.trim().toLowerCase() !== 'none' ? branch.trim() : null
+        return isNoBranch(branch) ? null : String(branch).trim()
       } catch (error) {
         loops.failed('golive-step', error)
         return null
@@ -121,17 +123,17 @@ export const NO_ANSWER = -1
 /**
  * git as the runner calls it: `{ code, out, err }`, never throwing; always hidden (no console window pops up). Part B's last check (6c): a
  * git that could not start or was ended by its limit answers NO_ANSWER with the reason in `err`, never a code git uses (1 is also
- * "not an ancestor"), so every reader counts it as no answer (`cannot`), never as a no.
+ * "not an ancestor"), so every reader counts it as no answer (`cannot`), never as a no. `run` (spawnThread.mjs `runHere`) for tests.
+ * F156: on the board's one child runner, which answers at the child's 'close'. execFile with a time limit could call back with no error
+ * and its output cut, when git ended with 0 just as the limit fired: a cut is `error` here ('timeout' even with code 0), never code 0.
  */
-export function gitCall(args, { cwd, timeout = GIT_MS } = {}) {
-  return new Promise(resolve => {
-    execFile('git', ['--no-optional-locks', ...args], { cwd, timeout, windowsHide: true, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {
-      if (error === null) return resolve({ code: 0, out: String(stdout ?? '').trim(), err: String(stderr ?? '').trim() })
-      const ran = Number.isInteger(error.code) && error.code >= 0 && !error.killed && (error.signal === null || error.signal === undefined)
-      const err = String(stderr ?? '').trim()
-      resolve({ code: ran ? error.code : NO_ANSWER, out: String(stdout ?? '').trim(), err: ran ? err : `git ${args[0] ?? ''} gave no answer (${error.killed ? `ended after ${timeout} ms` : error.signal ? `signal ${error.signal}` : error.code ?? error.message}): ${err}`.trim() })
-    })
-  })
+export async function gitCall(args, { cwd, timeout = GIT_MS, run = runHere } = {}) {
+  const done = await run('git', ['--no-optional-locks', ...args], { cwd, timeoutMs: timeout, maxBuffer: 4 * 1024 * 1024 })
+  const out = String(done.stdout ?? '').trim()
+  const err = String(done.stderr ?? '').trim()
+  if (done.error === null && Number.isInteger(done.code)) return { code: done.code, out, err }
+  const why = done.error === 'timeout' ? `ended after ${timeout} ms` : done.error === 'maxBuffer' ? 'wrote more than 4 MB' : done.error ?? 'ended by a signal'
+  return { code: NO_ANSWER, out, err: `git ${args[0] ?? ''} gave no answer (${why}): ${err}`.trim() }
 }
 
 /** The options land.ps1 is started with: its own process group (it outlives the board), no console window, no pipes held. */
@@ -168,7 +170,8 @@ export { lineBy } from './work/goliveLine.mjs'
 /** The heads that may have landed for the item, lower case, once each: its head and every head the runner pushed (`pushed`): for landedOnMain alone. */
 export const ownHeadsOf = item => [...new Set([item.head, item.pushing, ...(Array.isArray(item.pushed) ? item.pushed : [])].filter(one => typeof one === 'string' && one !== '').map(one => one.toLowerCase()))]
 
-export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = tmpdir(), id = () => randomBytes(4).toString('hex'), onPush = async () => {}, onPushed = async () => {} }) {
+// S12: its worktree goes where the board's heavy temporary files go (src/heavyRoot.mjs).
+export async function mergeMain(item, { git = gitCall, boardDir, tempRoot = heavyRoot(boardDir), id = () => randomBytes(4).toString('hex'), onPush = async () => {}, onPushed = async () => {} }) {
   // The merge is made in a worktree of the board's checkout on origin's head; the merged head is pushed to origin and handed to land.ps1.
   // The branch is looked at alone first, never in one fetch with main: a branch gone from origin fails nothing else.
   const listed = await git(['ls-remote', 'origin', `refs/heads/${item.branch}`], { cwd: boardDir })
@@ -399,7 +402,7 @@ export function byHandOf({ status = '', full = '' } = {}) {
  */
 export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall, runLand = ({ branch, by, head }) => startLand({ boardDir, branch, by, head }), readLandings = async () => landingsOf(await readFile(join(dataDir, 'landings.jsonl'), 'utf8').catch(() => '')),
   now = Date.now, paused = async () => false, level = async () => 'full', lockBusy = () => null, lockHolder = () => null, lockPid = () => lockPidOf(lockHolder()), runs = pidRuns, stepState = async () => null, stepLeftLine = async () => null, lineOn = async () => true, apply,
-  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = tmpdir(), warn = () => {}, lineFs = LINE_FILES }) {
+  readGos = async () => readGosStrict(goFileOf(dataDir)), readLog = path => readFile(path, 'utf8').catch(() => null), tempRoot = heavyRoot(boardDir), warn = () => {}, lineFs = LINE_FILES }) {
   const file = lineFileOf(dataDir)
   // Chat 1's small check, 2: every read and write of the line goes through one seam (`lineFs`), so a failed one at each point is tested.
   const updateLine = (path, change) => updateLineOf(path, change, lineFs)

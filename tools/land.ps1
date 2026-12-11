@@ -48,7 +48,7 @@
 #     fast-forwarded from its `local` remote.
 #  5. The boards restart, the trial board FIRST (a canary): warm (the default: POST /api/restart, the keeper starts the new code
 #     with the same page token) or -Cold (a new keeper first, then each old keeper before its child). A board that does not
-#     answer is started with `node start-board.mjs`. Success = every board answers /api/state with version.commit equal to its
+#     answer is started with `node start-board.mjs`. Success = every board answers /api/version (GET, no state build; /api/state for an older board, then one full /api/state read in every case) with version.commit equal to its
 #     folder's head within 90 s. A canary that does not come back rolls the landing back before the live board is touched.
 #  6. Otherwise it rolls back: ONE revert commit on main whose tree is the old head's (never a reset: the remote keeps its
 #     history), the trial copy and both boards restarted on the LOCAL revert first, whatever the remote says, and the revert pushed
@@ -63,7 +63,9 @@
 # in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, lowFactor, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
-# of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run.
+# of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run. tempRoot (where the
+# gate worktrees go) is by default the project's .heavy folder beside the main checkout when it exists, else the system temp (S12,
+# Get-HeavyRoot; src/heavyRoot.mjs holds the same rule).
 #
 # This file is plain ASCII: Windows PowerShell 5.1 reads a script without a byte-order mark in the console's code page.
 param(
@@ -259,6 +261,15 @@ function Get-MainCheckout {
   return (Get-Full ($first.Substring(9).Trim().Replace('/', '\')))
 }
 
+# S12 (2026-12-06: Defender took 2.5 cores mean during a go-live check): the default tempRoot is the project's own .heavy folder beside
+# the main checkout, when it exists (the person excludes that one folder from the virus scan), else the system's temp as before.
+# tools/test.mjs heavyRoot holds the same rule for its runs (test/heavyRoot.test.mjs holds them equal).
+function Get-HeavyRoot([string]$Main) {
+  $heavy = Join-Path (Split-Path -Parent $Main) '.heavy'
+  if (Test-Path -LiteralPath $heavy -PathType Container) { return $heavy }
+  return $env:TEMP
+}
+
 # The boards of this PC, without a -Config: the main checkout's board, then each trial copy. The ports are the ones the PC's own
 # list of boards holds (boards.json in ~\.worker-board, or in WORKER_BOARD_HOME; src/ports.mjs), else the main board's config.json
 # or 4310. A trial copy is a board of that list, in another folder, that is a clone of the main checkout: its remote `local`
@@ -308,17 +319,24 @@ function Initialize-Settings {
   $nodeCommand = Get-Command node -ErrorAction SilentlyContinue
   if ($null -ne $nodeCommand) { $script:node = $nodeCommand.Source }
   if ($null -eq $script:node) { Refuse 'node is not on the PATH' }
-  $script:tempRoot = Get-Full (Get-Setting 'tempRoot' $env:TEMP)
+  # The main checkout first: the default tempRoot sits beside it (Get-HeavyRoot).
+  $configuredMain = [string](Get-Setting 'main' '')
+  if ($configuredMain -ne '') { $script:mainDir = Get-Full $configuredMain } else { $script:mainDir = Get-MainCheckout }
+  $script:tempRoot = Get-Full (Get-Setting 'tempRoot' (Get-HeavyRoot $script:mainDir))
   # The helpers are copied aside: this run fast-forwards the checkout they came from.
   $script:work = Join-Path $script:tempRoot ('land-run-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-  New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src') | Out-Null
+  New-Item -ItemType Directory -Force -Path (Join-Path $script:work 'tools'), (Join-Path $script:work 'src'), (Join-Path $script:work 'src\work') | Out-Null
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'landing.mjs') -Destination (Join-Path $script:work 'tools\landing.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\landing.mjs') -Destination (Join-Path $script:work 'src\landing.mjs')
-  # One check: what landing.mjs reads a stop and the daily run with (src/runStop.mjs, src/goliveDaily.mjs, and what those two load).
+  # One check: what landing.mjs reads a stop and the daily run with (src/runStop.mjs, src/goliveDaily.mjs, and what those two load: goliveFiles, testEvents and, B1670, branchKey).
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\runStop.mjs') -Destination (Join-Path $script:work 'src\runStop.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveDaily.mjs') -Destination (Join-Path $script:work 'src\goliveDaily.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\goliveFiles.mjs') -Destination (Join-Path $script:work 'src\goliveFiles.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\testEvents.mjs') -Destination (Join-Path $script:work 'src\testEvents.mjs')
+  # B1670: goliveDaily.mjs matches a Branch with the shared key.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\branchKey.mjs') -Destination (Join-Path $script:work 'src\branchKey.mjs')
+  # B1833: branchKey asks the one no-branch rule; that file imports nothing.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\work\noBranch.mjs') -Destination (Join-Path $script:work 'src\work\noBranch.mjs')
   # A test that also fails on main: the decision, and the list of guard tests it asks for.
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\compareWithMain.mjs') -Destination (Join-Path $script:work 'src\compareWithMain.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\guardFiles.mjs') -Destination (Join-Path $script:work 'src\guardFiles.mjs')
@@ -332,8 +350,6 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\callTrace.mjs') -Destination (Join-Path $script:work 'src\callTrace.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
-  $configuredMain = [string](Get-Setting 'main' '')
-  if ($configuredMain -ne '') { $script:mainDir = Get-Full $configuredMain } else { $script:mainDir = Get-MainCheckout }
   $script:dataDir = Get-Full (Get-Setting 'dataDir' (Join-Path $script:mainDir 'data'))
   $script:lockFile = Join-Path $script:dataDir 'landing.lock'
   $script:landingsLog = Join-Path $script:dataDir 'landings.jsonl'
@@ -391,15 +407,63 @@ function Write-BoardsLine {
 }
 
 # ---- boards -----------------------------------------------------------------------------------------------------------
+# B1771: the files a board could not read at its start, each `{ file, code, since }`, as "file, code" lines ($null when the board does not say).
+# The comma keeps a list of one file a list: a function's output of one item is unrolled to the item, and `.Count` of a string throws under StrictMode.
+function Get-UnreadList($Unread) {
+  if ($null -eq $Unread) { return , @() }
+  return , @(@($Unread) | ForEach-Object { "$($_.file), $($_.code)" })
+}
+
+# B1771: the one parser of a board's version answer, the light read's and the state's: `$Version` is `{ commit, since, canRestart }`, `$Unread`
+# the files it could not read, `$HasUnread` whether the answer says so ($null `unread` from a board that does not, one before B1721).
+function ConvertTo-BoardVersion([string]$Token, $Version, $Unread, [bool]$HasUnread, [string]$Via) {
+  $canRestart = $null
+  $said = $Version.PSObject.Properties['canRestart']
+  if ($null -ne $said) { $canRestart = $said.Value }
+  $list = $null
+  if ($HasUnread) { $list = Get-UnreadList $Unread }
+  return @{ token = $Token; commit = [string]$Version.commit; since = $Version.since; canRestart = $canRestart; unread = $list; via = $Via }
+}
+
+# B1771: the come-back check read the page and the WHOLE /api/state with 10 s. A fresh main board under load serves calls but can't build
+# its first state that fast, so no poll answered within the come-back time and a board that was fine was rolled back (2026-11-14, 11-20,
+# 12-05: three of ~240 landings). The board's commit, since, canRestart and unread are what the process knows of itself: GET /api/version
+# reads them with no state build. `via` says which read answered: 'version', or 'state' for an older board without that route (a 404;
+# before the restart the boards run the old code, and a rollback may restart older code), read as before. One reader for every caller.
 function Get-BoardVersion([int]$Port) {
   try {
     $page = (Invoke-WebRequest -UseBasicParsing "http://127.0.0.1:$Port/" -TimeoutSec 5).Content
     $token = [regex]::Match($page, 'name="board-token" content="([^"]+)"').Groups[1].Value
-    $state = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $token } -TimeoutSec 10
-    $canRestart = $null
-    $said = $state.version.PSObject.Properties['canRestart']
-    if ($null -ne $said) { $canRestart = $said.Value }
-    return @{ token = $token; commit = [string]$state.version.commit; since = $state.version.since; canRestart = $canRestart }
+    $headers = @{ 'X-Board-Token' = $token }
+    $light = $null
+    try {
+      $light = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/version" -Headers $headers -TimeoutSec 10
+    } catch {
+      $status = $null
+      if ($null -ne $_.Exception.Response) { $status = [int]$_.Exception.Response.StatusCode }
+      if ($status -ne 404) { return $null }
+    }
+    if ($null -ne $light) { return ConvertTo-BoardVersion $token $light.version $light.unread ($null -ne $light.PSObject.Properties['unread']) 'version' }
+    $state = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers $headers -TimeoutSec 10
+    # B1721: the files the board could not read at its start (`board.unread`, each `{ file, code, since }`): a board that can't read its
+    # messages sends and writes nothing, so it is no board that came back.
+    $hasUnread = ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread'])
+    $unread = $null
+    if ($hasUnread) { $unread = $state.board.unread }
+    return ConvertTo-BoardVersion $token $state.version $unread $hasUnread 'state'
+  } catch { return $null }
+}
+
+# B1771: the whole state, once, for a board whose commit the light read proved: a board that answers its version but never builds its state
+# is no board that came back. A per-call limit long enough for a slow first build ($stateReadSeconds); a read that starts before the come-back
+# deadline runs its own limit, at least 10 s as a poll did before (a read at 88 s ends at 98 s at the latest), and none starts after it.
+# Gives back the state, or $null when it did not answer in time.
+$stateReadSeconds = 60
+function Read-BoardState([int]$Port, [string]$Token, [datetime]$Deadline) {
+  $left = [int][math]::Floor(($Deadline - (Get-Date)).TotalSeconds)
+  if ($left -lt 1) { return $null }
+  try {
+    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, [math]::Max(10, $left)))
   } catch { return $null }
 }
 
@@ -409,14 +473,55 @@ function Test-Commit([string]$Reported, [string]$Full) {
   return ($Full.StartsWith($Reported) -or $Reported.StartsWith($Full))
 }
 
+# B1721: a board counts as back only once it runs the commit AND has read its messages (`unread` empty): one that can't read them sends
+# and writes nothing, so a go-live on it is no good one, and its rollback is waited for the same way. Within the same come-back time.
+# $script:unreadWhy says why the last wait failed on the read, for the line that names the board ($null when it was the commit).
+$script:unreadWhy = $null
+$script:stateWhy = $false
 function Wait-BoardCommit($Board, [string]$Want) {
   $deadline = (Get-Date).AddSeconds($comeBackSeconds)
+  $script:unreadWhy = $null
+  $script:stateWhy = $false
+  $oldSaid = $false
   while ($true) {
     $version = Get-BoardVersion $Board.port
-    if ($null -ne $version -and (Test-Commit $version.commit $Want)) { return $version }
+    if ($null -ne $version -and (Test-Commit $version.commit $Want)) {
+      if ($version.via -eq 'state' -and -not $oldSaid) {
+        $oldSaid = $true
+        Say "note: the board on $($Board.port) has no light version read (an older board): its commit is read from /api/state as before"
+      }
+      # Each poll that reads the commit sets its own reason: a later clean read clears an earlier one (a poll past the deadline keeps the last).
+      if ($null -ne $version.unread -and $version.unread.Count -gt 0) {
+        $script:stateWhy = $false
+        $script:unreadWhy = "it can't read its messages ($($version.unread -join '; '))"
+      } elseif ($version.via -ne 'version') {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
+        return $version
+      } elseif (($deadline - (Get-Date)).TotalSeconds -ge 1) {
+        $script:unreadWhy = $null
+        $script:stateWhy = $false
+        # The commit is proven by the light read; one full state read proves the board works (B1771), and its own `board.unread` counts too.
+        $state = Read-BoardState $Board.port $version.token $deadline
+        if ($null -eq $state -or -not (Test-Commit ([string]$state.version.commit) $Want)) {
+          $script:stateWhy = $true
+        } else {
+          $said = $null
+          if ($null -ne $state.board -and $null -ne $state.board.PSObject.Properties['unread']) { $said = Get-UnreadList $state.board.unread }
+          if ($null -ne $said -and $said.Count -gt 0) { $script:unreadWhy = "it can't read its messages ($($said -join '; '))" } else { return $version }
+        }
+      }
+    }
     if ((Get-Date) -ge $deadline) { return $null }
     Start-Sleep -Milliseconds $pollMs
   }
+}
+
+# B1721: the line for a board that did not come back: with the commit, or, when it came with it, why it still was no good one.
+function Get-NotBackWhy($Board, [string]$Want) {
+  if ($null -ne $script:unreadWhy) { return "$($Board.port) came back with $(Short $Want) but $($script:unreadWhy) within $comeBackSeconds s" }
+  if ($script:stateWhy) { return "$($Board.port) came back with $(Short $Want) but built no state within $comeBackSeconds s" }
+  return "$($Board.port) did not come back with $(Short $Want) within $comeBackSeconds s"
 }
 
 # The commit a board's own folder is on: what its restart must show.
@@ -472,7 +577,7 @@ function Restart-BoardWarm($Board, [string]$Want) {
       Say "note: the restart of the board on $($Board.port) was refused ($said): waiting for it to come back anyway"
     }
   }
-  if ($null -eq (Wait-BoardCommit $Board $Want)) { return "$($Board.port) did not come back with $(Short $Want) within $comeBackSeconds s" }
+  if ($null -eq (Wait-BoardCommit $Board $Want)) { return (Get-NotBackWhy $Board $Want) }
   return $null
 }
 
@@ -572,6 +677,25 @@ function Test-CanRestart {
   }
 }
 
+# B1721: a board that already can't read its messages (`board.unread`) would never count as back: refused before anything changes,
+# never landed and rolled back. One that does not answer or does not say is left to the restart's own wait. Round 3 (chat 1's check):
+# a hold of a second or two is no reason: a board is read again for up to 10 s before the refusal. Once it said it can't read, only an
+# answer that names none passes: one that gives no answer then is no proof that it can (chat 1's last check).
+function Test-CanRead {
+  foreach ($board in $boards) {
+    $deadline = (Get-Date).AddSeconds(10)
+    $unread = $null
+    while ($true) {
+      $version = Get-BoardVersion $board.port
+      if ($null -ne $version -and ($null -eq $version.unread -or $version.unread.Count -eq 0)) { break }
+      if ($null -ne $version) { $unread = $version.unread }
+      elseif ($null -eq $unread) { break }
+      if ((Get-Date) -ge $deadline) { Refuse "the board on $($board.port) can't read its messages ($($unread -join '; ')): it would not come back as good; land once it can" }
+      Start-Sleep -Milliseconds $pollMs
+    }
+  }
+}
+
 # The preconditions that hold before the gate and again under the lock (`$AfterGate`: the words for what moved meanwhile).
 function Test-Ready([bool]$AfterGate) {
   $current = Invoke-Git $mainDir @('branch', '--show-current')
@@ -625,18 +749,27 @@ function Update-LockBeat([bool]$MustHold = $false, [string]$Phase = '') {
 # worktree stays with its junction to node_modules. The junction goes first, with rmdir (never a recursive delete through it),
 # then git removes the worktree without force, then prune. A gate worktree whose owner (the file beside it, with the process id of
 # its landing) still runs belongs to a landing in progress and is left.
+# S12: while tempRoot is not the system temp (the .heavy folder), the system temp is swept too, the same way: a gate cut before the
+# switch left its worktree there.
 function Remove-LeftoverGates {
   $found = @{}
+  $roots = @($tempRoot)
+  if ("$env:TEMP" -ne '') {
+    $systemTemp = Get-Full $env:TEMP
+    if ($systemTemp -ne $tempRoot) { $roots += $systemTemp }
+  }
   $listed = Invoke-Git $mainDir @('worktree', 'list', '--porcelain')
   if ($listed.code -eq 0) {
     foreach ($line in ($listed.out -split "`n")) {
       if ($line -notlike 'worktree *') { continue }
       $path = Get-Full ($line.Substring(9).Trim().Replace('/', '\'))
-      if ((Split-Path -Leaf $path) -like 'land-gate-*' -and (Split-Path -Parent $path) -eq $tempRoot) { $found[$path] = $true }
+      if ((Split-Path -Leaf $path) -like 'land-gate-*' -and $roots -contains (Split-Path -Parent $path)) { $found[$path] = $true }
     }
   }
-  foreach ($folder in @(Get-ChildItem -LiteralPath $tempRoot -Directory -Filter 'land-gate-*' -ErrorAction SilentlyContinue)) {
-    if (-not $found.ContainsKey($folder.FullName)) { $found[$folder.FullName] = $false }
+  foreach ($root in $roots) {
+    foreach ($folder in @(Get-ChildItem -LiteralPath $root -Directory -Filter 'land-gate-*' -ErrorAction SilentlyContinue)) {
+      if (-not $found.ContainsKey($folder.FullName)) { $found[$folder.FullName] = $false }
+    }
   }
   foreach ($dir in @($found.Keys)) {
     $ownerFile = "$dir.owner"
@@ -1094,6 +1227,12 @@ function Write-LimitLine([double]$Minutes) {
 # (GOLIVE_EVENTS; Save-Stopped has them read after a stop). $HoldDir is the folder the hand-off place starts in: the gate worktree, also when the command runs below it. -BelowNormal starts the command below normal when
 # this script is above that: a program inherits it, and the test queue's fence still sets its own level.
 $script:gateUsed = [double]0
+# B1768: the time a run is stopped (the PC's clock, ms), beside its reporter's lines: tools/test.mjs --stopped measures the age of its last look
+# up to this, not up to when it reads (a slow teardown or a sleep of the PC would make a fresh look old).
+function Write-StopTime([string]$Events) {
+  if ($Events -ne '') { try { [System.IO.File]::WriteAllText("$Events.stopat", [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) } catch { $null = $_ } }
+}
+
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace, [double]$Minutes = $gateMinutes, [string]$Limit = '', [string]$Events = '', [string]$HoldDir = $WorkDir, [switch]$BelowNormal, [switch]$LevelLimit, [double]$Spent = 0, [string]$Note = '', [switch]$LevelAsked) {
   $script:gateUsed = [double]0
   if ($LevelLimit -and -not $LevelAsked) { Update-GateLevel }
@@ -1106,6 +1245,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   # and after a few sleeps the queue's cap would come first).
   $awakeMs = if ($LevelLimit -and $null -ne $script:levelBeatMs) { $script:levelBeatMs } else { $pollMs }
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
+  if ($Events -ne '') { Remove-Item -LiteralPath "$Events.stopat" -ErrorAction SilentlyContinue }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
   $psi.Arguments = $line
@@ -1181,6 +1321,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     if ($null -ne $clockFrom) { $script:gateUsed = (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
     $limitNow = if ($LevelLimit) { $Minutes * $script:gateFactor - $Spent } else { $Minutes }
     if ($script:gateUsed -gt $limitNow) {
+      Write-StopTime $Events
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
       if ($LevelLimit) { Write-LevelWhy; $Limit = Get-LimitWords $Minutes $Note }
@@ -1188,6 +1329,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
+      Write-StopTime $Events
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
       Add-Words $Output "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n"
@@ -1595,7 +1737,7 @@ function Restart-AllBoards([object[]]$Old) {
     if ($board.dir -ne $mainDir) { Say "note: restarting the trial board on $($board.port) first, as the canary" }
     if ($Cold) {
       Restart-BoardCold $board $Old
-      if ($null -eq (Wait-BoardCommit $board $want)) { return "$($board.port) did not come back with $(Short $want) within $comeBackSeconds s" }
+      if ($null -eq (Wait-BoardCommit $board $want)) { return (Get-NotBackWhy $board $want) }
     } else {
       $failed = Restart-BoardWarm $board $want
       if ($null -ne $failed) { return $failed }
@@ -1761,6 +1903,7 @@ function Invoke-Run {
   Test-Ready $false
   Test-Debugger
   Test-CanRestart
+  Test-CanRead
   # 2. One landing at a time, whole (F39, 2026-11-21: two land.ps1 runs a minute apart each ran a gate, and one gate was wasted):
   # the lock is taken BEFORE the gate, so a second landing refuses at once, naming who lands what; the gate beats it every minute.
   New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
@@ -1775,6 +1918,7 @@ function Invoke-Run {
   Test-Ready $true
   Test-Debugger
   Test-CanRestart
+  Test-CanRead
   Update-LockBeat $true 'land'
 
   # 4. Land: fast-forward main to the gated head, push (never forced), bring the trial copy up.

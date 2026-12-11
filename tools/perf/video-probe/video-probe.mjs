@@ -8,12 +8,12 @@
 //   node tools/perf/video-probe/video-probe.mjs [--seconds 180] [--label <case>] [--out <file.jsonl>]
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, createReadStream, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { browserFolder } from '../../evidence.mjs'
 import { dataFolder } from '../run-share.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -102,15 +102,16 @@ export async function videoProbe({ seconds = 180, label = 'video', clip = clipPa
   if (!existsSync(clip)) throw new Error(`There is no clip at ${clip}: make it first with --make-clip.`)
   const at = new Date().toISOString()
   const served = await serveProbe({ clip })
-  const profile = mkdtempSync(join(tmpdir(), 'video-probe-'))
-  const browser = spawn(edge, edgeArgs(served.url, profile, seconds), { stdio: 'ignore', windowsHide: false })
+  // F149b: the one browser folder rule (tools/evidence.mjs browserFolder): its profile and its TEMP in one folder, removed after.
+  const { work, profile, env } = await browserFolder('video-probe-')
+  const browser = spawn(edge, edgeArgs(served.url, profile, seconds), { stdio: 'ignore', windowsHide: false, env })
   const late = new Promise(resolveLate => setTimeout(() => resolveLate(null), (seconds + 60) * 1000))
   const posted = await Promise.race([served.result, late])
   // The window's whole tree, then the server and the profile.
   if (browser.pid) spawnSync('taskkill', ['/PID', String(browser.pid), '/T', '/F'], { windowsHide: true })
   await served.close()
   await new Promise(settle => setTimeout(settle, 1000))
-  rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
+  rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 })
   if (posted === null) return { label, at, seconds, why: 'the page posted nothing in time' }
   return { label, at, seconds, playing: posted.playing === true, ...frameStats(posted) }
 }

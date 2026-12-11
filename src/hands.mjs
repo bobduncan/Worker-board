@@ -44,6 +44,7 @@ import { RESTART_COMMAND } from './work/modRollout.mjs'
 import { ownerFirst } from './talkPartner.mjs'
 import { DOUBT_MS, isInDoubt } from './store.mjs'
 import { SIDE_WORD } from './work/sideWord.mjs'
+import { compactingAt } from './chatReport.mjs'
 
 export { DOUBT_MS, isInDoubt }
 
@@ -144,17 +145,43 @@ export const stopTaskOf = message => /^Task: (.{1,200})$/m.exec(String(message?.
  * it, or whose chat does not run: nothing more to do), 'remove' (a remove whose worker is idle after it, or off: a hand
  * takes it out), or 'wait'.
  */
-export function stopStep(message, lane) {
+export function stopStep(message, lane, now = Date.now(), unknownAfterMs = REST_FRESH_MS) {
   if (lane === undefined) return 'settle'
   // B1071 (review): a stop is over only once its worker was told (`toldAt`: the board handed it at the worker's tool call) and then
-  // its turn ended, or its chat went off after being told; a turn that ended before it heard the stop proves nothing. A remove needs
-  // no telling: the worker idle or off after it is enough for a hand to take it out.
-  const told = message.command === 'remove' ? message.at : message.toldAt
+  // its turn ended, or its chat went off after being told; a turn that ended before it heard the stop proves nothing.
+  if (message.command === 'remove') {
+    // B1619 (chat 1's review, findings 94 and 96): a remove needs no telling, but the worker must REST now (`atRest`: idle, no background
+    // work, not compacting, a fresh report; 'asking' is no rest), and have rested since the word or still be in the rest the board stamped
+    // on it when it filed it at rest (`restSince`, the leave of a marked worker): before, a worker already at rest was never removed by a
+    // hand, and one with background work was.
+    if (lane.isRunning === false) return Number.isFinite(message.at) ? 'remove' : 'wait'
+    const rest = atRest(lane, now, unknownAfterMs)
+    if (rest === null || !Number.isFinite(message.at)) return 'wait'
+    return rest.since > message.at || (Number.isFinite(message.restSince) && rest.since === message.restSince) ? 'remove' : 'wait'
+  }
+  const told = message.toldAt
   if (!Number.isFinite(told)) return 'wait'
   const isOver = lane.isRunning === false
     || (['idle', 'asking'].includes(lane.report?.state) && Number.isFinite(lane.report?.since) && lane.report.since > told)
-  if (!isOver) return 'wait'
-  return message.command === 'remove' ? 'remove' : 'settle'
+  return isOver ? 'settle' : 'wait'
+}
+
+/** B1619: how old a report may be for `atRest` (the statuses' own unknown limit, chatStatus.mjs `statusOf`, 30 s). */
+export const REST_FRESH_MS = 30_000
+
+/**
+ * B1619 (chat 1's review, finding 96): the ONE "at rest" test, for a remove (stopStep) and the leave of a marked worker (leaving.mjs
+ * `fileDue`): `{ since }` (the rest's start, the idle report's own since) when the chat runs and rests now: its report idle, no
+ * background work, not compacting (chatReport.mjs `compactingAt`), and fresh (`report.at` within `unknownAfterMs`); else null. A chat
+ * that asks the person (an open question) is no rest: removing it would lose the question.
+ */
+export function atRest(lane, now = Date.now(), unknownAfterMs = REST_FRESH_MS) {
+  const report = lane?.report
+  if (lane?.isRunning === false || report === null || report === undefined) return null
+  if (report.state !== 'idle' || report.background === true || !Number.isFinite(report.since)) return null
+  if (!Number.isFinite(report.at) || now - report.at > unknownAfterMs) return null
+  if (compactingAt(report, now, unknownAfterMs) !== null) return null
+  return { since: report.since }
 }
 
 /**

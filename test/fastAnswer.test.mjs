@@ -11,7 +11,8 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { KEPT_STATE_MS, keptStateWhy } from '../src/keptState.mjs'
+import { KEPT_STATE_MS, buildsResumeList, keptStateWhy, pauseReadsLanes } from '../src/keptState.mjs'
+import { pauseAnswer } from '../src/work/pause.mjs'
 import { keptRows } from '../src/sources.mjs'
 import { buildState } from '../src/state.mjs'
 import { healthSummary } from '../src/supervisor/health.mjs'
@@ -75,13 +76,30 @@ test('workCtx answers from the kept state: no rebuild of its own, but for an unk
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 9', action: 'next', dirty: true, roleOf }), 'unknown')
   // take carries the recap rows' words of the step (the verifier of 2026-11-11): a verdict just written must reach it.
   for (const action of ['take', 'ask', 'new', 'refine', 'refined', 'answer', 'resumed', 'withdraw', 'words', 'checked', 'drop', 'close', null]) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'dirty', String(action))
-  // B1139 (X93, chat 1's condition): pause-state answers from the kept state while the store's pause is running or none (the mods'
-  // running-state polls, 56 of the week's 200 slow calls); Pause all just written (pausing) or a resume reads fresh, so the very next
-  // pause-state answers pausing with lanes no older than the last write, and a resume's not-started list is never older than it.
+  // B1139, B1767: pause-state reads the pause from pause.json at the call and from the state only the lanes of the main chat's resume
+  // list. So it answers from the kept state after a write in every pause state, but for the main chat while resuming (or while pause.json
+  // can't be read): its resume list is never older than the last write.
   for (const pause of [null, 'running']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: true, roleOf, pause }), 'kept', String(pause))
-  for (const pause of ['pausing', 'resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: true, roleOf, pause }), 'dirty', pause)
+  // B1767 (X93 after Resume all, 2026-12-05): only the main chat's answer reads lanes (its resume list, while resuming): a worker's, the
+  // partner's, the person's and the server's pause-state answer from the kept state in every pause state, also after a write.
+  const roles = (state, chat) => ({ Main: 'main', 'Worker 5': 'worker', Advisor: 'advisor', Supervisor: 'supervisor' })[chat] ?? null
+  for (const chat of ['Worker 5', 'Advisor', 'Supervisor', null]) {
+    for (const pause of [null, 'running', 'pausing', 'resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat, action: 'pause-state', dirty: true, roleOf: roles, pause }), 'kept', `${chat} ${pause}`)
+  }
+  // The main chat reads fresh after a write while resuming, or while pause.json can't be read (it may be resuming); never otherwise.
+  for (const pause of ['resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: true, roleOf: roles, pause }), 'dirty', pause)
+  for (const pause of [null, 'running', 'pausing']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: true, roleOf: roles, pause }), 'kept', String(pause))
   // Without a write since the last read the kept state serves a pause-state in every pause state.
-  assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: false, roleOf, pause: 'resuming' }), 'kept')
+  assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: false, roleOf: roles, pause: 'resuming' }), 'kept')
+  // One rule, one place: the only reader of lanes in pause-state's answer is the resume list, built for main while resuming alone.
+  for (const role of ['main', 'worker', null]) for (const pause of [null, 'running', 'pausing', 'resuming', 'unreadable']) assert.equal(pauseReadsLanes(pause, role), role === 'main' && ['resuming', 'unreadable'].includes(pause), `${role} ${pause}`)
+  // Chat 1's review, finding 3: the one rule of who gets a resume list (buildsResumeList), which pauseAnswer builds it by.
+  const items = new Map([['B11', { head: new Map([['Id', 'B11'], ['Kind', 'step'], ['Title', 'Tend'], ['State', 'in progress'], ['Owner', 'Ash']]), sections: new Map() }]])
+  for (const role of ['main', 'worker', null]) for (const state of ['running', 'pausing', 'resuming']) {
+    assert.equal(buildsResumeList(state, role), role === 'main' && state === 'resuming', `${role} ${state}`)
+    const answer = pauseAnswer({ pause: { state, since: 1000 }, items, lanes: [{ name: 'Ash', state: 'free' }], chat: 'Lead', role })
+    assert.equal(answer.resumeList.length, buildsResumeList(state, role) ? 1 : 0, `${role} ${state}: ${JSON.stringify(answer.resumeList)}`)
+  }
   // A turn-ended with a For you block files asks (the goal map, the recaps, the card's step): it waits for a fresh state too.
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'turn-ended', forYou: true, dirty: true, roleOf }), 'dirty')
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'turn-ended', forYou: true, dirty: false, roleOf }), 'kept')
@@ -106,11 +124,12 @@ test('B1749 (chat 1\'s review): a recap the fresh read gives no rows for keeps t
 
 test('the side effects run after the answer, in order: the guard, the supervisor\'s heard, the wake, the main chat\'s pull line', () => {
   const action = bodyOf('  const workAction = async (body, as, trace = null, { kept = false } = {}) => {')
-  assert.equal((action.match(/afterAnswer\(\(\) => loops\.run\('guard'/g) ?? []).length, 2)
+  assert.equal((action.match(/\bguardAfter\(`/g) ?? []).length, 2)
+  assert.match(server, /afterAnswer\(\(\) => loops\.run\('guard', guarded\.run\)/)
   assert.doesNotMatch(action, /await loops\.run\('guard'/)
   const once = bodyOf('  const bridgeWorkOnce = async (body, checked, trace = null) => {')
   assert.match(once, /afterAnswer\(\(\) => loops\.run\('supervisor-heard'/)
-  assert.match(once, /afterAnswer\(\(\) => loops\.run\('wake-after-answer', \(\) => sendWakes\(done\)\)\)/)
+  assert.match(once, /afterAnswer\(\(\) => loops\.run\('wake-after-answer', \(\) => sendWakes\(done\)\), `the wake after/)
   assert.doesNotMatch(once, /await sendWakes\(done\)/)
   assert.doesNotMatch(once, /await supervisor\.heard/)
   // The pull: the answer carries no text and waits for no rebuild; pullFor runs after it with the state read anew.
@@ -118,15 +137,15 @@ test('the side effects run after the answer, in order: the guard, the supervisor
   assert.match(once, /return \{ ok: true, result: body\?\.action === 'pull' \? none : \{ \.\.\.done\.result, pull: none \} \}\n\s*\}\n/)
   const pullPart = once.slice(once.indexOf('const pulled = !done.ok'))
   // B736's fallback (`readState.last() ?? await readState()`) is the kept state; nothing else of the pull's answer rebuilds.
-  assert.doesNotMatch(pullPart.replace(/afterAnswer\(\(\) => loops\.run\('pull-after-answer'[\s\S]*?\}\)\)/, '').replace(/readState\.last\(\) \?\? await readState\(\)/g, ''), /await readState\(\)/, 'no rebuild in the pull answer')
+  assert.doesNotMatch(pullPart.replace(/afterAnswer\(\(\) => loops\.run\('pull-after-answer'[\s\S]*?\}\), 'the main chat/, '').replace(/readState\.last\(\) \?\? await readState\(\)/g, ''), /await readState\(\)/, 'no rebuild in the pull answer')
   // turn-ended keeps its decision in the answer (chat 1's review: the mod relies on the answer's handover).
   assert.match(once, /const decided = await decideFor\(checked\.chat, mod, \{ kind: 'turn-ended', since \}, trace, typeof body\?\.session === 'string' \? body\.session : null\)/)
   // afterAnswer: one queue, started on the next turn of the loop, each through loops.run, a failure never ends the queue.
-  const after = bodyOf('  const afterAnswer = run => {')
+  const after = bodyOf('  const afterAnswer = (run, what, onLate = () => {}) => {')
   assert.match(after, /setImmediate\(next\)/)
   assert.match(after, /\.then\(timedRun, timedRun\)\.catch\(error => loops\.failed\('after-answer', error\)\)/)
   // A run that hangs lets the queue go after AFTER_ANSWER_MS (the core review: one hung guard would hold every later wake).
-  assert.match(after, /setTimeout\(\(\) => settle\(loops\.failed\('after-answer', new Error\(/)
+  assert.match(after, /setTimeout\(\(\) => \{ onLate\(\); settle\(loops\.failed\('after-answer', new Error\(/)
   assert.match(server, /const AFTER_ANSWER_MS = 2 \* 60_000/)
   // The day record is flushed when the board stops for a new version.
   assert.match(server, /await reportsSave\?\.flush\(\)\n\s+\/\/[^\n]*\n\s+await workCalls\.flush\(\)/)

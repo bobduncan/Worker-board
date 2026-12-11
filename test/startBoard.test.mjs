@@ -13,7 +13,10 @@ import { fileURLToPath } from 'node:url'
 import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 
 import { ANSWER_MS, boardAt, earlyEndVerdict } from '../start-board.mjs'
+import { childTemp } from './childTemp.mjs'
 import { startEnv } from '../src/keeper.mjs'
+import { refuseOnLiveBoard } from './liveBoard.mjs'
+import { sharedPs } from './psHost.mjs'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'start-board.mjs')
 /** F134: who asks for the demos here: this file's own process, so none stays up when this run is ended before its clean-up (src/testOwner.mjs). */
@@ -24,9 +27,10 @@ const OWNER = String(process.pid)
  * B1577 (chat 1's review): the kill at 120 s, above the script's own limits (two 20 s listings, a 30 s WMI start, the 20 s wait): a slow
  * but right start is never killed; each case's own words say whether it ended at once.
  */
-function spawnAsync(command, args, { timeout = 120_000, env = process.env } = {}) {
+function spawnAsync(command, args, { timeout = 120_000, env = process.env, label = command } = {}) {
+  const temp = childTemp(label)
   return new Promise(done => {
-    const child = spawn(command, args, { env, windowsHide: true })
+    const child = spawn(command, args, { env: { ...env, TEMP: temp, TMP: temp, TMPDIR: temp }, windowsHide: true })
     let stdout = ''
     let stderr = ''
     child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk })
@@ -35,7 +39,7 @@ function spawnAsync(command, args, { timeout = 120_000, env = process.env } = {}
     child.once('close', status => { clearTimeout(late); done({ status, stdout, stderr }) })
   })
 }
-const runAsync = (...args) => spawnAsync(process.execPath, [SCRIPT, ...args], { env: startEnv(process.env) })
+const runAsync = (...args) => spawnAsync(process.execPath, [SCRIPT, ...args], { env: startEnv(process.env), label: `script ${args.join(' ')}` })
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
     const { port } = server.address()
@@ -72,7 +76,8 @@ const windows = { skip: process.platform !== 'win32' ? 'Windows only' : false }
 const isAlive = pid => { try { process.kill(pid, 0); return true } catch { return false } }
 // B1577 (chat 1's review): the cleanups and the parent's name through spawnAsync, so one case's PowerShell never holds the others'
 // waits (a 1.5 s probe whose answer had come was read as a timeout after a 2.5 s spawnSync, measured).
-const psRun = command => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { timeout: 30_000 }).then(said => said.stdout.trim())
+// F147 part 1 (P2): through this file's PowerShell pool (test/psHost.mjs), where a look that runs beside another takes a host of its own.
+const psRun = command => sharedPs().run(command)
 const parentNameOf = pid => psRun(`$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p.ParentProcessId)).Name`)
 /** Ends every keeper and board of the demo on `port` (the keeper's line is "server.mjs" --log --demo --port N), until none is left. */
 async function sweep(port) {
@@ -98,7 +103,7 @@ function shellScript(t, port) {
   return file
 }
 /** Runs the shell inside a job that is then terminated (tools/job-kill.ps1); the helper's words. */
-const jobKill = (file, env = {}) => spawnAsync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', JOB_KILL, '-FileName', process.execPath, '-Arguments', `"${file}"`], { timeout: 90_000, env: { ...startEnv(process.env), ...env } })
+const jobKill = (file, env = {}) => spawnAsync('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', JOB_KILL, '-FileName', process.execPath, '-Arguments', `"${file}"`], { timeout: 90_000, env: { ...startEnv(process.env), ...env }, label: `job-kill ${env.WORKER_BOARD_START_ROUTE ?? 'wmi'}` })
 
 
 // F24a (2026-11-14): a slow board is a running board. A made-up board of this folder (a node process with this folder's server.mjs
@@ -119,7 +124,8 @@ const RELEASE_FAKE = "const http = require('node:http'); const fs = require('nod
 /** A made-up board of this folder on `port` that answers after `delayMs`; resolves once it listens. */
 async function fakeBoard(t, port, delayMs, script = FAKE) {
   // Its command line is the demo's own board's (this folder's server.mjs, --demo, the port): what start-board.mjs --demo looks for.
-  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true })
+  const temp = childTemp(`fake-board ${port}`)
+  const child = spawn(process.execPath, ['-e', script, join(HERE, 'server.mjs'), '--demo', '--port', String(port), String(port), String(delayMs)], { stdio: 'ignore', windowsHide: true, env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   t.after(() => { try { child.kill() } catch {} })
   // B1577: 30 s to listen (5 s failed twice in full checks); the loop returns as soon as the port is open.
   const until = Date.now() + 30_000
@@ -137,22 +143,23 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   // A board of this folder that answers late holds the script in its 15 s wait: time to read the script's own priority.
   await fakeBoard(t, port, 12_000)
   const mask = ((1n << BigInt(Math.min(64, cpus().length))) - 1n) ^ ((1n << BigInt(Math.min(64, cpus().length) - 2)) - 1n)
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: startEnv(process.env) })
-  const ps = command => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+  const temp = childTemp(`low-script ${port}`)
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: { ...startEnv(process.env), TEMP: temp, TMP: temp, TMPDIR: temp } })
+  const ps = psRun
   // The script (by its command line too), then any demo keeper it may start once the fake board is gone, swept until none is left:
   // nothing of this test lingers (re-check (d): a demo board left running from the gate).
   let script = null
   t.after(async () => {
     shell.kill()
     if (script !== null) spawnSync('taskkill', ['/PID', String(script), '/T', '/F'], { windowsHide: true })
-    ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+    await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
     const until = Date.now() + 15_000
     let left = '1'
     while (Date.now() < until && left !== '0') {
       // The keeper's line is "server.mjs" --log --demo --port N: the wildcard between takes keeper and board alike.
-      ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+      await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
       await new Promise(done => setTimeout(done, 500))
-      left = ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' }).Count`)
+      left = await ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs*--demo --port ${port}*' }).Count`)
     }
     assert.equal(left, '0', 'nothing of the test is left running')
   })
@@ -161,7 +168,7 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
   let state = ''
   const seen = []
   while (Date.now() < until && !/^Normal/.test(state)) {
-    state = ps(`$p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs" --demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs --demo --port ${port}*' } | Select-Object -First 1; if ($p) { $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($g) { "$($g.PriorityClass) $($g.ProcessorAffinity) $($p.ProcessId)" } }`)
+    state = await ps(`$p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs" --demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs --demo --port ${port}*' } | Select-Object -First 1; if ($p) { $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($g) { "$($g.PriorityClass) $($g.ProcessorAffinity) $($p.ProcessId)" } }`)
     if (state !== '' && seen.at(-1) !== state.split(' ').slice(0, 2).join(' ')) seen.push(state.split(' ').slice(0, 2).join(' '))
     if (/^(Normal|Idle)/.test(state)) script = Number(state.split(' ')[2])
     if (!/^Normal/.test(state)) await new Promise(done => setTimeout(done, 300))
@@ -174,11 +181,12 @@ test('F24, re-check (c): importing start-board.mjs raises nothing (only the scri
   const file = join(tmpdir(), `imports-start-board-${process.pid}.mjs`)
   writeFileSync(file, `import ${JSON.stringify(new URL('../start-board.mjs', import.meta.url).href)}\nconsole.log(process.pid)\nsetTimeout(() => {}, 20000)\n`)
   t.after(() => rmSync(file, { force: true }))
-  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  const temp = childTemp('low-import')
+  const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, file], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'], env: { ...process.env, TEMP: temp, TMP: temp, TMPDIR: temp } })
   let out = ''
   const pid = await new Promise(done => shell.stdout.on('data', chunk => { out += chunk; const found = Number(out.trim().split(/\s+/)[0]); if (found) done(found) }))
   t.after(() => { spawnSync('taskkill', ['/PID', String(pid), '/F'], { windowsHide: true }); shell.kill() })
-  const state = spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `$g = Get-Process -Id ${pid}; "$($g.PriorityClass) $($g.ProcessorAffinity)"`], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+  const state = await psRun(`$g = Get-Process -Id ${pid}; "$($g.PriorityClass) $($g.ProcessorAffinity)"`)
   assert.equal(state, `Idle ${mask.toString()}`, 'the importing process keeps its Idle: the raise is the running script\'s alone')
 })
 
@@ -249,6 +257,8 @@ describe('B1555: start-board.mjs against slow, held and lost ports, side by side
     })
 
     test('F10: --stop writes the stop sign first (so the watcher leaves the board down), ends the keeper and its board, and writes the sign again once they are gone; --anew starts a new keeper while one answers', windows, async t => {
+      // F151: its --stop is this folder's board's: never where that board is live (the live checkout stopped the real board, 2026-12-10).
+      if (!await refuseOnLiveBoard(t, dirname(SCRIPT), { look: psRun })) return
       const port = String(await freePort())
       const first = await runAsync('--demo', '--port', port, '--owner', OWNER)
       const pid = Number(first.stdout.match(/process (\d+)/)?.[1])
@@ -401,7 +411,7 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
   const said = spawnAsync(process.execPath, [SCRIPT, '--demo', '--port', port, '--owner', OWNER], { env: { ...startEnv(process.env), WORKER_BOARD_SKIP_CHECK: '1' } })
   let ended = false
   said.then(() => { ended = true })
-  const keepers = () => spawnAsync('powershell', ['-NoProfile', '-NonInteractive', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--log --demo --port ${port} --owner *' }).Count`], { timeout: 30_000 }).then(one => one.stdout.trim())
+  const keepers = () => psRun(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*server.mjs*--log --demo --port ${port} --owner *' }).Count`)
   let lost = false
   while (!ended && !lost) {
     await new Promise(done => setTimeout(done, 200))

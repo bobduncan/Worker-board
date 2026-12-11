@@ -16,9 +16,10 @@ import { latestTurnStart } from '../chatReport.mjs'
 import { afterPause, checkpointOf } from './pause.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { assetProgressAt, assetWaitOf } from './assetWait.mjs'
+import { branchKey } from '../branchKey.mjs'
 import { sinceMs, valueOf } from './item.mjs'
 import { stamp } from './migrate.mjs'
-import { boardMoveOf } from './reportLines.mjs'
+import { boardMoveOf, queuedTakeOf } from './reportLines.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { failedCheckOf } from './resultCheck.mjs'
 import { WENT_LIVE_WORDS } from './goliveLine.mjs'
@@ -131,8 +132,9 @@ export function putDownOf(item) {
   const when = sinceMs(value.slice(at + PUT_DOWN_SEP.length).trim())
   return { builder: value.slice(0, at).trim(), at: finite(when) ? when : null }
 }
-/** A History line that took a step: "queued → taken", "queued → in progress" (`[, stamp, who]`). */
-const TAKE_LINE = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}): queued → (?:taken|in progress)\b/
+// B1715 (chat 1's early core review, 2): a History line that took a step ("queued → taken", "queued → in progress") is reportLines.mjs
+// `queuedTakeOf`, the one rule with handover.mjs `lastTakeAt` (this file kept a copy, TAKE_LINE, that took any words after the new state).
+// B1854: the board's own take for a chat ("server: queued → taken (for X)") is X's take there, so X's "did not resume" ends with it.
 
 /** A step's give-backs, oldest first: `[{ at, chat }]`. */
 export function givenBackOf(item) {
@@ -145,7 +147,7 @@ export function givenBackOf(item) {
 }
 
 /** When a step was last taken (any taker), or -Infinity. */
-export const lastTakenAt = item => Math.max(-Infinity, ...historyOf(item).map(line => TAKE_LINE.exec(line)).filter(Boolean).map(hit => sinceMs(hit[1])).filter(finite))
+export const lastTakenAt = item => Math.max(-Infinity, ...historyOf(item).map(queuedTakeOf).filter(Boolean).map(take => sinceMs(take.at)).filter(finite))
 
 /**
  * The give-back the step's next hand-out continues from, or null: its newest give-back, when no take came after it.
@@ -206,8 +208,8 @@ export function givenBackFrom(items, name, prefix = '') {
   let since = -Infinity
   for (const item of items.values()) {
     for (const line of historyOf(item)) {
-      const hit = TAKE_LINE.exec(line)
-      if (hit !== null && plain(hit[2], prefix) === plain(name, prefix)) since = Math.max(since, sinceMs(hit[1]))
+      const take = queuedTakeOf(line)
+      if (take !== null && plain(take.who, prefix) === plain(name, prefix)) since = Math.max(since, sinceMs(take.at))
     }
   }
   const found = []
@@ -231,9 +233,9 @@ const WAIT_MARK = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+[^:]{1,80}: (?:n
 const waitMarksOf = item => historyOf(item).map(line => WAIT_MARK.exec(line)).filter(Boolean).map(hit => sinceMs(hit[1])).filter(finite)
 /** P1: when a landing of the step's branch landed (`landings`, data/landings.jsonl): the holder's progress too (the release itself). */
 const landedAtOf = (item, landings) => {
-  const branch = String(valueOf(item, 'Branch') ?? '').trim().toLowerCase()
-  if (branch === '' || branch === 'none' || branch === '-') return -Infinity
-  return Math.max(-Infinity, ...(Array.isArray(landings) ? landings : []).filter(one => one?.result === 'landed' && String(one.branch ?? '').trim().toLowerCase() === branch && finite(one.at)).map(one => one.at))
+  const branch = branchKey(valueOf(item, 'Branch'))
+  if (branch === null) return -Infinity
+  return Math.max(-Infinity, ...(Array.isArray(landings) ? landings : []).filter(one => one?.result === 'landed' && branchKey(one.branch) === branch && finite(one.at)).map(one => one.at))
 }
 
 /** When the step's History says the board asked holder `name` to go on since `from` (its take), oldest first. */

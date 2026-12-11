@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -364,13 +364,14 @@ test('not put down: a checkpoint without a record, a record the main chat wrote 
 })
 
 test('nearly finished covers the real fix rounds (a failed result check; the person\'s Send back, read from the fix\'s own words) and never a next try of an unbuilt or dropped root; the pick rule comes first', () => {
-  const checked = (root, fix, goal = 'G108') => step(root, 'review', { Owner: 'Worker 2', Goal: goal }, { History: [said(40, 'Worker 2', 'in progress → review'), said(20, 'Partner', `result check failed: one point; fix ${fix} for Worker 2`)] })
+  // B1715: the failed check in its real words ("<n> of <m> points pass; fix B<n> for"), as isNearlyFinished reads it whole (resultCheck.mjs `failedFixesOf`).
+  const checked = (root, fix, goal = 'G108') => step(root, 'review', { Owner: 'Worker 2', Goal: goal }, { History: [said(40, 'Worker 2', 'in progress → review'), said(20, 'Partner', `result check failed: 1 of 2 points pass; fix ${fix} for Worker 2`)] })
   const items = mapOf([
     step('B1', 'refined', { Goal: 'G108' }),
     step('B4', 'refined', { Goal: 'G108', 'Fix of': 'B40' }), checked('B40', 'B4'),
     step('B6', 'refined', { Goal: 'G108', 'Fix of': 'B60' }, { History: [said(30, 'server', 'made by your Send back in Q1, open: the partner refines it from your words')] }), step('B60', 'done', { Owner: 'Worker 2', Goal: 'G108' }),
     step('B5', 'refined', { Goal: 'G108', 'Fix of': 'B50' }), step('B50', 'refined', { Goal: 'G108' }),
-    step('B7', 'refined', { Goal: 'G108', 'Fix of': 'B70' }), step('B70', 'dropped', { Goal: 'G108' }, { History: [said(20, 'Partner', 'result check failed: x; fix B7 for Worker 2')] }),
+    step('B7', 'refined', { Goal: 'G108', 'Fix of': 'B70' }), step('B70', 'dropped', { Goal: 'G108' }, { History: [said(20, 'Partner', 'result check failed: 1 of 2 points pass; fix B7 for Worker 2')] }),
     step('B8', 'refined', { Goal: 'G2', 'Fix of': 'B80' }), checked('B80', 'B8', 'G2'),
     step('B9', 'refined', { Goal: 'G108', 'Fix of': 'B90' }), step('B90', 'review', { Owner: 'Worker 2', Goal: 'G108' }, { History: [said(40, 'Worker 2', 'in progress → review')] }),
   ])
@@ -380,7 +381,7 @@ test('nearly finished covers the real fix rounds (a failed result check; the per
   assert.deepEqual(ready.held.filter(one => one.id === 'B8').map(one => one.why), [CHOICE_WHY], 'an unpicked fix round outside the focus waits for the pick')
   assert.deepEqual([isNearlyFinished(items.get('B4'), items), isNearlyFinished(items.get('B6'), items), isNearlyFinished(items.get('B9'), items)], [true, true, false])
   const picked = new Map(items)
-  picked.set('B80', step('B80', 'review', { Owner: 'Worker 2', Goal: 'G2', Pinned: 'Worker 2' }, { History: [said(20, 'Partner', 'result check failed: one point; fix B8 for Worker 2')] }))
+  picked.set('B80', step('B80', 'review', { Owner: 'Worker 2', Goal: 'G2', Pinned: 'Worker 2' }, { History: [said(20, 'Partner', 'result check failed: 1 of 2 points pass; fix B8 for Worker 2')] }))
   assert.equal(list(picked).ready.find(one => one.id === 'B8')?.rank, NEARLY_RANK)
 })
 
@@ -443,5 +444,40 @@ test('B1662, by the real calls: no usable lock and a newer guard log beside the 
   } finally {
     await end()
     await rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('B1898, B1619: a worker marked "Finish its task, then remove" keeps its waiting step: the record and a pushed checkpoint put nothing down; nor while the marks can\'t be read; after Undo the next checkpoint puts it down', async () => {
+  const { dir, person, as, read, end } = await garden([recorded(), blocker(), focusStep()])
+  try {
+    const w1 = as('Worker 1')
+    const marked = await person({ action: 'leave-after', chat: 'Worker 1' })
+    assert.equal(marked.ok, true, marked.why)
+    assert.match(marked.result.text, /leaves after B1442/)
+    // The record and a pushed checkpoint (the fixture's git says pushed): without the mark this very call puts B1442 down (the first test).
+    const kept = await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'merge once B1440 landed' }, NOW + MIN)
+    assert.equal(kept.ok, true, kept.why)
+    assert.doesNotMatch(kept.result.text, /put B1442 down/)
+    let items = await read()
+    assert.deepEqual([valueOf(items.get('B1442'), 'State'), valueOf(items.get('B1442'), 'Owner'), valueOf(items.get('B1442'), 'Put down')], ['in progress', 'Worker 1', null], 'the marked worker keeps its waiting step')
+    // Its own block again (the other caller of the put-down): still kept.
+    const again = await w1({ action: 'block', id: 'B1442', on: 'B1440' }, NOW + 2 * MIN)
+    assert.equal(again.ok, true, again.why)
+    assert.doesNotMatch(again.result.text, /put B1442 down/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
+    // A broken leaving.json: no put-down either (not known whether it leaves).
+    const marks = await readFile(join(dir, 'leaving.json'), 'utf8')
+    await writeFile(join(dir, 'leaving.json'), '{broken')
+    assert.doesNotMatch((await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'still waits' }, NOW + 3 * MIN)).result.text, /put B1442 down/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
+    await writeFile(join(dir, 'leaving.json'), marks)
+    // Undo ends the mark: the next checkpoint puts the step down as for any worker.
+    assert.equal((await person({ action: 'leave-undo', chat: 'Worker 1' }, NOW + 4 * MIN)).ok, true)
+    const down = await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'merge once B1440 landed' }, NOW + 5 * MIN)
+    assert.match(down.result.text, /The board put B1442 down: it waits for B1440/)
+    items = await read()
+    assert.deepEqual([valueOf(items.get('B1442'), 'State'), valueOf(items.get('B1442'), 'Owner')], ['refined', null])
+  } finally {
+    await end()
   }
 })

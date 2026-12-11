@@ -3,9 +3,14 @@
 // progress" and got no word: B1533 (put down 2026-11-30 21:22, its blocking decide answered that minute) and B1149 (given back
 // 2026-11-16 10:52, its decide answered at 10:30, refined only at 12:44). One word per block as it stands, one more once an ask under
 // the step closed or a word was dropped; by the real calls on a store and buildState. Made-up samples only.
+//
+// B1699: the store's files are in memory (test/memoryFiles.mjs) and a day of looks reads the store once, as nothing writes to it
+// between them: reading it from disk at each of some 17,000 looks was most of this file's time (the disk's own part of the store
+// is tested elsewhere). What failing looks like: a day ends with "the looks of a day leave the store as it was" (a look wrote to
+// the store, or changed what it was given), or a case ends with "nothing of the store is on disk" (a write went past the helper).
 
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readdir as onDisk, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -26,10 +31,15 @@ import { takeFor, whyClosed } from '../src/work/outboxSweep.mjs'
 import { refinedOfItem, refineWaitOf } from '../src/work/refineWait.mjs'
 import { readStore, share, writeStore } from '../src/work/store.mjs'
 import { storeFromText } from '../src/work/read.mjs'
+import { memoryFiles } from './memoryFiles.mjs'
 import { queueFor } from './queueFor.mjs'
 
 // B917: these tests edit store files by hand and read at once; on the board a hand edit shows within share.ms.
 share.ms = 0
+
+// B1699: one for the whole file; store.mjs keeps what it read by folder, and each case has a folder of its own.
+const files = memoryFiles()
+const { readFile, writeFile } = files
 
 const SEC = 1000
 const MIN = 60 * SEC
@@ -63,33 +73,38 @@ function rawOf(work, at, { cards = {}, closed = [], chats = Object.keys(ROLES) }
   }
 }
 
-/** A board over a real store: its calls as each chat, its looks (as server.mjs's loop makes them) and the words they send. */
+/**
+ * A board over a real store: its calls as each chat, its looks (as server.mjs's loop makes them) and the words they send.
+ * B1699: the store's files are `files`, in memory; only the go-live line's file (`data`) is on disk, as it takes no such helper.
+ */
 async function garden(work) {
   const dir = await mkdtemp(join(tmpdir(), 'refine-back-'))
   const data = await mkdtemp(join(tmpdir(), 'refine-back-data-'))
-  await writeStore(dir, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks\n- [ ] B2 Sweep the paths\n', { now: START }), undefined, { now: START })
+  await assert.rejects(files.readdir(dir), { code: 'ENOENT' }, 'the helper holds nothing of an earlier case here')
+  await writeStore(dir, migrateBacklog('## Lamps\n- [ ] B1 Trim the wicks\n- [ ] B2 Sweep the paths\n', { now: START }), files, { now: START })
   // The person's own flow.json, with the line (part B, chat 1's re-check: a board without the file keeps no go-live line).
   await writeFile(join(dir, 'flow.json'), JSON.stringify(DEFAULT_FLOW))
   const g = {
     dir, now: START + MIN, outbox: [], cards: {}, closed: [], chats: Object.keys(ROLES), kept: { since: 2, queuedBefore: [], waiting: [] },
     call: (chat, body, more = {}) => workApi(chat === 'server' || chat === 'person' ? body : { chat, ...body }, {
-      dir, now: g.now, prefix: 'Garden - ', roleOf, freeChats: new Set(['Worker 1', 'Worker 2']), chats: Object.keys(ROLES),
+      dir, fs: files, now: g.now, prefix: 'Garden - ', roleOf, freeChats: new Set(['Worker 1', 'Worker 2']), chats: Object.keys(ROLES),
       lineFile: lineFileOf(data), lineGit: async () => ({ remoteHead: HEAD, worktrees: [] }), isPushed: async () => true, kinds: [],
       ...(chat === 'server' || chat === 'person' ? { as: chat } : {}), ...more,
     }),
     do: async (...args) => ok(await g.call(...args)),
     /** The clock goes on. */
     pass: ms => { g.now += ms },
-    read: () => readStore(dir),
-    item: async id => (await readStore(dir)).items.get(id),
-    state: async () => buildState(rawOf({ ok: true, dir, ...(await readStore(dir)) }, g.now, g), {
+    read: () => readStore(dir, files),
+    item: async id => (await readStore(dir, files)).items.get(id),
+    /** The board's state; from the store as it is now, or from `work`, an earlier read of it (a day's). */
+    state: async (work = null) => buildState(rawOf({ ok: true, dir, ...(work ?? await readStore(dir, files)) }, g.now, g), {
       lines: [], outbox: g.outbox, runs: [], board: { startedAt: START - 10 * MIN, offSince: null },
       seen: { shown: Object.fromEntries(g.chats.map(name => [name, g.now - 5 * SEC])), other: {} }, now: g.now, config,
     }),
     step: async id => stepOf(await g.state(), id),
     /** One look of the gate: its word goes into the outbox; null for none. B1691: it is the first of the gate's line while no refine is open. */
-    look: async () => {
-      const state = await g.state()
+    look: async (work = null) => {
+      const state = await g.state(work)
       const due = refineWhenDue(state, g.outbox, g.kept, g.now).refine
       const isOpen = state.backlog.some(activity => activity.steps.some(step => step.refineAsk?.isOpen === true))
       assert.equal(due?.about, isOpen ? undefined : refineQueue(state, g.outbox, g.kept, g.now)[0]?.step.id, 'the line and the word agree')
@@ -101,19 +116,24 @@ async function garden(work) {
     /** The partner's chat takes the word and it is typed there. */
     typed: word => Object.assign(word, { state: 'delivered', takenAt: g.now, deliveredAt: g.now }),
     /** A look, with its word typed; the id of the step it is about, or null. */
-    lookTyped: async () => {
-      const word = await g.look()
+    lookTyped: async (work = null) => {
+      const word = await g.look(work)
       if (word !== null) g.typed(word)
       return word?.about ?? null
     },
-    /** The steps the next looks of a day would ask for, each word typed at once and none answered. */
+    /**
+     * The steps the next looks of a day would ask for, each word typed at once and none answered. B1699: nothing writes to the
+     * store during a day, so it is read once for all its looks; the read at the end shows that this stayed so.
+     */
     day: async () => {
       const asked = []
+      const work = await readStore(dir, files)
       for (let minute = 0; minute < 24 * 60; minute += 10) {
-        const about = await g.lookTyped()
+        const about = await g.lookTyped(work)
         if (about !== null) asked.push(about)
         g.pass(10 * MIN)
       }
+      assert.deepEqual(await readStore(dir, files), work, 'the looks of a day leave the store as it was')
       return asked
     },
     /** A ready step (round 1), made by the partner's calls; its id. */
@@ -127,12 +147,12 @@ async function garden(work) {
     },
     /** The step with Worker 1, on its branch. */
     take: async id => {
-      await queueFor(dir, id, 'Worker 1', { now: g.now })
+      await queueFor(dir, id, 'Worker 1', { now: g.now, fs: files })
       await g.do('Worker 1', { action: 'take', id, minutes: 30, branch: 'b9-lamps' })
     },
     open: id => g.do('Advisor', { action: 'refine', id, summary: 'The gate too.', size: '1 h' }),
     ready: (id, what = ['a lamp at the gate']) => g.do('Advisor', { action: 'refined', id, what }),
-    ask: async (chat, id, more = {}) => (await g.do(chat, { action: 'ask', of: id, kind: 'decide', blocking: false, title: 'Thin or thick glass?', text: `Each has a drawback (${more.title ?? 'glass'}).`, ...more })).ask ?? newestAsk((await readStore(dir)).items, id),
+    ask: async (chat, id, more = {}) => (await g.do(chat, { action: 'ask', of: id, kind: 'decide', blocking: false, title: 'Thin or thick glass?', text: `Each has a drawback (${more.title ?? 'glass'}).`, ...more })).ask ?? newestAsk((await readStore(dir, files)).items, id),
     byHand: (id, change) => byHand(id, change),
   }
   async function byHand(id, change) {
@@ -144,6 +164,7 @@ async function garden(work) {
   }
   try {
     await work(g)
+    assert.deepEqual(await onDisk(dir), [], 'nothing of the store is on disk')
   } finally {
     for (const one of [dir, data]) await rm(one, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
@@ -542,7 +563,7 @@ const swept = async (g, word) => whyClosed(word, { all: [word], items: (await g.
 const handed = async (g, words) => {
   const outbox = memoryStore()
   for (const word of words) await outbox.say({ ...word })
-  const taken = await takeFor({ dir: g.dir, outbox, state: await g.state(), now: g.now, keep: KEEP, chat: 'Advisor' })
+  const taken = await takeFor({ fs: files, dir: g.dir, outbox, state: await g.state(), now: g.now, keep: KEEP, chat: 'Advisor' })
   return { ids: taken.map(one => one.id), states: outbox.outbox().map(one => one.state) }
 }
 

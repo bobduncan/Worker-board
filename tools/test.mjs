@@ -17,7 +17,9 @@
 // back the results of the files after the open one. The watchdog also ends what the run started outside its tree that names its
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
 // One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test or test
-// file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
+// file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean). land.ps1 writes the time of
+// its stop to <file>.stopat (B1768), so how old the last look was is measured at the stop, not at the read (lookAge). Any other stop, also the
+// test queue's cap, writes none: the age is then measured at the read.
 // F135 (B422's go-live, 2026-12-01): whoever stops a run decides that it was stopped, never its lines: while a stop ends the test files, node's
 // runner may go on, to its whole summary. So what was open is written down before, in <file>.open (writeOpen), and --stopped goes by that.
 // F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
@@ -33,21 +35,25 @@
 // landScriptFull.test.mjs when the go-live code did not change (src/goliveFiles.mjs; its daily run goes by itself, after the rest:
 // src/goliveDaily.mjs). Its first lines say so. It replaced S9's light check, which chose the slow files to run. Before
 // the run it times small program starts, and after it says how long the run took (src/pcSpeed.mjs).
+// B1736: it starts nothing and ends with 2, with a line naming the cause, when its environment can leave tests out: NODE_TEST_CONTEXT is set
+// (node would skip every test file), or NODE_OPTIONS holds an option of node's test runner (--test-name-pattern, --test-shard, ...). Options
+// on its own command line work as before; --stopped only reads and is never refused (leftOutBy).
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, globSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { awakeClock } from '../src/awakeClock.mjs'
+import { heavyRoot } from '../src/heavyRoot.mjs'
 import { quietTime } from '../src/runStop.mjs'
 import { WHOLE_WHY, endings, ownFailures, readRun } from '../src/testEvents.mjs'
 import { fencePriority } from '../src/fencePriority.mjs'
 import { changedFiles, goliveFiles, testFiles } from '../src/goliveFiles.mjs'
 import { levelOf, mainRunLine, startsLine, timeStarts } from '../src/pcSpeed.mjs'
-import { startedDirectly } from './one-at-a-time.mjs'
+import { HOLD_MAX_MS, pidRuns, startedDirectly } from './one-at-a-time.mjs'
 
 /** Half the cores, at least one. */
 export function halfTheCores(cores) {
@@ -61,8 +67,7 @@ export const MOST_AT_ONCE = 12
  * one, half the PC's `cores` (B351, 2026-11-11). PURE.
  */
 export function threadsOf(env, cores) {
-  const fence = Number(env?.HEAVY_RUN_CORES)
-  return Number.isInteger(fence) && fence >= 1 ? fence : halfTheCores(cores)
+  return fencedRun(env) ? Number(env.HEAVY_RUN_CORES) : halfTheCores(cores)
 }
 /**
  * Test-slots (chat 1, 2026-11-30): how many test files go at once: the run's threads (threadsOf), at most MOST_AT_ONCE, shared out over the
@@ -73,6 +78,11 @@ export function filesAtOnce(threads, atOnce) {
   const runs = Number(atOnce)
   return Math.max(1, Math.floor(Math.min(MOST_AT_ONCE, threads) / (Number.isInteger(runs) && runs >= 1 ? runs : 1)))
 }
+
+/** A run's slots, its --test-concurrency: filesAtOnce of the run's threads and its runs at once (the sleep pool's K comes from it too). */
+export const slotsOf = (env, cores) => filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)
+/** Whether the run is inside the queue's fence: the queue gives HEAVY_RUN_CORES only to a fenced run (threadsOf's test too). PURE. */
+export const fencedRun = (env) => Number.isInteger(Number(env?.HEAVY_RUN_CORES)) && Number(env?.HEAVY_RUN_CORES) >= 1
 
 export const LOW = os.constants.priority.PRIORITY_BELOW_NORMAL
 /** F68: the priority of land.ps1's rerun alone of a failed file. */
@@ -92,18 +102,70 @@ export function cliOf(argv) {
   let gate = false
   let guards = false
   let stopped = null
+  let allowEmpty = false
   const files = []
   for (const arg of argv) {
     const asked = /^--priority=(.*)$/.exec(arg)
     if (arg.startsWith('--stopped=')) stopped = arg.slice('--stopped='.length)
     else if (arg === '--gate') gate = true
     else if (arg === '--guards') guards = true
+    else if (arg === '--allow-empty') allowEmpty = true
     else if (asked === null) files.push(arg)
     else if (asked[1] === 'normal') priority = NORMAL
     else if (asked[1] === 'below-normal') priority = LOW
     else throw new Error(`tools/test.mjs: unknown priority "${asked[1]}" (normal or below-normal)`)
   }
-  return { priority, gate, guards, stopped, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+  return { priority, gate, guards, stopped, allowEmpty, files: files.length > 0 ? files : ['test/**/*.test.mjs'] }
+}
+
+/**
+ * F162 (chat 1's remark on F161): node's options that take a value, read from node's own `--help` (the one place: a line's names before
+ * `=...`, aliases too, as `-r, --require=...` and `--experimental-test-isolation, --test-isolation=...`), so `--env-file x` makes `x`
+ * no file in any node. A help that cannot be read gives none: a value word is then read as a file and refused, loud, never a green. PURE.
+ */
+export function valueOptions(help) {
+  const names = new Set()
+  for (const line of String(help ?? '').split(/\r?\n/)) {
+    const found = /^\s+((?:--?[A-Za-z][\w-]*, )*--?[A-Za-z][\w-]*)=\.\.\./.exec(line)
+    if (found !== null) for (const name of found[1].split(', ')) names.add(name)
+  }
+  return names
+}
+let helpOptions = null
+/** F162: valueOptions of this node, read once and only when a run names an option without its `=`. */
+const nodeValueOptions = () => (helpOptions ??= valueOptions(spawnSync(process.execPath, ['--help'], { encoding: 'utf8', windowsHide: true }).stdout))
+/** F161: a word node --test reads as a glob pattern rather than one path. */
+const GLOB_CHARS = /[*?[\]{}]/
+
+/**
+ * F161 (chat 4's work/doneDays and perf/perfProbes, 2026-12-10: a wrong path, and the run looked green without running them): the named
+ * test files that are not there. node --test reads every file word as a pattern from the working folder and says nothing of one that
+ * matches no file (alone it prints "Could not find" and exits 0), so this run names them and starts nothing. Only file words count: an
+ * option (`--x`, `--x=y`) and the value word after one that takes a value (`valueNext`: node's own help, F162) are node's. A plain path must exist (`exists`, from `cwd`); a
+ * glob must match a file (`glob`, as given and with \\ as /, so nothing node would run is refused), unless `allowEmpty` (--allow-empty).
+ * PURE but for its two lookups.
+ */
+export function missingNamed(files, { cwd = process.cwd(), allowEmpty = false, exists = existsSync, glob = globSync, valueNext = nodeValueOptions } = {}) {
+  const missing = []
+  let isValue = false
+  for (const word of files) {
+    if (isValue) {
+      isValue = false
+      continue
+    }
+    if (word.startsWith('-')) {
+      isValue = !word.includes('=') && valueNext().has(word)
+      continue
+    }
+    if (!GLOB_CHARS.test(word)) {
+      if (!exists(resolve(cwd, word))) missing.push(word)
+      continue
+    }
+    if (allowEmpty) continue
+    const forms = [...new Set([word, word.replaceAll('\\', '/')])]
+    if (!forms.some((form) => glob(form, { cwd }).length > 0)) missing.push(word)
+  }
+  return missing
 }
 
 /** F39: a test that runs longer than this fails (node --test's own timeout). */
@@ -114,6 +176,151 @@ const WATCH_MS = 30 * 1000
 const REPORTER = pathToFileURL(fileURLToPath(new URL('./openFilesReporter.mjs', import.meta.url))).href
 /** F129: the runner that keeps the files in the order given (node --test sorts them), started with the same words (tools/orderedRun.mjs). */
 export const ORDERED_RUN = fileURLToPath(new URL('./orderedRun.mjs', import.meta.url))
+/**
+ * F149: the preload that gives each test file a temporary folder of its own (tools/fileTemp.mjs), and the name of the run's root in
+ * its environment (fileTemp.mjs ROOT_ENV; test/fileTemp.test.mjs holds the two equal: no import, so a copy of this tool without that
+ * file runs as before, with no line).
+ */
+export const FILE_TEMP = fileURLToPath(new URL('./fileTemp.mjs', import.meta.url))
+export const FILE_TEMP_ENV = 'TEST_FILE_TEMP_ROOT'
+const FILE_NAME_END = '.file'
+/** F149, review 1: a run's root by its name (mkdtemp's six characters), and the file in it that names the run's process. */
+const ROOT_NAME = /^files-[A-Za-z0-9]{6}$/
+const RUN_FILE = 'run.json'
+/** F149, review 1: a root this old, whose run's process is gone, belongs to a run that is over (one the queue or land.ps1 killed). */
+export const OLD_ROOT_MS = 60 * 60 * 1000
+
+/**
+ * F149, round 2: the one rule of a run that is over, for every root in `temp`: named as a run's root, not `own` (this run's), not kept
+ * (KEEP_TEST_TEMP=1 marks its run.json `kept`), and its run's process (run.json `pid`, asked through one-at-a-time.mjs pidRuns) gone or not
+ * named. F149b: a root whose run.json is missing, cannot be read or cannot be parsed (one being written) counts as over only once it is
+ * older than a run may hold the queue's slot (HOLD_MAX_MS), since every run writes one right after making its root. The start-of-run
+ * sweep adds its own age; test/cpuStartIdle.test.mjs stops what a killed run of its CPU job left in exactly these roots, never in a live
+ * run's (both test slots share the temp folder). The paths, in the listing's order; none when `temp` cannot be read.
+ */
+export function finishedRoots(temp, { list = readdirSync, read = readFileSync, stat = statSync, alive = pidRuns, own = null, now = Date.now() } = {}) {
+  let names = []
+  try {
+    names = list(temp)
+  } catch {
+    return []
+  }
+  const ownPath = own === null ? null : resolve(own).toLowerCase()
+  return names.filter((name) => ROOT_NAME.test(name)).map((name) => join(temp, name)).filter((path) => {
+    if (resolve(path).toLowerCase() === ownPath) return false
+    let run = {}
+    try {
+      run = JSON.parse(read(join(path, RUN_FILE), 'utf8')) ?? {}
+    } catch {
+      // No run.json to go by (none, held, or half written): over only once past any run's hold.
+      try {
+        return now - stat(path).mtimeMs >= HOLD_MAX_MS
+      } catch {
+        return false
+      }
+    }
+    if (run.kept === true) return false
+    return !(Number.isInteger(run.pid) && run.pid > 0 && alive(run.pid))
+  })
+}
+
+/**
+ * F149, review 1 and 3: the roots in `temp` of runs that are over (finishedRoots), untouched for OLD_ROOT_MS, taken away at a run's
+ * start. A run that was killed left its whole root (and a leaked Edge's profile in it); nothing else sweeps them. Resolves
+ * `{ removed, held }`: how many went, and the paths that could not (EBUSY: a process still holds them; the next run tries again).
+ */
+export function sweepOldRoots(temp, { list = readdirSync, stat = statSync, read = readFileSync, remove = rmSync, now = Date.now(), alive = pidRuns } = {}) {
+  const result = { removed: 0, held: [] }
+  for (const path of finishedRoots(temp, { list, read, stat, alive, now })) {
+    try {
+      if (now - stat(path).mtimeMs < OLD_ROOT_MS) continue
+    } catch {
+      continue
+    }
+    try {
+      remove(path, { recursive: true, force: true, maxRetries: 2, retryDelay: 100 })
+      result.removed += 1
+    } catch {
+      result.held.push(path)
+    }
+  }
+  return result
+}
+
+/** F149, review 1: the end of the run's line for the roots its start swept; empty when none. PURE. */
+export const sweptWords = (removed) => (removed === 0 ? '' : `; old run roots swept: ${removed}`)
+
+/**
+ * F149: what each test file left in its folder of `root`: `[{ file, n }]`, n the entries at its folder's top, one per `<name>.file`
+ * beside a folder (a folder already gone counts 0). Reads only.
+ */
+export function leftCounts(root, { list = readdirSync, read = readFileSync } = {}) {
+  const counts = []
+  for (const entry of list(root)) {
+    if (!entry.endsWith(FILE_NAME_END)) continue
+    const name = entry.slice(0, -FILE_NAME_END.length)
+    let n = 0
+    try {
+      n = list(join(root, name)).length
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    counts.push({ file: read(join(root, entry), 'utf8').trim(), n })
+  }
+  return counts
+}
+
+/** F149: the run's line of what its test files left, the most first, then by name. PURE. */
+export function leftLine(counts) {
+  const left = counts.filter((one) => one.n > 0).sort((a, b) => b.n - a.n || a.file.localeCompare(b.file))
+  const total = left.reduce((sum, one) => sum + one.n, 0)
+  if (total === 0) return 'temp left by test files: 0'
+  return `temp left by test files: ${total} ${total === 1 ? 'entry' : 'entries'} in ${left.length} ${left.length === 1 ? 'file' : 'files'}: ${left.map((one) => `${one.file} ${one.n}`).join(', ')}`
+}
+
+/**
+ * B1736: NODE_OPTIONS read as node reads it: words split at spaces, what is in double quotes belongs together (a backslash in quotes keeps
+ * the next character), and the quotes fall away. PURE.
+ */
+export function nodeOptionWords(text) {
+  const words = []
+  let word = ''
+  let inWord = false
+  let quoted = false
+  const chars = [...String(text ?? '')]
+  for (let at = 0; at < chars.length; at++) {
+    const char = chars[at]
+    if (quoted && char === '\\' && at + 1 < chars.length) {
+      word += chars[++at]
+    } else if (char === '"') {
+      quoted = !quoted
+      inWord = true
+    } else if (char === ' ' && !quoted) {
+      if (inWord) words.push(word)
+      word = ''
+      inWord = false
+    } else {
+      word += char
+      inWord = true
+    }
+  }
+  if (inWord) words.push(word)
+  return words
+}
+
+/**
+ * B1736: why a run with this environment could leave tests out, or null. NODE_TEST_CONTEXT (any letters, also empty): this runs inside a test
+ * file, and node would skip every test file (it also keeps a test that starts this tool again from running away). And any option of node's
+ * test runner in NODE_OPTIONS, known by how it begins (--test- or --experimental-test-, also with no- in front; _ is -), so a newer node's
+ * options count with no list. PURE.
+ */
+export function leftOutBy(env) {
+  const value = (name) => Object.entries(env ?? {}).find(([one]) => one.toUpperCase() === name)?.[1]
+  if (value('NODE_TEST_CONTEXT') !== undefined) return 'NODE_TEST_CONTEXT is set, so this runs inside a test file, and node would skip every test file'
+  const names = nodeOptionWords(value('NODE_OPTIONS')).map((word) => word.split('=')[0].replaceAll('_', '-'))
+  const options = [...new Set(names.filter((name) => /^--(?:no-)?(?:experimental-)?test(?:-|$)/.test(name)))]
+  return options.length === 0 ? null : `NODE_OPTIONS has ${options.join(', ')}, which can leave tests out`
+}
 
 const positive = (value, fallback) => {
   const number = Number(value)
@@ -237,15 +444,31 @@ function writtenOpen(eventsFile, lines) {
 }
 
 /**
+ * B1768: how old a look (`written`, writeOpen) was when the run was stopped, and whether it still tells how long nothing had ended. The one
+ * place of this rule. `stopAt` is the PC's clock at the stop (land.ps1 writes it to <file>.stopat): a slow teardown or a sleep of the PC between
+ * the stop and this read does not age the look. A look written up to one look after the stop (the run was being stopped) is a fresh one.
+ * Without a stop time (an older caller) the age is measured at `now`, the read. PURE.
+ */
+export function lookAge(written, stopAt, now) {
+  if (written === null) return { lookMs: null, known: true, oldLook: null }
+  const stopped = Number.isFinite(stopAt) && stopAt > 0
+  const since = (stopped ? stopAt : now) - written.at
+  const lookMs = stopped && since < 0 && since >= -written.everyMs ? 0 : since
+  const known = written.stopping || (lookMs >= 0 && lookMs <= OLD_LOOKS * written.everyMs)
+  return { lookMs, known, oldLook: !known && !stopped ? 'read' : null }
+}
+
+/**
  * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs, lookMs }`, the files still open
  * with their tests, as paths from `cwd` with /, how long awake no test or file had ended at its last look (src/runStop.mjs stopKind reads
- * both), and how long ago (by the PC's clock) what was open was written down, null when it was not. Nothing that can be read: no file, and null.
+ * both), and how long before the stop (lookAge) what was open was written down, null when it was not. Nothing that can be read: no file, and null.
  * F135: ask it only of a run that was stopped. Its lines may go on after the stop, so it goes by what was written down before (writeOpen):
  * - by the run itself, right before it stopped itself: exactly that;
  * - at a look (something else stopped it): that, and every file that started after it. So none that was open is missing, though one that ended
  *   since may be named. That can only keep a stop from being the change's own fault (that needs every open file to be the change's). So one or
- *   two looks more change nothing. Older than OLD_LOOKS looks: the looks had stopped (the PC slept, the tool was held up), so how long
- *   nothing had ended is not known either (null), and a stop at the limit is never the change's own fault.
+ *   two looks more change nothing. Older than OLD_LOOKS looks at the stop (lookAge): the looks had stopped (the PC slept, the tool was held
+ *   up), so how long nothing had ended is not known either (null), and a stop at the limit is never the change's own fault. Without a stop
+ *   time the age is the one at the read, and an old look that way is marked `oldLook: 'read'`.
  * Without it: by the lines alone.
  */
 export function stoppedRun(eventsFile, cwd = process.cwd(), now = Date.now()) {
@@ -263,13 +486,15 @@ export function stoppedRun(eventsFile, cwd = process.cwd(), now = Date.now()) {
   if (written !== null && !written.stopping) {
     for (const file of startedFiles(lines.subarray(written.bytes))) if (!open.some(one => one.file === file)) open.push({ file, tests: [] })
   }
-  const lookMs = written === null ? null : now - written.at
-  const known = written === null || written.stopping || (lookMs >= 0 && lookMs <= OLD_LOOKS * written.everyMs)
+  const stopText = read(`${eventsFile}.stopat`).toString().trim()
+  const stopAt = /^\d+$/.test(stopText) ? Number(stopText) : null
+  const { lookMs, known, oldLook } = lookAge(written, stopAt, now)
   const quiet = read(`${eventsFile}.quiet`).toString()
   return {
     open: open.map(one => ({ file: relative(cwd, resolve(cwd, one.file)).replace(/\\/g, '/'), tests: one.tests })),
     quietMs: known && /^\d+$/.test(quiet) ? Number(quiet) : null,
     lookMs,
+    ...(oldLook === null ? {} : { oldLook }),
   }
 }
 
@@ -370,6 +595,18 @@ export function runTests({
   ordered = false,
   // B1789: how the run's folders are taken away at its end (the tests' seam for one that cannot be).
   remove = rmSync,
+  // The sleep pool (src/sleepPool.mjs): an ordered run's sleep files, run beside `files` at `sleepAt` at once (tools/orderedRun.mjs), and
+  // the line after the file times (`sleepLine(times)`, times as fileTimes gives them). None elsewhere.
+  sleep = [],
+  sleepAt = 0,
+  sleepLine = null,
+  // S12: where its temporary folders go, and the TMP and TEMP of what it starts (src/heavyRoot.mjs, the one rule); the queue's lock stays this PC's
+  // (HEAVY_RUN_LOCK_DIR: tools/one-at-a-time.mjs lockDirOf).
+  temp = heavyRoot(cwd),
+  // F149: the preload that gives each test file a folder of its own (null: none, as before it; also when the file is not there).
+  fileTemp = FILE_TEMP,
+  // F149: how that root is taken away (the tests' seam for one that cannot be; apart from `remove`, whose stand-ins keep what they are given).
+  removeFiles = rmSync,
 }) {
   // S5 (chat 1's review): inside a heavy run's fence (HEAVY_RUN_PRIORITY, given by tools/one-at-a-time.mjs) the run never goes
   // above the fence's level: a Low fence's idle stays idle, and F68's normal is below normal in a Full fence. Node's numbers
@@ -385,7 +622,7 @@ export function runTests({
   }
   lower(priority)
   const began = Date.now()
-  const folder = eventsFile === null ? mkdtempSync(join(os.tmpdir(), 'test-run-')) : null
+  const folder = eventsFile === null ? mkdtempSync(join(temp, 'test-run-')) : null
   const events = eventsFile ?? join(folder, 'open-files.jsonl')
   // F135: once in this run's output, also when it happens at every look. It never stops the run.
   let told = false
@@ -399,18 +636,37 @@ export function runTests({
   }
   // What an earlier run of the same name left.
   if (eventsFile !== null) keep(() => ['.open', '.open.new'].forEach(end => rmSync(`${eventsFile}${end}`, { force: true })))
+  // The sleep pool only through the ordered runner; anywhere else its files run with the rest, so none is ever left out.
+  const pooled = ordered && sleep.length > 0 && sleepAt >= 1
+  // F149: the run's root of the test files' own folders, in the run's temp (S12), gone with the run unless KEEP_TEST_TEMP=1.
+  const preloaded = fileTemp !== null && existsSync(fileTemp)
+  // F149, review 1: first the roots of runs that are over (never this run's: it is made after).
+  const swept = preloaded ? sweepOldRoots(temp, { remove: removeFiles }) : { removed: 0, held: [] }
+  const fileRoot = preloaded ? mkdtempSync(join(temp, 'files-')) : null
+  if (fileRoot !== null) {
+    try {
+      writeFileSync(join(fileRoot, RUN_FILE), JSON.stringify({ pid: process.pid, at: new Date().toISOString(), ...(env.KEEP_TEST_TEMP === '1' ? { kept: true } : {}) }))
+    } catch {
+      // unnamed, the root is swept by age alone once the run is over
+    }
+  }
+  if (swept.held.length > 0) out.write(`note: ${swept.held.length} old run root(s) held (a process still uses them), kept for the next run: ${swept.held.join(', ')}\n`)
   const args = [
     // Never --test-force-exit (the first F39 gate, 2026-11-23): it ends a file while its tests still wait, and 13 good tests failed.
     // A test past the timeout that leaves a timer running keeps its file open: the stall watchdog ends that run.
-    '--test', `--test-concurrency=${filesAtOnce(threadsOf(env, cores), env.HEAVY_RUN_AT_ONCE)}`, `--test-timeout=${timeoutMs}`,
+    '--test', `--test-concurrency=${slotsOf(env, cores)}`, `--test-timeout=${timeoutMs}`,
     '--test-reporter=spec', '--test-reporter-destination=stdout', `--test-reporter=${REPORTER}`, `--test-reporter-destination=${events}`,
+    ...(pooled ? [`--sleep-concurrency=${sleepAt}`, ...sleep.map((file) => `--sleep-file=${file}`)] : []),
+    // F149: right before the files, so the words before it stay as they were; node runs it in each test file's process.
+    ...(fileRoot === null ? [] : [`--import=${pathToFileURL(fileTemp).href}`]),
     ...files,
+    ...(pooled ? [] : sleep),
   ]
-  // B1789: the boards of this run keep their app folders in a folder of its own in Temp, never in the person's; gone with the run. The
+  // B1789: the boards of this run keep their app folders in a folder of its own in the run's temp (S12: .heavy, else Temp), never in the person's; gone with the run. The
   // name is src/testApps.mjs TEST_APPS (test/testApps.test.mjs holds them equal): no import, so the copies of this tool need no more files.
-  const apps = mkdtempSync(join(os.tmpdir(), 'test-apps-'))
+  const apps = mkdtempSync(join(temp, 'test-apps-'))
   // S6: and no CPU limiter in the boards the test files start (src/testApps.mjs CPU_SWITCH; the same name, held equal by its test).
-  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off' } })
+  const child = start(node, ordered ? [ORDERED_RUN, ...args] : args, { cwd, stdio: ['inherit', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, WORKER_BOARD_TEST_APPS: apps, WORKER_BOARD_CPU: 'off', TMP: temp, TEMP: temp, HEAVY_RUN_LOCK_DIR: process.env.HEAVY_RUN_LOCK_DIR || os.tmpdir(), [FILE_TEMP_ENV]: fileRoot ?? undefined } })
   if (child.pid) {
     lower(child.pid, priority)
     // F68: the priority node --test has (its test files inherit it), the asked one when it cannot be read.
@@ -477,7 +733,9 @@ export function runTests({
       if (failed.length > 0) out.write(`\n${wholeLines(failed, cwd).join('\n')}\n`)
       // P4: every test file's seconds, and on a go-live the slow new or changed ones, after the run's own summary.
       try {
-        out.write(`\n${timeLines(fileTimes(readFileSync(events, 'utf8'), cwd), changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        const times = fileTimes(readFileSync(events, 'utf8'), cwd)
+        out.write(`\n${timeLines(times, changed, positive(env.TEST_SLOW_NEW_S, SLOW_NEW_S)).join('\n')}\n`)
+        if (sleepLine !== null) out.write(`${sleepLine(times)}\n`)
       } catch {
         // no reporter's lines: no times
       }
@@ -490,6 +748,25 @@ export function runTests({
         if (folder !== null) remove(folder, { recursive: true, force: true })
       } catch {
         // a file still held: the temporary folder stays
+      }
+      // F149: what each test file left, then its folders go (best effort: a file still held is one line, never the run's code). No line when no
+      // test file took a folder (a run whose start is a stand-in).
+      if (fileRoot !== null) {
+        try {
+          const counts = leftCounts(fileRoot)
+          if (counts.length > 0) out.write(`${leftLine(counts)}${sweptWords(swept.removed)}\n`)
+          else if (swept.removed > 0) out.write(`old run roots swept: ${swept.removed}\n`)
+        } catch (error) {
+          out.write(`temp left by test files: not counted (${error.code ?? error.message})\n`)
+        }
+        if (env.KEEP_TEST_TEMP === '1') out.write(`temp of the test files kept (KEEP_TEST_TEMP=1): ${fileRoot}\n`)
+        else {
+          try {
+            removeFiles(fileRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+          } catch (error) {
+            out.write(`note: the test files' temp could not be removed (${error.code ?? error.message}): ${fileRoot}\n`)
+          }
+        }
       }
       if (lastLine !== null) out.write(`${lastLine(awake.read())}\n`)
       resolve(stalled || (code === 0 && failed.length > 0) ? 1 : code)
@@ -510,8 +787,14 @@ try {
   process.exit(1)
 }
 if (direct) {
-  const { priority, gate, guards, stopped, files } = cliOf(process.argv.slice(2))
+  const { priority, gate, guards, stopped, allowEmpty, files } = cliOf(process.argv.slice(2))
   // One check: where land.ps1 wants the reporter's lines of this run. Out of the environment: a test that starts a run has its own.
+  // B1736: before anything starts, but never for --stopped, which only reads (land.ps1 starts it after a stopped run, also inside a test).
+  const leftOut = stopped === null ? leftOutBy(process.env) : null
+  if (leftOut !== null) {
+    process.stderr.write(`tools/test.mjs: ${leftOut}: nothing was started\n`)
+    process.exit(2)
+  }
   const eventsFile = process.env.GOLIVE_EVENTS || null
   delete process.env.GOLIVE_EVENTS
   if (stopped !== null) process.stdout.write(`${JSON.stringify(stoppedRun(stopped))}\n`)
@@ -553,7 +836,21 @@ if (direct) {
     // Loaded here, as the guards' list is: the copies of this tool that only read a stopped run (landScriptFull.test.mjs) need no more files.
     const { orderHere } = await import('../src/testOrder.mjs')
     const order = orderHere({ files: picked.files, all, git })
-    for (const line of [...picked.lines, ...order.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
-    runTests({ files: order.files, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
-  } else runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
+    // The sleep pool: only an ordered main run inside the queue's fence has one, its K from the same slots as the run's (filesAtOnce); Low's 2
+    // give none. Every ordered main run says the CPU files' slowdown after its file times (the gates without a pool are the baseline).
+    const { mediansHere, sleepPlanHere, slowdownLine } = await import('../src/sleepPool.mjs')
+    const slots = slotsOf(process.env, os.cpus().length)
+    const pool = order.ordered ? sleepPlanHere({ files: order.files, times: order.times, slots, fenced: fencedRun(process.env), git }) : { cpu: order.files, sleep: [], k: 0, lines: [] }
+    for (const line of [...picked.lines, ...order.lines, ...pool.lines, startsLine(timeStarts(), levelOf(process.env))]) process.stdout.write(`${line}\n`)
+    const sleepLine = order.ordered ? (times) => slowdownLine({ times, sleep: pool.sleep, medians: mediansHere({ git }) }) : null
+    runTests({ files: pool.cpu, sleep: pool.sleep, sleepAt: pool.k, sleepLine, ordered: order.ordered, priority, changed, eventsFile, lastLine: mainRunLine }).then((code) => process.exit(code))
+  } else {
+    // F161: every named file there (a glob: a file it matches) before anything starts; else 2, as for this tool's other refusals.
+    const missing = missingNamed(files, { allowEmpty })
+    if (missing.length > 0) {
+      process.stderr.write(`tools/test.mjs: no test file at: ${missing.join(', ')} (nothing was started)\n`)
+      process.exit(2)
+    }
+    runTests({ files, priority, eventsFile }).then((code) => process.exit(code))
+  }
 }

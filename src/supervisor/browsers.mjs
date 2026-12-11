@@ -20,11 +20,11 @@
 // tree; Edge relaunched through its compat layer has a dead stub for a parent, so the board's own tools pass
 // --edge-skip-compat-layer-relaunch, and any other browser is also checked for a live DevTools connection.
 
-import { spawn } from 'node:child_process'
 import { readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve, sep } from 'node:path'
 import { inUtf8 } from '../psText.mjs'
+import { runHere } from '../spawnThread.mjs'
 
 const MIN = 60_000
 /** A headless browser whose starter is gone counts as leaked once it has run this long. */
@@ -176,7 +176,9 @@ const coresOf = value => (Number.isFinite(value) ? `${(Math.round(value * 10) / 
  * each), the folder the board may remove (null: left), the tree's CPU since it started (cores), why it counts, and the
  * close the board tried before (never a second: the loop lists it then).
  */
-export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, busyCores = BUSY_CORES, busyMs = BUSY_MS, temp = tmpdir(), platform = process.platform }) {
+// S12: `temps`, the temp folders a profile may stand in: the system temp and the project's .heavy folder (tools/test.mjs heavyRoot), where
+// the board's test runs give their files their temp. A profile is judged by the one it stands in.
+export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, busyCores = BUSY_CORES, busyMs = BUSY_MS, temp = tmpdir(), temps = [temp], platform = process.platform }) {
   const byPid = new Map(list.map(one => [one.pid, one]))
   const found = []
   const live = new Set()
@@ -187,7 +189,8 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
     const parent = byPid.get(one.parent)
     if (parent !== undefined && parent.pid !== one.pid && (fileTimeMs(parent.created) ?? -Infinity) <= startedAt) continue
     const profile = profileOf(one.commandLine)
-    if (!isInTemp(profile, temp, platform)) continue
+    const its = temps.find(one => isInTemp(profile, one, platform))
+    if (its === undefined) continue
     const key = browserKey(one)
     live.add(key)
     const tree = treeBelow(list, one.pid)
@@ -196,7 +199,7 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
     memory.samples.set(key, samples)
     const busy = isBusy(samples, { cores: busyCores, spanMs: busyMs })
     if (now - startedAt < afterMs && !busy) continue
-    const folder = toolFolderOf(profile, temp, platform)
+    const folder = toolFolderOf(profile, its, platform)
     const tried = memory.closed.get(key) ?? null
     found.push({
       pid: one.pid, created: one.created ?? null, createdText: one.createdText ?? null, key, profile, port: devtoolsPortOf(one.commandLine), folder, prefix: prefixOf(folder ?? profile), startedAt,
@@ -212,18 +215,23 @@ export function watchBrowsers(list, memory, { now, afterMs = LEAKED_AFTER_MS, bu
 /** The row's words for a leaked browser: its prefix first, so a tool that keeps leaking is visible; the tree's CPU; why it counts. */
 export const leakedWords = (one, now) => `${one.prefix}: a headless Edge (process ${one.pid}, started ${clockOf(one.startedAt)}, ${spanOf(now - one.startedAt)}, ${coresOf(one.cores)}) with its starter gone, ${one.why}`
 
-/** Runs a PowerShell script, hidden, behind psText.mjs's UTF-8 rule, read as UTF-8 (B1712: its error texts may name a path); answers its output. */
-export function powershell(script, timeoutMs = 20_000) {
-  return new Promise((done, fail) => {
-    let out = ''
-    let err = ''
-    const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    const timer = setTimeout(() => child.kill(), timeoutMs)
-    child.stdout.setEncoding('utf8').on('data', chunk => { out += chunk })
-    child.stderr.setEncoding('utf8').on('data', chunk => { err += chunk })
-    child.on('error', error => { clearTimeout(timer); fail(error) })
-    child.on('exit', code => { clearTimeout(timer); code === 0 ? done(out) : fail(new Error(err.trim().split('\n').at(-1) || `PowerShell ended with ${code}`)) })
-  })
+/** F156: the most a script may write, per stream (as cpu.mjs's listing). */
+const POWERSHELL_MAX_BUFFER = 256 * 1024 * 1024
+
+/**
+ * Runs a PowerShell script, hidden, behind psText.mjs's UTF-8 rule, read as UTF-8 (B1712: its error texts may name a path); answers its
+ * output. `run` (spawnThread.mjs `runHere`) for tests.
+ * F156: on the board's one child runner, which answers at the child's 'close'. This answered at 'exit', which Node may give before the
+ * child's output is read: an empty or cut listing with code 0, read as "no such process". A script cut for its time or its output, or
+ * one that did not start, fails, never answers what it had written so far.
+ */
+export async function powershell(script, timeoutMs = 20_000, run = runHere) {
+  const done = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', inUtf8(script)], { timeoutMs, maxBuffer: POWERSHELL_MAX_BUFFER })
+  if (done.error === 'timeout') throw new Error(`PowerShell took longer than ${timeoutMs / 1000} s`)
+  if (done.error === 'maxBuffer') throw new Error('PowerShell wrote more than the board reads')
+  if (done.error !== null) throw new Error(String(done.error))
+  if (done.code !== 0) throw new Error(String(done.stderr ?? '').trim().split('\n').at(-1) || `PowerShell ended with ${done.code}`)
+  return done.stdout
 }
 
 /**

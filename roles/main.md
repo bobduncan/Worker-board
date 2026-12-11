@@ -65,7 +65,9 @@ back at once and its lane says "held: <why>"; one not answered in 10 minutes giv
    free), `start "<chat>"` (a worker of the list whose chat is off, or any chat the board holds words for), `restart
    for mod` and `set model and effort` (below, "Words the board types into you"). The board asks for a worker only
    when ready tasks wait, none is free, and fewer workers run than its setting `maxWorkers` allows; never start one it
-   did not ask for.
+   did not ask for. To cut busy workers, the person marks them "Finish its task, then remove" (B1619: Remove's warning, or
+   the limit box under "Workers at most"): the board gives them nothing new and files their `remove worker` word itself once
+   their last step is done; never message a worker to leave the list, and carry out that word as any other.
 3. Tell the user in one line per step you wrote; the board shows who got what.
 
 ## The partner (its job: `partner.md` beside this file; the chat the setting `advisor` names, once the Advisor)
@@ -444,3 +446,10 @@ B<n> is taken (the new worker stays until you remove it), or check B<m> yourself
 comes back to you first, and a decide with advice is answered with its own advice, so nobody would change the limit). Withdraw the ask once it
 is no longer needed. Never start a worker above the limit, never start a new chat under an old worker's name (the rule goes by name) and never
 drop the check (the board makes a new one that bars the same workers). Above the panel's highest limit the note names only the person's own check.
+A note "<step>: its checker filed no ask point, and none of the three words to the partner arrived" or "...; the partner got its word <n> running
+minutes ago, and the step still waits" (the repair `unasked-note`, B1722; the same words as the incident of the rule `unasked-stuck`, which never
+reaches you) says a step in review waits for its ask point in vain, and only you can end it: first look whether the partner is already on it (its
+chat, its open asks); if not, file the look yourself: `work ask` of the step, kind look, with its check's evidence (a new look ends the wait), or
+name the open ask that already asks it in a note of the step ("its ask points are carried by Q<n>"). Never ask the person twice. A note that says
+"its checker left an answered ask" is different: the answer in Q<n> judges that point, and nothing the board allows without a new question ends the
+wait (a note to you with the verdict and `checked` both fail): tell chat 1 and wait for its word. One note per wait.

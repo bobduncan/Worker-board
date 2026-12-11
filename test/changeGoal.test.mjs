@@ -501,3 +501,25 @@ test('this test and the change\'s code hold no name of the first project, its ch
     for (const tie of ties) assert.equal(text.match(tie), null, `${file}: ${tie}`)
   }
 })
+
+// B1670 (chat 1's review): the box's start with no partner chat left (it went while the box was open) says why in the settings' words:
+// the settings name a partner whose chat is only missing, or they name none.
+for (const [hasPartner, words] of [[true, 'Your partner\'s chat is not in the app\'s list now.'], [false, 'No partner chat is on the board: the setting advisor names none.']]) {
+  test(`Change this goal: the partner's chat is gone while the box is open, hasPartner ${hasPartner}`, async () => {
+    let gone = false
+    const state = () => (gone ? { ...pageState(RUN_GOALS), advisor: null, talkPartner: null, productOwner: null, hasPartner } : pageState(RUN_GOALS))
+    const page = await openPage({ state, answers: request => (request.url === '/api/brainstorm' ? reply({ path: PATH }) : reply({})) })
+    try {
+      await page.click('[data-tab="advice"]')
+      await page.click('.focus-title [data-focus-act="change-goal"]')
+      page.find('#change-goal-words').value = 'Steps are missing; rethink a good path.'
+      gone = true
+      await page.reread()
+      await page.click('#change-goal-start')
+      assert.equal(page.text('#change-goal-status'), words)
+      assert.deepEqual(page.sent('/api/brainstorm'), [])
+    } finally {
+      await page.close()
+    }
+  })
+}

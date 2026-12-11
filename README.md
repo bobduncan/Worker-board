@@ -322,7 +322,7 @@ words with `{folder}`, `{port}`, `{idle}`, `{grace}`, `{cache}`, `{node}` and `{
 a Vite game, `run-game.mjs`; none unless set), `appSessions` (the app's list of chats), `appAccount` (B1273: the Claude
 account the board's chats live in, the id of its folder there; found by the main chat and recorded unless set), `transcripts`,
 `port` (4310 unless set), `refreshSeconds`, `advisor` (the name of the advisor chat, the partner, "Advisor" unless set; `""` names none: then no chat is the partner, and a
-step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there),
+step closes by the board's own check, with no result check; a named one that is missing from the app's list for a while changes nothing there. Left out it means "Advisor": a board with no chat of that name cannot mark a goal done (the tick is refused while the chat is missing, and says so), and `"advisor": ""` ends that; the board reads its settings once, when it starts, so restart it after the change),
 `pictureRoots` (the folders of `<project>` whose pictures the board shows, `["pictures"]` unless set; the first is
 the project's own picture folder, where the board keeps the pictures pasted into Talk to Main, under `talk`) and the times
 in `src/config.mjs`. `unfiledAskHours` (`2` unless set, a number above 0, B301): the warning "<chat> wrote questions in
@@ -341,7 +341,8 @@ board switches the partner to high effort and asks it for a fundamental evaluati
 it brings you 2 or 3 other ways to pick (with `approveRebuilds` on, it goes ahead with its advised way and gives you a
 recap); the Focus page shows the count, the evaluation, and a rebuild that waits for you.
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
-On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
+On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10; B1619: set below the workers on the board, a box
+under it says how many are extra and takes the ticked ones off: a free one at once, a busy one after its last step, "Finish its task, then remove"). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
 in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
 measurement runs alone. "Test runs at once while Away" (`testSlotsAway`, 1 to 3) is the number while Away is on, until its end time;
 "Same as normal", or not set, is the normal number. The CPU line and the panel say which one counts and why. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
@@ -488,7 +489,7 @@ speaker and every tool call and result in full, with an exact copy of the transc
 finished when the board stops is finished at its next start (`data\chat-logs.json`). A moment the board itself stalls
 (its event loop held, or a work call answered after over 2 s) is written to `data\stalls.json` with the part that held the loop and what the board ran
 then (B934), and the supervisor's rule board-slow cites it; harm is the bar (B1011): a call answered after 2 to 10 s stays in that
-log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the board's own tools that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
+log and opens no finding, board-slow sounds only for calls answered after the chat gave up (10 s) or stuck over a minute (a popup ask about the work tool, never the chat tool, that no late answer stands for). A sleep of the PC (a stall of the loop over 10 min, across a clock jump or a start of the board; a work call that waited long while the loop kept ticking is a hang, not a sleep; a call spanning a logged sleep is that sleep) is kept in the log as a sleep, in plain words, and is never a slow board. The chat's card moves to its new
 session id and the board follows it, so its lane, steps, asks and instructions stay the same chat's; the lane says
 "cleared after B482 · log", and "log" opens the text in the board. A worker that may not be cleared then (the person
 pauses, a question not filed as an ask, something of it still running, no log) is compacted as before.

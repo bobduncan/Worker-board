@@ -8,11 +8,11 @@
 // The fallback: when no thread can start, or it ended MOST_FAILURES times in a row, the children are made on the loop as before, and
 // each start's time on the loop is told to `block` (the rebuild marks), so a stall it makes still names its holder. A child the
 // thread held when it ended answers as one that failed (`error` names it): its caller reads it as git or PowerShell not answering.
-// One rule, one place (chat 1's condition): `runChild` is how folders.mjs `gitRunner` and cpu.mjs `powershell` start their children
-// (always windowsHide: no console window pops up), wherever it runs: here in the children's thread (sync), and in-process as `runHere`
-// (without a thread: the state thread's git reads, which already run off the loop in the state thread, and the board's other looks
-// through those two). Other git and PowerShell starters keep their own code (DESIGN.md, "The Supervisor's sync off the loop", lists
-// them). Chat 1's review: the thread starts one child per turn of its loop (`queueOf`), so a batch of 15 starts no longer eats the
+// One rule, one place (chat 1's condition): `runChild` is how folders.mjs `gitRunner`, cpu.mjs `powershell` and the carry commands'
+// git (src/carry/git.mjs `gitRunner`, F156) start their children (always windowsHide: no console window pops up), wherever it runs:
+// here in the children's thread (sync), and in-process as `runHere` (without a thread: the state thread's git reads, which already run
+// off the loop in the state thread, the carry commands, and the board's other looks through those). Other git and PowerShell
+// starters keep their own code (DESIGN.md, "The Supervisor's sync off the loop", lists them). Chat 1's review: the thread starts one child per turn of its loop (`queueOf`), so a batch of 15 starts no longer eats the
 // first ones' time limits (measured: 14 of 16 reads answered within their limit, against 4 of 16 with all started at once).
 
 import { spawn } from 'node:child_process'
@@ -35,7 +35,8 @@ export function runChild(job, tools, reply) {
   const at = tools.clock()
   let child
   try {
-    child = tools.spawn(job.file, job.args, { windowsHide: true, stdio: [typeof job.input === 'string' ? 'pipe' : 'ignore', 'pipe', 'pipe'] })
+    // F156 (carry): a job may name its folder and its whole environment (tools/carry.mjs's git); without them, as before.
+    child = tools.spawn(job.file, job.args, { windowsHide: true, stdio: [typeof job.input === 'string' ? 'pipe' : 'ignore', 'pipe', 'pipe'], ...(typeof job.cwd === 'string' ? { cwd: job.cwd } : {}), ...(job.env !== null && typeof job.env === 'object' ? { env: job.env } : {}) })
   } catch (error) {
     reply({ code: null, stdout: '', stderr: '', error: String(error?.message ?? error) })
     return tools.clock() - at
@@ -102,7 +103,7 @@ export function runChild(job, tools, reply) {
 /** The real tools of `runChild`. */
 const TOOLS = { spawn, setPriority, clock: () => performance.now() }
 /** A job with its defaults, the same for both ways. */
-const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null } = {}) => ({ file, args: [...args], input, timeoutMs, maxBuffer, priority })
+const jobOf = (file, args, { timeoutMs = 20_000, input = null, maxBuffer = MAX_BUFFER, priority = null, cwd = null, env = null } = {}) => ({ file, args: [...args], input, timeoutMs, maxBuffer, priority, cwd, env })
 
 /**
  * `runChild` in this process, with the same answer as the thread's `run`: `runHere(file, args, options)` → `{ code, stdout, stderr,

@@ -101,6 +101,16 @@ type World = Left & {
   onClear: (() => void) | null
   onTyped: (() => void) | null
   contexts: string[][]
+  /** B1696: every stat and read of a file, in order ("stat <path>", "read <path>"). */
+  fsLog: string[]
+  /** B1696: a file's size and time as its stat gives them, where not its text's length and 1. */
+  stats: Record<string, { size?: number; mtimeMs?: number }>
+  /** B1696: holds every stat; a stat that fails; the reads of a path that fail, so many times. */
+  statHold: Promise<void> | null
+  statFails: boolean
+  /** B1696: holds every read of a run's record. */
+  recordReadHold: Promise<void> | null
+  readFails: Record<string, number>
 }
 
 const slashed = (path: string): string => path.replaceAll('\\', '/')
@@ -245,7 +255,7 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
   }
   const w: World = {
     ...copyOf(from), id: 'units', reports: [], worked: [], answers: {}, typed: [], order: [], told: [], waiting: [], handover: null,
-    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, nowHold: null, nowSkip: 0, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], ...over,
+    agents: [], agentsFail: false, stop: { result: 'stopped' }, workflow: { result: { status: 'async_launched', taskId: 'w2wzispue', taskType: 'local_workflow' } }, agentsHold: null, sleepHold: null, nowHold: null, nowSkip: 0, rows: null, rowsHold: null, reads: [], wholeFails: false, callHold: null, began: [], pauseHold: null, wrote: [], stateHold: null, stateFails: false, pinned: null, writeHold: null, turnAtReport: [], envRefuses: false, formHold: null, submitHold: null, clearHold: null, onClear: null, onTyped: null, contexts: [], fsLog: [], stats: {}, statHold: null, statFails: false, recordReadHold: null, readFails: {}, ...over,
   }
   on('session.root', () => ({ value: ROOT }))
   on('session.id', () => ({ value: w.id }))
@@ -327,9 +337,26 @@ function stand(on: On, from: Left, over: Partial<World> = {}): { w: World; clock
     return { value: undefined }
   })
   on('fs.exists', (_$, e) => ({ value: Object.keys(w.files).some(known => known === slashed(e.path) || known.startsWith(`${slashed(e.path)}/`)) }))
-  on('fs.read', (_$, e) => {
-    const text = w.files[slashed(e.path)]
+  on('fs.read', async (_$, e) => {
+    const path = slashed(e.path)
+    w.fsLog.push(`read ${path}`)
+    if (w.recordReadHold !== null && path.includes('/workflows/')) await held(w.recordReadHold)
+    const text = w.files[path]
+    // The host's read refuses a file over 4 MiB.
+    if ((w.stats[path]?.size ?? 0) > 4 * 1024 * 1024) return { deny: 'too large' }
+    if ((w.readFails[path] ?? 0) > 0) {
+      w.readFails[path] -= 1
+      return { deny: 'EBUSY' }
+    }
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
+  })
+  on('fs.stat', async (_$, e) => {
+    const path = slashed(e.path)
+    w.fsLog.push(`stat ${path}`)
+    if (w.statHold !== null) await held(w.statHold)
+    const text = w.files[path]
+    if (w.statFails || text === undefined) return { deny: 'ENOENT' }
+    return { value: { name: path.split('/').at(-1) ?? '', kind: 'file', size: w.stats[path]?.size ?? text.length, mtimeMs: w.stats[path]?.mtimeMs ?? 1, isLink: false } }
   })
   on('fs.write', async (_$, e) => {
     if (w.writeHold !== null) await held(w.writeHold)
@@ -451,7 +478,18 @@ function copies(name: string, first: Play, then: Play, o: { between?: (from: Lef
 }
 /** The record as it stands. */
 const recordOf = (w: World): Record<string, unknown> => (w.host.kept?.value ?? {}) as Record<string, unknown>
-const later = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
+/**
+ * The copy before ran on for that long (B1640: its pings kept its record's time fresh, kept.ts `KeptCopy.at`). A copy that keeps no
+ * record ran meanwhile (a rollback, or the PC slept): `stale`.
+ */
+const later = (ms: number) => (from: Left): Left => {
+  const cell = from.host.kept
+  const value = cell?.value as Record<string, unknown> | undefined
+  const fresh = value !== undefined && typeof value.at === 'number' ? { kept: { ...(cell as Cell), value: { ...value, at: value.at + ms } } } : {}
+  return { ...from, host: { ...from.host, ...fresh }, now: from.now + ms }
+}
+/** B1640: that long passes and no copy writes the record (an older copy that keeps none runs, or nothing does). */
+const stale = (ms: number) => (from: Left): Left => ({ ...from, now: from.now + ms })
 /** The record as the host would give it back, changed by a test. */
 const damaged = (change: (record: Record<string, unknown>) => unknown) => (from: Left): Left => {
   const cell = from.host.kept as Cell
@@ -2371,7 +2409,8 @@ describe('B1648: the report says whether a helper runs', () => {
   type Part = Record<string, unknown>
   /** A report as it went out, without its numbers and its word. */
   const bodyOf = (report: unknown): unknown => {
-    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, ...body } = report as Part
+    // B1640: whether the background is only a load's guess (`unsure`) is the next describe's; these say what of it is a helper.
+    const { since: _since, run: _run, seq: _seq, word: _word, turn: _turn, unsure: _unsure, ...body } = report as Part
     return body
   }
   const body = (w: World): unknown => bodyOf(w.reports.at(-1))
@@ -3179,12 +3218,484 @@ describe('B1648: the report says whether a helper runs', () => {
     await clock.run(350 * MIN)
     expect({ tasks: recordTasks(w).map(one => one.id), dropped: dropped(w), body: body(w) }).toEqual({ tasks: ['blong1'], dropped: [], body: BODIES.command })
   }, { after: ask() })
+
+  // ---- B1696: the app's own record of a run ends a workflow stopped or paused in the app (its note never reaches the mod)
+  describe('B1696: the app\'s record of a run', () => {
+    // The real pair of 2026-11-29 and 30: waqj2uyqu stopped, then resumed as wb3h0eo4a (run wf_78bf54e0-669).
+    const [OLD, NEW, ELSE] = ['waqj2uyqu', 'wb3h0eo4a', 'w67fppi8o']
+    const RUN = 'wf_78bf54e0-669'
+    const PROJECT = 'D:\\Users\\me\\.claude\\projects\\D--Work-project'
+    const launchedRun = (id: string, run = RUN, session = 'units'): Part => ({ result: { status: 'async_launched', taskId: id, taskType: 'local_workflow', workflowName: 'judges', runId: run, summary: 'Judges', transcriptDir: `${PROJECT}\\${session}\\subagents\\workflows\\${run}`, scriptPath: 'D:\\s.js' } })
+    const flowRun = ($: Engine, w: World, id: string, run = RUN, session = 'units'): Promise<unknown> => {
+      w.workflow = launchedRun(id, run, session)
+      return $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges' } as never)
+    }
+    const pathOf = (session: string, run = RUN): string => `${slashed(PROJECT)}/${session}/workflows/${run}.json`
+    /** A record in the app's shape (its long texts cut short): the result and the script come before the status. */
+    const record = (taskId: string, status: string, more: Part = {}): string => JSON.stringify({
+      runId: RUN, timestamp: '2026-11-30T09:12:44.120Z', taskId, script: 'export const meta = { name: \'judges\' } // ...', scriptPath: 'D:\\s.js', args: null,
+      result: status === 'completed' ? ['a: 66 of 100'] : null, agentCount: 9, logs: [], durationMs: 61_234, summary: 'Judges', workflowName: 'judges', title: 'Judges',
+      status, startTime: 1_764_493_904_000, phases: [], ...more,
+    })
+    /** The app writes the file (anew): its time moves. */
+    const put = (w: World, session: string, text: string, run = RUN): void => {
+      const path = pathOf(session, run)
+      w.files[path] = text
+      w.stats[path] = { ...w.stats[path], mtimeMs: (w.stats[path]?.mtimeMs ?? 1) + 1 }
+    }
+    const looked = (w: World): string[] => w.fsLog.filter(one => one.includes('/workflows/'))
+    const ids = (w: World): unknown[] => recordTasks(w).map(one => one.id)
+    const holdOf = (): { hold: Promise<void>; free: () => void } => {
+      let free = (): void => {}
+      const hold = new Promise<void>(resolve => { free = resolve })
+      return { hold, free }
+    }
+
+    for (const beside of [false, true]) {
+      test(`killed (stopped or paused in the app), no note${beside ? ', beside a command' : ''}: a helper until a minute after its record is read, then ${beside ? '"false"' : 'nothing'}`, async ($, on) => {
+        const { w, clock } = stand(on, fresh())
+        await started($)
+        await turn($, 't1', async () => {
+          if (beside) await bash($)
+          await flowRun($, w, OLD)
+        })
+        await pass(clock, 20_000)
+        expect(body(w)).toEqual(BODIES.helper)
+        put(w, 'units', record(OLD, 'killed'))
+        await pass(clock, 55_000)
+        expect(body(w)).toEqual(BODIES.helper)
+        await pass(clock, 10_000)
+        expect({ body: body(w), tasks: ids(w), dropped: dropped(w) }).toEqual({ body: beside ? BODIES.command : BODIES.nothing, tasks: beside ? ['bgate1'] : [], dropped: [] })
+      })
+    }
+    for (const status of ['completed', 'failed']) {
+      test(`${status}, its note not heard: a helper until 10 minutes after its record is read, then nothing`, async ($, on) => {
+        const { w, clock } = stand(on, fresh())
+        await started($)
+        await turn($, 't1', () => flowRun($, w, OLD))
+        put(w, 'units', record(OLD, status))
+        // Read at the next ping (within 5 s).
+        await pass(clock, 5_000)
+        await clock.run(9 * MIN + 45_000)
+        expect(body(w)).toEqual(BODIES.helper)
+        await pass(clock, 20_000)
+        expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.nothing, tasks: [] })
+      })
+    }
+    test('a note that comes before the wait is over ends it at once; the record changes nothing more', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', async () => {
+        await bash($)
+        await flowRun($, w, OLD)
+      })
+      put(w, 'units', record(OLD, 'completed'))
+      await pass(clock, 10_000)
+      await $.prompt.submit(workflowNote(OLD) as never)
+      await pass(clock, 5_000)
+      expect(body(w)).toEqual(BODIES.command)
+      put(w, 'units', record(OLD, 'failed'))
+      await clock.run(11 * MIN)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.command, tasks: ['bgate1'] })
+    })
+    for (const [status, wait] of [['killed', MIN], ['completed', 10 * MIN]] as const) {
+      test(`the PC's sleep does not count in the wait (${status})`, async ($, on) => {
+        const { w, clock } = stand(on, fresh())
+        await started($)
+        await turn($, 't1', () => flowRun($, w, OLD))
+        put(w, 'units', record(OLD, status))
+        await pass(clock, 5_000)
+        await clock.sleepPc(3 * wait)
+        expect(body(w)).toEqual(BODIES.helper)
+        await clock.run(wait - 15_000)
+        expect(body(w)).toEqual(BODIES.helper)
+        await pass(clock, 25_000)
+        expect(body(w)).toEqual(BODIES.nothing)
+      })
+    }
+    test('a reading stands: the file written again does not start the wait anew', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 30_000)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 35_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+
+    // ---- what changes nothing
+    const NOTHING: [string, (w: World) => void][] = [
+      ['no file', () => {}],
+      ['no folder of the run (another session\'s file)', w => put(w, 'units9', record(OLD, 'killed'))],
+      ['a file cut off in its write', w => put(w, 'units', record(OLD, 'killed').slice(0, -1))],
+      ['an empty file', w => put(w, 'units', '')],
+      ['no object', w => put(w, 'units', '[{"taskId":"waqj2uyqu","status":"killed"}]')],
+      ['another task\'s record (a resume wrote over it)', w => put(w, 'units', record(NEW, 'killed'))],
+      ['status running', w => put(w, 'units', record(OLD, 'running'))],
+      ['status paused', w => put(w, 'units', record(OLD, 'paused'))],
+      ['an end status only inside its result and its script', w => put(w, 'units', record(OLD, 'running', { result: [{ status: 'killed' }], script: '"status":"completed"' }))],
+      ['a record over 4 MiB (the read refuses it)', w => {
+        put(w, 'units', record(OLD, 'killed'))
+        w.stats[pathOf('units')] = { ...w.stats[pathOf('units')], size: 5 * 1024 * 1024 }
+      }],
+    ]
+    for (const [what, make] of NOTHING) {
+      test(`changes nothing: ${what}`, async ($, on) => {
+        const { w, clock } = stand(on, fresh())
+        await started($)
+        await turn($, 't1', () => flowRun($, w, OLD))
+        make(w)
+        // Read at the next ping (within 5 s): past both waits then.
+        await pass(clock, 5_000)
+        await clock.run(11 * MIN)
+        expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.helper, tasks: [OLD] })
+        expect(looked(w).length).toBeGreaterThan(0)
+        await turn($, 't2', () => stop($, OLD))
+        expect(body(w)).toEqual(BODIES.nothing)
+      })
+    }
+
+    // ---- a dropped workflow, a /clear
+    test('a dropped workflow is looked at too: its record ends the drop, so "false" is said again beside a command', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      await clear($, w)
+      await turn($, 'fresh', () => bash($))
+      await clock.run(361 * MIN)
+      expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.notKnown, dropped: [OLD] })
+      // Written after the /clear: in the new session's folder.
+      put(w, 'units2', record(OLD, 'killed'))
+      await pass(clock, 65_000)
+      expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+    })
+    test('over a /clear: a record in the start\'s folder counts too', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      await clear($, w)
+      await turn($, 'fresh', () => bash($))
+      expect(body(w)).toEqual(BODIES.helper)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 65_000)
+      expect(body(w)).toEqual(BODIES.command)
+    })
+
+    // ---- a resume
+    test('a resume ends the older task at once (the real pair); a refused resume and another run end nothing', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      for (const refused of [{ result: { ...(launchedRun(NEW).result as Part), error: `${RUN} is still running (task ${OLD}). Stop it first` } }, { result: `Error: ${RUN} is paused but its run has not exited yet`, isError: true }]) {
+        w.workflow = refused
+        await turn($, 't2', () => $.tool.call({ tool: 'Workflow', tool_use_id: 'toolu_flow', name: 'judges' } as never).catch(() => null))
+        expect(ids(w)).toEqual([OLD])
+      }
+      await turn($, 't3', () => flowRun($, w, ELSE, 'wf_aaaa1111-222'))
+      expect(ids(w)).toEqual([OLD, ELSE])
+      await turn($, 't4', () => flowRun($, w, NEW))
+      expect(ids(w)).toEqual([ELSE, NEW])
+      // The resume's own record ends it; the other run goes on.
+      put(w, 'units', record(NEW, 'killed'))
+      await pass(clock, 65_000)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.helper, tasks: [ELSE] })
+      await turn($, 't5', () => stop($, ELSE))
+    })
+    test('a resume ends a dropped older task too', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      await clear($, w)
+      await turn($, 'fresh', () => bash($))
+      await clock.run(361 * MIN)
+      expect(dropped(w)).toEqual([OLD])
+      await turn($, 't2', () => flowRun($, w, NEW, RUN, 'units2'))
+      expect({ dropped: dropped(w), tasks: ids(w), body: body(w) }).toEqual({ dropped: [], tasks: ['bgate1', NEW], body: BODIES.helper })
+      await turn($, 't3', () => stop($, NEW))
+      expect(body(w)).toEqual(BODIES.command)
+    })
+    test('two workflows, only one ended: the other stays a helper', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', async () => {
+        await flowRun($, w, OLD)
+        await flowRun($, w, ELSE, 'wf_aaaa1111-222')
+      })
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 65_000)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.helper, tasks: [ELSE] })
+      await turn($, 't2', () => stop($, ELSE))
+    })
+
+    // ---- the look: never in a turn, one at a time, bounded, read again when it failed
+    test('no run (a cloud run, only words, another folder) or no workflow: no file is touched', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', async () => {
+        await bash($)
+        await flow($)
+      })
+      await pass(clock, 30_000)
+      expect(looked(w)).toEqual([])
+      await turn($, 't2', () => stop($, FLOW))
+      await pass(clock, 30_000)
+      expect(looked(w)).toEqual([])
+    })
+    test('nothing is read during a turn', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await $.turn.start({ text: 'go', turnId: 't1' })
+      await flowRun($, w, OLD)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 2 * MIN)
+      expect(looked(w)).toEqual([])
+      await $.turn.complete({ ...ENDED, turnId: 't1' })
+      await pass(clock, 70_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    test('a stat that never answers: the reports go on, no second look starts, and its late answer still counts', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      const { hold, free } = holdOf()
+      w.statHold = hold
+      // The ping whose look waits still reports, within KEPT_READ_MS of the look's start.
+      for (let at = 0; at < 100 && looked(w).length === 0; at++) await clock.advance(100)
+      expect(looked(w)).toEqual([`stat ${pathOf('units')}`])
+      const atLook = w.reports.length
+      await clock.advance(1_500)
+      await rest()
+      expect(w.reports.length).toBeGreaterThan(atLook)
+      const from = w.reports.length
+      await pass(clock, 30_000)
+      expect(w.reports.length - from).toBeGreaterThan(3)
+      expect(looked(w)).toEqual([`stat ${pathOf('units')}`])
+      expect(body(w)).toEqual(BODIES.helper)
+      w.statHold = null
+      free()
+      await rest()
+      await pass(clock, 65_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    test('a turn that begins while the look waits stays busy after its answer', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      const { hold, free } = holdOf()
+      w.statHold = hold
+      w.sleepHold = hold
+      await clock.advance(5_000)
+      await rest()
+      await $.turn.start({ text: 'go', turnId: 't2' })
+      await rest()
+      w.statHold = null
+      w.sleepHold = null
+      free()
+      await rest()
+      expect(w.reports.at(-1)?.state).toBe('busy')
+      await $.turn.complete({ ...ENDED, turnId: 't2' })
+      await rest()
+    })
+    test('a read that fails is tried again at the next ping, and then counts; an unchanged file is not read again', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'running'))
+      w.readFails[pathOf('units')] = 1
+      await pass(clock, 30_000)
+      expect(looked(w).filter(one => one.startsWith('read'))).toEqual([`read ${pathOf('units')}`, `read ${pathOf('units')}`])
+      put(w, 'units', record(OLD, 'killed'))
+      w.readFails[pathOf('units')] = 1
+      await pass(clock, 75_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+
+    // ---- over a load of the mod
+    const flowTurn: Play = async ($, { w }) => turn($, 't1', () => flowRun($, w, OLD))
+    copies('over a load: the run of a listed workflow is kept, and its record ends it', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 70_000)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.nothing, tasks: [] })
+    })
+    chain('over a load: the run of a dropped workflow is kept too', [
+      { play: async ($, { w, clock }) => {
+        await turn($, 't1', () => flowRun($, w, OLD))
+        await clear($, w)
+        await turn($, 'fresh', () => bash($))
+        await clock.run(361 * MIN)
+        expect(dropped(w)).toEqual([OLD])
+        expect(recordOf(w).runs).toEqual([{ task: OLD, run: { id: RUN, project: PROJECT, session: 'units' } }])
+      } },
+      { over: () => ({ id: 'units2' }), play: async ($, { w, clock }) => {
+        await started($)
+        await ownTurn($)
+        expect(body(w)).toEqual(BODIES.notKnown)
+        put(w, 'units2', record(OLD, 'killed'))
+        await pass(clock, 70_000)
+        expect({ body: body(w), dropped: dropped(w) }).toEqual({ body: BODIES.command, dropped: [] })
+      } },
+    ])
+    copies('a record from B1648\'s version keeps no runs: its workflow stays as it was', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 2 * MIN)
+      expect({ body: body(w), tasks: ids(w), looked: looked(w) }).toEqual({ body: BODIES.helper, tasks: [OLD], looked: [] })
+    }, { between: damaged(({ runs: _runs, ...rest }) => rest) })
+    copies('a damaged run is left out, its task and the record stay', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 2 * MIN)
+      expect({ body: body(w), tasks: ids(w), looked: looked(w) }).toEqual({ body: BODIES.helper, tasks: [OLD], looked: [] })
+    }, { between: damaged(r => ({ ...r, runs: [{ task: OLD, run: { id: '../x', project: PROJECT, session: 'units' } }] })) })
+    const rowsOf = (...tasks: [string, string][]): Partial<World> => ({ rows: [
+      { role: 'user', text: 'go', toolUses: [] },
+      ...tasks.map(([id, run]) => ({ role: 'assistant', text: '', toolUses: [{ tool: 'Workflow', tool_use_id: `toolu_${id}`, input: {}, ...launchedRun(id, run) }] })),
+      { role: 'assistant', text: 'Started.', toolUses: [] },
+    ] })
+    copies('a workflow found in the rows gets its run from its result, and its record ends it', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(ids(w)).toEqual([OLD])
+      put(w, 'units', record(OLD, 'killed'))
+      await clock.run(11 * MIN)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.nothing, tasks: [] })
+    }, { between: damaged(() => 'broken'), after: rowsOf([OLD, RUN]) })
+    copies('in the rows, a resume ends the older task', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      await pass(clock, 5_000)
+      expect(ids(w)).toEqual([NEW])
+    }, { between: damaged(() => 'broken'), after: rowsOf([OLD, RUN], [NEW, RUN]) })
+    // Chat 1's review, 1: the update from 0.45.0. Its record keeps no runs and both tasks of a pair paused and resumed under it; only
+    // the rows' resume rule ends the older one at the first read of the rows (else 6 hours).
+    copies('the update from 0.45.0: a pair resumed under it, the older one ends by the rows', flowTurn, async ($, { w, clock }) => {
+      await started($)
+      expect(ids(w)).toEqual([OLD, NEW])
+      await pass(clock, 5_000)
+      expect(ids(w)).toEqual([NEW])
+      await turn($, 't9', () => stop($, NEW))
+      expect(ids(w)).toEqual([])
+    }, {
+      between: damaged(({ runs: _runs, ...rest }) => ({ ...rest, background: [{ id: OLD, ends: null, isLimit: false, isHelper: true }, { id: NEW, ends: null, isLimit: false, isHelper: true }] })),
+      after: rowsOf([OLD, RUN], [NEW, RUN]),
+    })
+    // Chat 1's review, 6: a resume this copy hears before the host's late answer ends the older task the record brings.
+    chain('a resume heard before a late answer of the host ends the older task of the record', [
+      { play: async ($, { w }) => turn($, 't1', () => flowRun($, w, OLD)) },
+      { over: silent, play: async ($, at) => {
+        const { w } = at
+        await silentStart($, at)
+        await turn($, 't2', () => flowRun($, w, NEW))
+        await answer(w)
+        await ownTurn($)
+        expect({ tasks: ids(w), body: body(w) }).toEqual({ tasks: [NEW], body: BODIES.helper })
+        await turn($, 't9', () => stop($, NEW))
+      } },
+    ])
+
+    // ---- chat 1's review, 2: the cases still missing
+    test('a task that ends while the look waits: its late answer ends nothing more', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', async () => {
+        await bash($)
+        await flowRun($, w, OLD)
+      })
+      put(w, 'units', record(OLD, 'killed'))
+      const { hold, free } = holdOf()
+      w.statHold = hold
+      await pass(clock, 10_000)
+      await $.prompt.submit(workflowNote(OLD) as never)
+      await pass(clock, 5_000)
+      expect(body(w)).toEqual(BODIES.command)
+      w.statHold = null
+      free()
+      await rest()
+      await pass(clock, 2 * MIN)
+      expect({ body: body(w), tasks: ids(w) }).toEqual({ body: BODIES.command, tasks: ['bgate1'] })
+    })
+    copies('a load after the old copy read an end: the wait starts again in the new copy', async ($, { w, clock }) => {
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      await pass(clock, 45_000)
+      expect(body(w)).toEqual(BODIES.helper)
+    }, async ($, { w, clock }) => {
+      await started($)
+      await ownTurn($)
+      await pass(clock, 45_000)
+      expect(body(w)).toEqual(BODIES.helper)
+      await pass(clock, 25_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    test('a file cut off in its write, then whole: it counts once whole', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      const whole = record(OLD, 'killed')
+      put(w, 'units', whole.slice(0, Math.floor(whole.length / 2)))
+      await pass(clock, 70_000)
+      expect(body(w)).toEqual(BODIES.helper)
+      put(w, 'units', whole)
+      await pass(clock, 70_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    test('a read that never answers: the reports go on, no second look starts, and its late answer still counts', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      const { hold, free } = holdOf()
+      w.recordReadHold = hold
+      const from = w.reports.length
+      await pass(clock, 30_000)
+      expect(w.reports.length - from).toBeGreaterThan(3)
+      expect(looked(w)).toEqual([`stat ${pathOf('units')}`, `read ${pathOf('units')}`])
+      w.recordReadHold = null
+      free()
+      await rest()
+      await pass(clock, 65_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    test('a stat that fails changes nothing, and is tried again at the next ping', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      w.statFails = true
+      await pass(clock, 2 * MIN)
+      expect({ body: body(w), reads: looked(w).filter(one => one.startsWith('read')) }).toEqual({ body: BODIES.helper, reads: [] })
+      w.statFails = false
+      await pass(clock, 70_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+    // Chat 1's review, 5: a look in flight over a sleep reads the end after it; the sleep is not added to that reading again.
+    test('a look in flight over a sleep: the wait counts from its answer, not later', async ($, on) => {
+      const { w, clock } = stand(on, fresh())
+      await started($)
+      await turn($, 't1', () => flowRun($, w, OLD))
+      put(w, 'units', record(OLD, 'killed'))
+      const { hold, free } = holdOf()
+      w.statHold = hold
+      await pass(clock, 5_000)
+      clock.jump(30 * MIN)
+      w.statHold = null
+      free()
+      await rest()
+      await pass(clock, 70_000)
+      expect(body(w)).toEqual(BODIES.nothing)
+    })
+  })
 })
 
 describe('0.38.1: the record and the conversation\'s rows, read by themselves', () => {
   const RECORD = {
-    copy: 2, born: 4, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
-    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }, { id: 'wflow1', ends: 98, isLimit: true, isHelper: true }], dropped: ['wflow2'], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
+    copy: 2, born: 4, at: 50, run: 5, seq: 1000, tickets: 1, typedRun: 'r', isMarked: true, report: { state: 'idle', since: 5, background: true }, word: 'w1', wordTurn: 4,
+    background: [{ id: 'bgate1', ends: null, isLimit: false }, { id: 'mgate1', ends: 99, isLimit: true }, { id: 'wflow1', ends: 98, isLimit: true, isHelper: true }], dropped: ['wflow2'], runs: [{ task: 'wflow2', run: { id: 'wf_78bf54e0-669', project: 'D:\\p', session: 'units' } }], unsureUntil: 70, isTurnDoubted: false, turn: { since: 3, isTold: false, asked: true, reported: true, step: 'B12', more: false, entered: ['w1'] },
     forms: 1, asks: [{ id: 'Q7', text: 'Which port?' }], popups: ['Q9'], last: { answer: 'a', asked: false, ended: null, step: null },
     start: ['s'], blockAsks: ['Q1'], blockLeft: [], typed: ['w1'], held: null, waiting: null,
     takes: { count: 1, steps: [['B13', 1]], envelopes: [] }, isClearLate: true,
@@ -3216,12 +3727,18 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     // B1645: a record of 0.44.0 names no born, and a damaged one is not known: both are 0, and the record is whole.
     expect(parseKept({ ...RECORD, born: undefined })?.born).toBe(0)
     expect(parseKept({ ...RECORD, born: 'x' })?.born).toBe(0)
+    // B1696: a record of 0.45.0 keeps no runs and is whole; a damaged run is left out, its task and the record stay.
+    expect(parseKept({ ...RECORD, runs: undefined })?.runs).toEqual([])
+    for (const runs of ['x', {}, null]) expect(parseKept({ ...RECORD, runs })?.runs, JSON.stringify(runs)).toEqual([])
+    const good = RECORD.runs[0]
+    const bad = [{ task: 'no id', run: good?.run }, { task: 'wflow2' }, { task: 'wflow2', run: { ...good?.run, id: '../x' } }, { task: 'wflow2', run: { ...good?.run, project: '' } }, { task: 'wflow2', run: { ...good?.run, session: 'a/b' } }, 5]
+    expect(parseKept({ ...RECORD, runs: [...bad, good] })).toEqual(RECORD as never)
     expect(parseKept(null)).toBe(null)
     expect(parseKept([])).toBe(null)
   })
 
   test('how a copy begins: both the host and the process must say the same', () => {
-    const at = (raw: unknown, mark: string | null, isWritten = true): unknown => beginOf({ raw, isWritten, mark })
+    const at = (raw: unknown, mark: string | null, isWritten = true): unknown => beginOf({ raw, isWritten, mark }, 60)
     expect(at(RECORD, 'r')).toEqual({ how: 'goOn', kept: RECORD })
     expect(at(RECORD, null)).toEqual({ how: 'unsure', isHere: false })
     expect(at(RECORD, 'other')).toEqual({ how: 'unsure', isHere: false })
@@ -3230,8 +3747,17 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
     expect(at(undefined, null)).toEqual({ how: 'unsure', isHere: true })
     expect(at({ ...RECORD, background: 7 }, 'r')).toEqual({ how: 'unsure', isHere: true })
     // B1645 (fix 4): what was written may be this copy's own panes alone: no earlier copy here. A damaged record is an earlier one's.
-    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: true })).toEqual({ how: 'unsure', isHere: false })
-    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: false })).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: true }, 60)).toEqual({ how: 'unsure', isHere: false })
+    expect(beginOf({ raw: undefined, isWritten: true, mark: null, isOwn: false }, 60)).toEqual({ how: 'unsure', isHere: true })
+    // B1640 (remark 1): a record of this process that no copy kept fresh is not sure (an earlier copy here): written over 3 minutes
+    // ago, or after now. Up to 3 minutes it goes on; one without its time (a copy before 0.47.0) goes on as before (chat 1's review);
+    // another process's stays as it was.
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 50 + 3 * MIN)).toEqual({ how: 'goOn', kept: RECORD })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'r' }, 49)).toEqual({ how: 'unsure', isHere: true })
+    expect(beginOf({ raw: { ...RECORD, at: undefined }, isWritten: true, mark: 'r' }, 60 + 60 * MIN)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
+    expect(beginOf({ raw: { ...RECORD, at: 'soon' }, isWritten: true, mark: 'r' }, 60)).toEqual({ how: 'goOn', kept: { ...RECORD, at: null } })
+    expect(beginOf({ raw: RECORD, isWritten: true, mark: 'other' }, 51 + 3 * MIN)).toEqual({ how: 'unsure', isHere: false })
   })
 
   test('a damaged part that says nothing of that falls back alone', () => {
@@ -3286,6 +3812,12 @@ describe('0.38.1: the record and the conversation\'s rows, read by themselves', 
       call('Workflow', {}, { ...flow, taskId: 'wbad1', error: 'SyntaxError' }), { role: 'assistant', toolUses: [{ tool: 'Workflow', input: {}, text: 'No run has the task_id wbad2', isError: true }] },
     ] as never).open).toEqual([{ id: 'w2wzispue', mostMs: null, isHelper: true }, { id: 'w67fppi8o', mostMs: null, isHelper: true }])
     expect(backgroundIn([call('Workflow', {}, flow), call('TaskStop', { task_id: 'w2wzispue' }, 'stopped')] as never)).toEqual({ open: [], ended: ['w2wzispue'] })
+    // B1696 (chat 1's review, 1): the real pair of 2026-11-29 and 30: waqj2uyqu, then its resume wb3h0eo4a with the same run.
+    const DIR = 'C:\\Users\\me\\.claude\\projects\\C--Web-p\\4f57b1d6-eab9-4111-985f-6d23532e1251\\subagents\\workflows\\wf_78bf54e0-669'
+    const launch = (taskId: string): unknown => ({ status: 'async_launched', taskId, taskType: 'local_workflow', workflowName: 'judges', runId: 'wf_78bf54e0-669', summary: 'Judges', transcriptDir: DIR, scriptPath: 'C:\\s.js' })
+    const run = { id: 'wf_78bf54e0-669', project: 'C:\\Users\\me\\.claude\\projects\\C--Web-p', session: '4f57b1d6-eab9-4111-985f-6d23532e1251' }
+    expect(backgroundIn([call('Workflow', {}, launch('waqj2uyqu')), call('Workflow', {}, launch('wb3h0eo4a'))] as never))
+      .toEqual({ open: [{ id: 'wb3h0eo4a', mostMs: null, isHelper: true, run }], ended: ['waqj2uyqu'] })
   })
 
   test('the rows name the call of each task, and the calls that may start one and still run', () => {
@@ -4006,4 +4538,103 @@ describe('B1645: small remarks about a load of the mod', () => {
     expect(w.wrote.length).toBe(wrote)
     expect(recordOf(w)).toEqual(above)
   }, { between: later(MIN) })
+})
+
+describe('B1640 (remark 1): a record no copy kept fresh is not sure (0.38.1, a rollback to 0.38.0, then a newer copy, in one process)', () => {
+  const ENVELOPE = { id: 'a1b2c3d4', kind: 'task', step: 'B13', clear: { step: 'B12', reportedAt: 1 }, restart: false, set: null, line: 'work: B13 is yours; run work next' }
+  const SAVED = { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } }
+  const unsureOf = (w: World): unknown => (w.reports.at(-1) as { unsure?: unknown } | undefined)?.unsure
+  const kept = (w: World): string[] => (recordOf(w).background as { id: string }[]).map(one => one.id)
+  /** A turn that holds a line for its end, and the background command of an earlier turn. */
+  const holds: Play = async ($, { w, clock }) => {
+    await waits($, { w, clock })
+    await $.turn.start({ text: 'go on', turnId: 't2' })
+    w.handover = ENVELOPE
+    await pass(clock, 5_000)
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+  }
+
+  // The older copy keeps no record: 4 minutes of it leave the newer one's record as it was, its time 4 minutes back.
+  copies('newer, older, newer: the last copy takes nothing over, says that background may run, and types no held line', holds, async ($, { w, clock }) => {
+    await started($)
+    expect(last(w)).toBe('idle+background')
+    expect(unsureOf(w)).toBe(true)
+    expect(kept(w)).toEqual([])
+    expect(recordOf(w).held).toBe(null)
+    expect(recordOf(w).turn).toBe(null)
+    await pass(clock, 10_000)
+    expect(w.typed).toEqual([])
+    expect(w.order.filter(one => one === '/clear' || one === 'prompt')).toEqual([])
+  }, { between: stale(4 * MIN), after: { answers: SAVED } })
+
+  copies('within 3 minutes the record goes on: its background, its held line, no guess', holds, async ($, { w }) => {
+    await started($)
+    expect(kept(w)).toEqual(['bgate1'])
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+  }, { between: stale(2 * MIN), after: { answers: SAVED } })
+
+  copies('a record that says it was written after now is not sure either', waits, async ($, { w }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([[], true])
+  }, { between: damaged(record => ({ ...record, at: Number(record.at) + MIN })) })
+
+  // Chat 1's review (BIG): at the update to 0.47.0 every chat's record is a 0.46.0 one, with no time: it goes on as before, its background
+  // command, its held line and its turn, however long ago it was written. Sent to a new start, a worker on a long run would read Stopped.
+  copies('the update from 0.46.0: a record with no time goes on unchanged: its background command, its held line, its turn', holds, async ($, { w, clock }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([['bgate1'], undefined])
+    expect((recordOf(w).held as { envelope?: { id?: string } } | null)?.envelope?.id).toBe('a1b2c3d4')
+    expect((recordOf(w).turn as { since?: unknown } | null)).not.toBe(null)
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    expect(w.order.filter(one => one === 'save-log' || one === '/clear')).toEqual(['save-log', '/clear'])
+    expect(recordOf(w).held).toBe(null)
+    await pass(clock, 5_000)
+    expect(typeof recordOf(w).at).toBe('number')
+  }, { between: (from: Left) => damaged(({ at: _at, ...record }) => record)(stale(30 * MIN)(from)), after: { answers: SAVED } })
+
+  // The ping keeps it fresh: a copy that ran on for 10 minutes leaves a record the next one goes on from.
+  copies('a copy that runs on keeps its record fresh, written again at most once a minute with nothing else changed', async ($, at) => {
+    await waits($, at)
+    const { w, clock } = at
+    await clock.run(10 * MIN)
+    expect(clock.now() - Number(recordOf(w).at)).toBeLessThanOrEqual(MIN + 5_000)
+    const wrote = w.wrote.length
+    await pass(clock, 30_000)
+    expect(w.wrote.length).toBeLessThanOrEqual(wrote + 1)
+    const now = w.wrote.length
+    await pass(clock, 20_000)
+    await pass(clock, 20_000)
+    expect(w.wrote.length - now).toBeLessThanOrEqual(1)
+  }, async ($, { w }) => {
+    await started($)
+    expect([kept(w), unsureOf(w)]).toEqual([['bgate1'], undefined])
+  })
+})
+
+describe('B1640 (remark 2): the report says when its background is only the guess of a load', () => {
+  const unsureOf = (w: World): unknown => (w.reports.at(-1) as { unsure?: unknown } | undefined)?.unsure
+  copies('after an unsure start: background with unsure; a command of its own: known work, no unsure; once that ends: nothing', async () => {}, async ($, { w, clock }) => {
+    await started($)
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', true])
+    // A command of this copy's own while the guess still stands: known work.
+    await $.turn.start({ text: 'go', turnId: 't1' })
+    await bash($)
+    await $.turn.complete({ ...ENDED, turnId: 't1' })
+    await rest()
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', undefined])
+    await $.prompt.submit(NOTE('bgate1') as never)
+    await $.turn.start({ text: '', turnId: 't2' })
+    await $.turn.complete({ ...ENDED, turnId: 't2' })
+    await rest()
+    // The guess goes on alone until its 10 minutes are over.
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', true])
+    await clock.run(11 * MIN)
+    expect([last(w), unsureOf(w)]).toEqual(['idle', undefined])
+  }, { between: older })
+
+  copies('a record taken over: its background is known work, never unsure', waits, async ($, { w }) => {
+    await started($)
+    expect([last(w), unsureOf(w)]).toEqual(['idle+background', undefined])
+  })
 })

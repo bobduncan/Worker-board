@@ -21,7 +21,8 @@ import { GIVE_BACK_MINUTES, RESUME_MINUTES, continuationOf, standOf } from './ho
 import { isHolding } from './pause.mjs'
 import { readStore } from './store.mjs'
 import { isLate } from '../store.mjs'
-import { wakeFact } from '../wake.mjs'
+import { wakeFact, wakeableOf } from '../wake.mjs'
+import { takesNothing } from './leaving.mjs'
 import { waitBegin } from '../callTrace.mjs'
 import { resolve } from 'node:path'
 
@@ -78,8 +79,10 @@ export function setterFor(lane, items, config) {
  * B1160 (chat 1's decision 3): the other free workers on the sequence beside `lane` (running, idle by their report, holding no
  * step), for the hand-out's choice of the worker closest to a step's run (handOut.mjs `match`).
  */
-export const peersOf = (state, lane, config, { items = new Map(), sent = [] } = {}) => (state.chats ?? []).filter(other => other !== lane && other?.name !== lane.name && onSequence(other, config)
-  && other.isRunning === true && other.report?.state === 'idle' && (other.held ?? null) === null && (other.handover?.state ?? 'free') === 'free')
+export const peersOf = (state, lane, config, { items = new Map(), sent = [], leaving = null } = {}) => (state.chats ?? []).filter(other => other !== lane && other?.name !== lane.name && onSequence(other, config)
+  && other.isRunning === true && other.report?.state === 'idle' && (other.held ?? null) === null && (other.handover?.state ?? 'free') === 'free'
+  // B1619: a worker that leaves (its mark in this read of the store, or its removal under way) is never a peer.
+  && !takesNothing(other, leaving, state.chatPrefix ?? ''))
   // B1160 review 1-3: with what its own decide reads to bar a step (its envelopes for its bans, its set for a step).
   .map(other => ({ ...other, envelopes: envelopesOf(sent, other.name, state.chatPrefix ?? ''), setFor: setterFor(other, items, config) }))
 
@@ -99,11 +102,14 @@ const stopsOf = (sent, name) => (sent ?? []).filter(one => (one?.command === 'st
  */
 export const heldPause = (read, state) => (state?.pause?.state === 'away' ? state.pause : read?.pause ?? null)
 
-export function factsOf({ lane, state, items, pause, sent, config, installed = null, now, event, localOnly = new Set(), wakes = null, landing = null, landings = [] }) {
+export function factsOf({ lane, state, items, pause, sent, config, installed = null, now, event, localOnly = new Set(), wakes = null, landing = null, landings = [], leaving = null }) {
   const prefix = state.chatPrefix ?? ''
   return {
     worker: lane, items, prefix,
-    peers: peersOf(state, lane, config, { items, sent }),
+    peers: peersOf(state, lane, config, { items, sent, leaving }),
+    // B1619 (chat 1's review, finding 80): the marks of the workers that leave, from the same fresh read of the store as `items` (never the
+    // lanes' copy, which is the page's), with every lane and the chats the wake procedure can't wake now, for the keeps of their steps.
+    leaving, lanes: state.chats ?? [], unwakeable: wakes === null ? new Set() : wakeableOf(state.chats ?? [], wakes, now).unwakeable,
     // B1160: whether the app refuses the board's set calls now (the lane says so in plain words).
     setsRefused: (state.setsRefused ?? null) !== null || setsRefusedOf(sent, now),
     nextCheckAt: state.setsRefused?.nextCheckAt ?? null,
@@ -269,7 +275,7 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
   } catch {
     landings = []
   }
-  const facts = factsOf({ lane, state, items: read.items, pause: heldPause(read, state), sent, config, installed, now, event, localOnly, wakes, landing, landings })
+  const facts = factsOf({ lane, state, items: read.items, pause: heldPause(read, state), sent, config, installed, now, event, localOnly, wakes, landing, landings, leaving: read.leaving ?? null })
   let decision = decide(facts)
   // Signals change 3: the give-back of a holder that did not go on (giveBack.mjs, the work API's give-back path). Its
   // waiting "go on" line is closed only once the step went back: a refused give-back changes nothing.
@@ -315,7 +321,7 @@ export async function handOver({ lane, state, dir, outbox, apply, config, instal
     refused.add(decision.give)
     // Decided again without it: the take-back above is done, so it is not taken back twice.
     const again = await readStore(dir, fs)
-    decision = { ...decide({ ...factsOf({ lane, state, items: again.items, pause: heldPause(again, state), sent: outbox.outbox(), config, installed, now, event, localOnly, wakes }), ready: facts.ready.filter(one => !refused.has(one.id)) }), takeBack: decision.takeBack }
+    decision = { ...decide({ ...factsOf({ lane, state, items: again.items, pause: heldPause(again, state), sent: outbox.outbox(), config, installed, now, event, localOnly, wakes, leaving: again.leaving ?? null }), ready: facts.ready.filter(one => !refused.has(one.id)) }), takeBack: decision.takeBack }
     if (decision.give === null) break
   }
   if (decision.give !== null && refused.has(decision.give)) decision = { ...decision, give: null, envelope: null }

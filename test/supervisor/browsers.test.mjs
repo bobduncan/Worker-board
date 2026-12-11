@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-import { BUSY_CORES, BUSY_MS, LEAKED_AFTER_MS, browserKey, browserMemory, closeLeaked, devtoolsPortNow, devtoolsPortOf, fileTimeMs, isBusy, isHeadlessMain, isInTemp, inUseNow, killVerified, leakedWords, prefixOf, profileOf, toolFolderOf, watchBrowsers } from '../../src/supervisor/browsers.mjs'
+import { BUSY_CORES, BUSY_MS, LEAKED_AFTER_MS, browserKey, browserMemory, closeLeaked, devtoolsPortNow, devtoolsPortOf, fileTimeMs, isBusy, isHeadlessMain, isInTemp, inUseNow, killVerified, leakedWords, powershell, prefixOf, profileOf, toolFolderOf, watchBrowsers } from '../../src/supervisor/browsers.mjs'
 
 const MIN = 60_000
 const NOW = new Date(2026, 10, 13, 21, 0).getTime()
@@ -260,3 +260,32 @@ test('chat 1\'s verifier of F8 (1): server.mjs reads `isShowOnly` and `historyFr
   assert.ok(source.indexOf('const historyFrom =') < closes, 'historyFrom first')
 })
 
+
+// S12 (2026-12-06): a test run gives its files the project's .heavy folder as their temp, so a headless Edge a test leaks has its
+// profile there. The board looks in both folders; a profile in .heavy is seen, and its tool's folder there is the one it may remove.
+// Mutant: only the first temp folder looked at.
+test('S12: a leaked headless Edge whose profile is in the project\'s .heavy folder is seen when that folder is one of the temps', () => {
+  const HEAVY = 'D:\\Projects\\proj\\.heavy'
+  const leaked = proc(40, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: `msedge.exe --headless=new --remote-debugging-port=9391 --user-data-dir=${HEAVY}\\edge-cdp-b1126-k3Xp9q about:blank` })
+  assert.deepEqual(watch([leaked]), [], 'the system temp alone does not see it')
+  const found = watch([leaked], browserMemory(), { temps: [TEMP, HEAVY] })
+  assert.equal(found.length, 1)
+  assert.equal(found[0].folder, `${HEAVY}\\edge-cdp-b1126-k3Xp9q`)
+  // One in the system temp is still seen with both, and its folder is judged by the system temp.
+  const plain = proc(41, 1, 'msedge.exe', LEAKED_AFTER_MS / MIN + 5, { commandLine: cdp })
+  assert.equal(watch([plain], browserMemory(), { temps: [TEMP, HEAVY] })[0].folder, `${TEMP}\\edge-cdp-b1126-k3Xp9q`)
+})
+
+test('F156: a PowerShell listing cut for its time or its output, with code 0, fails; it is never read as "nothing found"', async () => {
+  const asked = []
+  const answering = answer => async (file, args, options) => {
+    asked.push([file, options.timeoutMs])
+    return answer
+  }
+  await assert.rejects(powershell('Get-CimInstance Win32_Process', 5000, answering({ code: 0, stdout: '', stderr: '', error: 'timeout' })), /longer than 5 s/)
+  await assert.rejects(powershell('x', 20_000, answering({ code: 0, stdout: '[{"ProcessId":1', stderr: '', error: 'maxBuffer' })))
+  await assert.rejects(powershell('x', 20_000, answering({ code: null, stdout: '', stderr: '', error: 'spawn powershell.exe ENOENT' })), /ENOENT/)
+  await assert.rejects(powershell('x', 20_000, answering({ code: 1, stdout: '', stderr: 'one\nAccess denied\n', error: null })), /^Error: Access denied$/)
+  assert.equal(await powershell('x', 20_000, answering({ code: 0, stdout: '1 killed', stderr: '', error: null })), '1 killed')
+  assert.deepEqual(asked[0], ['powershell.exe', 5000])
+})

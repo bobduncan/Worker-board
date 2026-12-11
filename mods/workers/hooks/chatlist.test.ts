@@ -491,7 +491,8 @@ function noteOf(w: World): string | undefined {
 }
 
 describe('a chat keeps its own line in the list', () => {
-  test('it joins as the board names its session, and its task, step and time show while it works', async ($, on) => {
+  // The file's first case loads the mod cold: on a busy PC it took 5.1 s twice (B1696's runs, 2026-12-07), over the kit's 5 s.
+  test('it joins as the board names its session, and its task, step and time show while it works', { timeoutMs: 30_000 }, async ($, on) => {
     const clock = mock.clock(on)
     const w = world('units', { ...listed(), [BOARD]: board })
     stand(on, w)

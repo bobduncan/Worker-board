@@ -627,7 +627,7 @@ test('chat 1\'s short check R2: runLater (callTrace.mjs runLaterOf) launches a l
   const { readFile } = await import('node:fs/promises')
   const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(server, /void loops\.run\(/)
-  assert.match(server, /\n {2}const runLater = runLaterOf\(loops\)\n/)
+  assert.match(server, /\n {2}const runLater = countedLater\(runLaterOf\(loops\), restOpen\)\n/)
   for (const name of ['rethink-free', 'guard', 'app-account-ask', 'state-revalidate', 'golive-line', 'autopilot', 'opener']) assert.ok(server.includes(`runLater('${name}', `), name)
   assert.match(server, /const wakesChanged = \(\) => \{\n[^\n]*\n {4}outsideCall\(\(\) => wakesSave\?\.changed\(\)\)/)
   assert.match(server, /if \(entryAfter !== entryBefore\) outsideCall\(\(\) => reportsSave\?\.changed\(\)\)/)

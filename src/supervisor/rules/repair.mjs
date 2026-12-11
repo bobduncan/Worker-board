@@ -34,9 +34,10 @@ import { afterPause, isHolding } from '../../work/pause.mjs'
 import { refineWaitOf } from '../../work/refineWait.mjs'
 import { isQaTask, notDueWhy, openQaTaskOf } from '../../work/qaTask.mjs'
 import { isReportOrAsked, writerName } from '../../work/reportLines.mjs'
-import { UNCHECKED_MS, gitCheckPassed, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
+import { UNCHECKED_MS, gitCheckPassed, isAgainFailed, isAgainStart, owesResultCheck, resultCheckAtMs, resultCheckOf, reviewWaitOf } from '../../work/resultCheck.mjs'
 import { asksOfStep } from '../../work/stepAsks.mjs'
-import { hasEnded, nextUnasked, unaskedKey } from '../../work/unaskedWord.mjs'
+import { hasEnded, nextUnasked, unaskedKey, unaskedWordsOf } from '../../work/unaskedWord.mjs'
+import { unaskedNoteKey, unaskedStuckHow, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { heldReason } from '../../work/parked.mjs'
 import { goOnLine, goneWords } from '../../work/holderTimers.mjs'
 import { backStepsOf } from '../../clearOwed.mjs'
@@ -386,13 +387,17 @@ function closedWorker(view) {
   const { workers, steps, isHeld, isFull } = factsOf(view)
   if (isHeld || isFull || ready.length === 0) return []
   const holds = lane => steps.some(item => ['queued', 'taken', 'in progress'].includes(stateOf(item)) && plain(valueOf(item, 'Owner'), prefix) === plain(lane.name, prefix))
-  if (workers.some(lane => lane.isRunning === true && lane.state === 'free' && !holds(lane))) return []
+  // B1619 (chat 1's review, finding 84): a worker that leaves never counts as a running worker free, and is no closed worker for new work;
+  // only for a step kept for it (leaving.mjs `keptForLeaving`: the hand-out still starts it for that one).
+  const leaves = lane => (lane.leaving ?? null) !== null || lane.removal?.isOpen === true
+  if (workers.some(lane => lane.isRunning === true && lane.state === 'free' && !holds(lane) && !leaves(lane))) return []
   const closed = workers.filter(lane => (lane.state === 'off' || lane.state === 'free') && lane.isRunning === false && !holds(lane))
     .sort((a, b) => Number.isFinite(a.offSince) === Number.isFinite(b.offSince) ? (a.offSince ?? 0) - (b.offSince ?? 0) || a.name.localeCompare(b.name) : Number.isFinite(a.offSince) ? -1 : 1)
   for (const one of ready) {
     const item = items.get(one.id)
     if (item === undefined || overlapIn(items, item, GIVEN_OR_UNDER_WAY) !== null) continue
-    const lane = one.keptFor == null ? closed[0] : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix))
+    // A leaving worker is the closed one only for a step kept for it as it leaves (`leaving`), never for a plain pin (chat 1's review, finding 4).
+    const lane = one.keptFor == null ? closed.find(each => !leaves(each)) : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix) && (one.leaving === true || !leaves(each)))
     if (lane === undefined) continue
     // B1279: the wake procedure has it (a wake need of it, on its way, or failed on every path: the notice says so).
     if (lane.wake?.need === true || WAKING.includes(lane.wake?.state) || lane.wake?.final === true) return []
@@ -751,8 +756,11 @@ function mergedNow(view) {
 const LOCAL_FAULT = /^the branch (\S+) is still there$/
 const REMOTE_FAULT = /^the branch (\S+) is still on (\S+) of (\S+)$/
 const TREE_FAULT = /^the worktree (.+?) is still (?:on \S+|there):/
-/** P2: the board's own re-run by this rule (api.mjs `recheckBase` with `again`), and the minutes after a board start in which it looks at nothing. */
-const AGAIN_RUN = /\bserver: check run again by the board\b/
+/**
+ * P2: the minutes after a board start in which the rule faults-gone looks at nothing. The board's own re-run by this rule (api.mjs
+ * `recheckBase` with `again`) and its failure are resultCheck.mjs `isAgainStart` and `isAgainFailed` (B1714, entry 10: the board's own
+ * lines only, never a checkpoint that quotes them, which made faults-gone leave the step unchecked).
+ */
 export const FAULTS_GONE_START_MS = 5 * MIN
 const slashedPath = path => String(path).replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
 
@@ -783,7 +791,7 @@ function faultsGone(view) {
     const last = checks.at(-1)
     if (last === undefined || last.hit[2] !== 'failed') continue
     const after = history.slice(last.index + 1)
-    if (after.some(line => isReportOrAsked(line) || AGAIN_RUN.test(line))) continue
+    if (after.some(line => isReportOrAsked(line) || isAgainStart(line) || isAgainFailed(line))) continue
     const faults = String(last.hit[3] ?? '').split('; ').map(one => one.trim().replace(/^back:\s*/, '')).filter(one => one !== '' && !one.startsWith('work in '))
     if (faults.length === 0) continue
     const said = []
@@ -933,6 +941,25 @@ function nobodyMayCheck(view, { seen = new Map(), observed = [] } = {}) {
 }
 
 /**
+ * B1722: a step in review whose wait for its ask point is stuck (work/unaskedStuck.mjs: all three words to the partner lost, or its word
+ * typed an hour of running time ago and the step still waits): the main chat gets one note per wait with who acts and how, the same
+ * words as the watch rule's incident, because an incident never reaches it. The loop's own `noted` (kept in sync.json over restarts) makes it
+ * once: a note that was not filed is told at the next look, one that was never again, also after a restart. Nothing while the person pauses.
+ */
+function unaskedNote(view, { noted = new Set() } = {}) {
+  const { isHeld } = factsOf(view)
+  if (isHeld) return []
+  return unaskedStuckOf(view, noted).flatMap(one => {
+    const key = unaskedNoteKey(one.id, one.since)
+    if (noted.has(key)) return []
+    const text = `${unaskedStuckText(one)}. ${unaskedStuckHow(one)}`
+    // A lost wait closes its failed words with no copy first, as old-hold does: the outbox sends a failed word again once its chat is replaced.
+    const close = one.kind === 'lost' ? unaskedWordsOf(one.key, view.outbox ?? []).filter(message => message.state === 'failed' && message.retriedAs === undefined).map(message => message.id) : []
+    return [finding('unasked-note', key, one.id, text, { do: 'send', text, ...(close.length > 0 ? { close } : {}) })]
+  })
+}
+
+/**
  * B1785 (X279: B1685's worker waited over 4 h for the game's slow tests on main, which wait for an idle PC with no cap; the Supervisor
  * closed the incident as a wait on purpose, and nothing told the worker): the words the board types to a worker whose step has no
  * checkpoint for the stale-checkpoint rule's time while it works on it. `late` is that rule's case (watch.mjs `checkpointLate`), `now`
@@ -1020,6 +1047,7 @@ export const REPAIR_RULES = [
   { id: 'none-ready', kind: 'repair', says: 'the focus goal has work, none can be handed out, and a worker is free for 10 running minutes: told to the main chat once per cause and to the partner once per free spell', check: noneReady, countsBy: 'key' },
   { id: 'old-hold', kind: 'repair', says: 'a step held in words for every 48 h of the board\'s running time with no new words: whoever set it is asked once: one word to the partner (its own hold) or one note to the main chat per 48 h, and a word that did not arrive becomes a note to the main chat (the person\'s own hold nothing)', check: oldHold, countsBy: 'key' },
   { id: 'nobody-may-check', kind: 'repair', says: 'a check that every worker the board may use is barred from, while it may start no other: told to the main chat once', check: nobodyMayCheck, countsBy: 'key' },
+  { id: 'unasked-note', kind: 'repair', says: 'a step that waits for its ask point in vain (its words to the partner lost, or its word typed an hour of running time ago): one note to the main chat per wait, who acts and how', check: unaskedNote, countsBy: 'key' },
   { id: 'quiet-holder', kind: 'repair', says: `a step its worker works on for ${SUPERVISOR_DEFAULTS.checkpointMinutes} minutes with no checkpoint (the stale-checkpoint rule's case): the worker is told once per checkpoint to write one and to hold no step for a wait the board cannot see`, check: quietHolder },
   { id: 'worktrees', kind: 'repair', says: 'a leftover worktree, or an empty folder one left in the project folder', check: worktrees },
   { id: 'browsers', kind: 'repair', says: 'a headless test browser in the temp folder whose starter is gone, over 30 min old or over 2 cores for 5 min', check: browsers, skips: browsersSkips },
@@ -1062,7 +1090,7 @@ export const CHECKS = REPAIR_RULES.map(rule => ({ key: rule.id, words: rule.says
  * runner has seen what only counts once it has lasted (an owner missing from the list, the helper not running); what
  * is seen now is added to `observed` (an array), so the runner keeps it and forgets the rest.
  */
-export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], seen = new Map(), observed = [] }) {
-  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps }
-  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers' && rule.id !== 'quiet-holder').flatMap(rule => rule.check(view, { seen, observed }))
+export function findStuck({ items = new Map(), lanes = [], partner = null, hasPartner = true, helper = null, prefix = '', now, outbox = [], limits = {}, pause = null, refused = [], appStartedAt = null, focus = null, bases = [], branches = [], live = {}, ready = [], nobody = [], recaps = [], gaps = [], noted = new Set(), seen = new Map(), observed = [] }) {
+  const view = { items, lanes, partner, hasPartner, helper, prefix, now, outbox, limits, pause, refused, appStartedAt, focus, bases, branches, live, ready, nobody, recaps, gaps }
+  return REPAIR_RULES.filter(rule => rule.id !== 'worktrees' && rule.id !== 'browsers' && rule.id !== 'quiet-holder').flatMap(rule => rule.check(view, { seen, observed, noted }))
 }

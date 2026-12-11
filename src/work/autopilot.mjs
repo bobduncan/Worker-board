@@ -51,6 +51,7 @@ import { DROP_ROUTE_WHY, dropAskOfItem } from './dropAsk.mjs'
 import { standardOf } from './standard.mjs'
 import { RECAP_AT_WORK } from './waitsOn.mjs'
 import { UNDER_WAY_STATES } from '../recapRound.mjs'
+import { routedToOf, saysOf } from './reportLines.mjs'
 
 // A look the partner handed over, or a worker's look with pictures or a Play link, that Autopilot keeps for the recap (src/work/keptLook.mjs): its
 // Route lines and its test.
@@ -85,8 +86,11 @@ const title = item => String(valueOf(item, 'Title') ?? '').trim()
 const hasPlay = item => (item?.sections?.get('Play') ?? []).some(one => String(one).trim() !== '')
 const historyOf = item => (item?.sections?.get('History') ?? []).map(String)
 
-/** Whether the History holds the route's line already: the board routes an ask once. */
-export const isAutopilotRouted = item => historyOf(item).some(one => / autopilot: routed to \w+$/.test(one))
+/**
+ * Whether the History holds the route's line already: the board routes an ask once. B1728 (entry 32): the board's own line, read whole
+ * (reportLines.mjs `routedToOf`), never those words at the end of a question that joined the ask or of a hand-over's why.
+ */
+export const isAutopilotRouted = item => historyOf(item).some(one => routedToOf(one) !== null)
 
 /**
  * The lines on an ask's card that somebody wrote: the Route section without the board's own hold and release lines (rule 15, askHold.mjs:
@@ -1009,15 +1013,25 @@ export function isInNoBlock(of, items, focusSteps) {
 
 /** The History line of a blocking ask routed to the recap: its worker goes on. */
 export const RECAP_GOES_ON = 'autopilot: the step goes on; judged at the goal\'s recap'
+/**
+ * B1715 (entry 24): the board's line that sent a step's refine back to the Advisor (api.mjs `refineByAdvice`: "autopilot: sent back to the
+ * Advisor: <words>", writer "server"), by its own first words (reportLines.mjs `saysOf`); the one rule for api.mjs's "once per step" too.
+ * Never the words quoted in a checkpoint, a hold or another line. Failing would look like: a quote reads as sent back before, so a refine
+ * question stands nowhere for its 30 minutes, or the board never sends a step's refine back (its "once" used); or a real one not seen.
+ */
+export const isSentBackLine = line => saysOf(line, SENT_BACK, 'server')
 /** When the board sent the step's refine back to the Advisor (ms), or NaN. */
 export function sentBackAt(step) {
-  const line = historyOf(step).findLast(one => one.includes(SENT_BACK))
+  const line = historyOf(step).findLast(isSentBackLine)
   return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1])
 }
 
-/** When the board routed the ask (ms, its History line's minute), or NaN. */
+/** When the board routed the ask (ms, its History line's minute), or NaN. B1728 (entry 32): the board's own line, read whole (`routedToOf`). */
 export function routedAt(item, to = null) {
-  const line = historyOf(item).findLast(one => (to === null ? / autopilot: routed to \w+$/ : new RegExp(` autopilot: routed to ${to}$`)).test(one))
+  const line = historyOf(item).findLast(one => {
+    const route = routedToOf(one)
+    return route !== null && (to === null || route === to)
+  })
   return line === undefined ? Number.NaN : sinceMs(line.match(/^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d)/)?.[1])
 }
 

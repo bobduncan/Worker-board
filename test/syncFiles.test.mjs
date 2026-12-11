@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { testDir } from './tempDir.mjs'
 import test from 'node:test'
 
 import { fileStore } from '../src/store.mjs'
@@ -35,7 +36,7 @@ const ITEMS = new Map([['B5', item({ Id: 'B5', Kind: 'step', Title: 'Step B5', S
 
 /** `saves` and `reads`: per file (sync, supervisor), the looks at which it can't be saved or read. `other`: another board writes sync.json. */
 async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other = [], checkAt = [], ghostUntil = 0, painterOn = Infinity, painterAgain = Infinity, otherKeys = [], ownerAnswer = () => true, deletes = {}, rewriteSeen = [], old = false, hold = null }) {
-  const root = await mkdtemp(join(tmpdir(), 'keep-'))
+  const root = await testDir('keep-')
   const dir = join(root, 'work')
   const files = { sync: join(root, 'sync.json'), syncBefore: join(root, old ? 'old.json' : 'none.json'), supervisor: join(root, 'supervisor.json') }
   const nameOf = file => Object.keys(files).find(key => files[key] === file)
@@ -118,7 +119,6 @@ async function play({ saves = {}, reads = {}, restarts = [], looks = 14, other =
   await held?.close()
   const sync = JSON.parse(await readFile(files.sync, 'utf8').catch(() => 'null'))
   const memory = JSON.parse(await readFile(files.supervisor, 'utf8').catch(() => 'null'))
-  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   return { files: { sync, supervisor: memory }, out, tries, fails, checks, sync: sync?.noted ?? null, seen: memory === null ? null : Object.keys(memory.seen ?? {}), words: store.outbox().length, saved }
 }
 

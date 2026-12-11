@@ -11,7 +11,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { writesModeOf } from '../src/cpuTopology.mjs'
-import { DAILY_TRIES, OWED_MS, dailyDue, dailyLines, dailyOf, dailyOwed, ownDaily } from '../src/goliveDaily.mjs'
+import { branchKey } from '../src/branchKey.mjs'
+import { DAILY_TRIES, OWED_MS, dailyDue, dailyLines, dailyOf, dailyOwed, newestLanded, ownDaily } from '../src/goliveDaily.mjs'
 import { DAILY_FIRST_MS, DAILY_LOOK_MS, DAILY_STALE_MS, dailyStepsPass, startDailySteps } from '../src/goliveDailySteps.mjs'
 import { excusedOwed } from '../src/goliveExcused.mjs'
 import { LAND_TEST } from '../src/goliveFiles.mjs'
@@ -333,6 +334,68 @@ test('a red is never said by a step that gave no verdict, nor by one in review; 
   }
 }))
 
+/**
+ * B1670, remark 3 (chat 1's review of one check, 2026-11-30): a red step in review or done also says a red from before its fix went live.
+ * The red is the go-live of 2026-12-01 at 12:00 (a daily run, or a test that also fails on main). A step's Branch landed 8 minutes after it
+ * (its fix: the red is from before it), or 10 minutes before it (the fix did not hold), and so on. Mutants: no live rule; a refused go-live
+ * counts; the Branch's oldest go-live in place of its newest; a red after the fix is covered; done is not covered; a dropped step covers;
+ * a step with no Branch, or one that never landed, covers; the cases are not asked; the excused kind has no rule.
+ */
+const landing = (branch, minutes, over = {}) => JSON.stringify({ at: new Date(local(1, 12, minutes)).toISOString(), branch, head: '0123456789abcdef', result: 'landed', gateLog: 'C:\\logs\\f.log', daily: null, ...over })
+const A_RED = line(DAY, 'red', { cases: [['case A']] })
+const excusedRed = () => landedWith(DAY, [['test/a.test.mjs', ['group', 'case A']]], { at: new Date(local(1, 12, 0)).toISOString() })
+const kinds = () => [
+  ['daily', A_RED, `Daily check: ${LAND_TEST} failed`, [LAND_TEST, "- 'case A'"]],
+  ['excused', excusedRed(), 'Also fails on main: test/a.test.mjs', ['test/a.test.mjs', "- 'group > case A'"]],
+]
+test('a red step in review or done says a red from before its fix went live, by the newest go-live of its Branch; not one after it, nor a dropped step', { timeout: 30_000 }, () => inFolder(async (dir) => {
+  let count = 0
+  const made = async (kind, state, { branch = 'b-fix', landings = [], extra = [] }) => {
+    const [name, red, title, lines] = kinds().find(one => one[0] === kind)
+    const step = { head: new Map([['Title', title], ['State', state], ...(branch === null ? [] : [['Branch', branch]])]), sections: new Map([['Text', [...lines, ...extra]]]) }
+    const folder = join(dir, `live-${count += 1}-${name}`)
+    mkdirSync(folder)
+    writeFileSync(join(folder, 'landings.jsonl'), text(red, ...landings))
+    return dailyStepsPass({
+      landings: join(folder, 'landings.jsonl'), filed: join(folder, 'filed.json'), now: local(2), say: words => assert.fail(words),
+      read: async () => ({ items: new Map([['B1', step]]), activities: [{ name: 'Board' }] }), make: async () => ({ ok: true, result: { id: 'B9' } }),
+    })
+  }
+  assert.deepEqual([...newestLanded(text(landing('b-a', 5), landing('b-a', 9), landing('b-a', 7), landing('b-b', 3), landing('b-c', 4, { result: 'refused' }), landing('', 4), '{"at":"x","branch":"b-d","result":"landed"}'))], [['b-a', local(1, 12, 9)], ['b-b', local(1, 12, 3)]])
+  for (const kind of ['daily', 'excused']) {
+    for (const state of ['review', 'done']) {
+      const label = `${kind} ${state}`
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', 8)] }), [], `${label}: its fix went live 8 minutes after the red`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-other', 1), landing('b-fix', 8), landing('b-other', 20)] }), [], `${label}: the other branches' go-lives change nothing`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', -10)] }), ['B9'], `${label}: its fix went live before the red: it did not hold`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', 0)] }), ['B9'], `${label}: at the very moment of the red is not after it`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', -10), landing('b-fix', 8)] }), [], `${label}: the newest go-live of the Branch counts, not the oldest`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', 8), landing('b-fix', -10)] }), [], `${label}: in any order`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', 8, { result: 'refused' })] }), ['B9'], `${label}: a refused go-live changed nothing`)
+      assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', 8, { result: 'rolled back' })] }), ['B9'], `${label}: nor a rolled back one`)
+      assert.deepEqual(await made(kind, state, { landings: [] }), ['B9'], `${label}: no go-live of its Branch`)
+      assert.deepEqual(await made(kind, state, { branch: null, landings: [landing('b-fix', 8), landing('', 8)] }), ['B9'], `${label}: a step with no Branch`)
+      assert.deepEqual(await made(kind, state, { branch: '', landings: [landing('', 8)] }), ['B9'], `${label}: an empty Branch`)
+      // One rule for a branch's name (src/branchKey.mjs, as the holder timers match it): any case, spaces around; none, "-" and empty name no branch.
+      assert.deepEqual(await made(kind, state, { branch: ' B-Fix ', landings: [landing('b-FIX', 8)] }), [], `${label}: a Branch in other case`)
+      for (const none of ['none', 'None', '-']) assert.deepEqual(await made(kind, state, { branch: none, landings: [landing(none, 8)] }), ['B9'], `${label}: Branch ${none} is no branch`)
+    }
+    assert.deepEqual(await made(kind, 'dropped', { landings: [landing('b-fix', 8)] }), ['B9'], `${kind}: a dropped step covers none`)
+    for (const state of ['in progress', 'refined']) assert.deepEqual(await made(kind, state, { landings: [landing('b-fix', -10)] }), [], `${kind} ${state}: open as before`)
+  }
+  // A red with one more case than the step names is not said by it, fix live or not.
+  const more = line(DAY, 'red', { cases: [['case A'], ['case B']] })
+  const folder = join(dir, 'more-cases')
+  mkdirSync(folder)
+  writeFileSync(join(folder, 'landings.jsonl'), text(more, landing('b-fix', 8)))
+  const step = { head: new Map([['Title', `Daily check: ${LAND_TEST} failed`], ['State', 'review'], ['Branch', 'b-fix']]), sections: new Map([['Text', [LAND_TEST, "- 'case A'"]]]) }
+  const ids = await dailyStepsPass({
+    landings: join(folder, 'landings.jsonl'), filed: join(folder, 'filed.json'), now: local(2), say: words => assert.fail(words),
+    read: async () => ({ items: new Map([['B1', step]]), activities: [{ name: 'Board' }] }), make: async () => ({ ok: true, result: { id: 'B9' } }),
+  })
+  assert.deepEqual(ids, ['B9'], 'one case more')
+}))
+
 const MAIN = '1234567890abcdef'
 /** The landings line of a go-live with red tests that also fail on main: `[file, ...cases]` each. */
 const landedWith = (day, excused, over = {}) => JSON.stringify({
@@ -347,7 +410,8 @@ test('what a test that also fails on main owes: a step for each such file of a g
   const owed = excusedOwed(text('{"excused":', 'null', '{}', landedWith(DAY, [], { excused: [null, { file: 7 }] }), lands), local(2))
   const at = JSON.parse(lands).at
   assert.deepEqual(owed.map(one => [one.key, one.files]), [[`excused ${at} test/a.test.mjs`, ['test/a.test.mjs']], [`excused ${at} test/b.test.mjs`, ['test/b.test.mjs']]])
-  assert.deepEqual(owed[0].covers, { title: /^(?:Daily check: \S+ failed$|Also fails on main: )/, names: ["'group > case A'", "'case B'"], closed: ['review'] })
+  assert.deepEqual({ ...owed[0].covers, live: undefined }, { title: /^(?:Daily check: \S+ failed$|Also fails on main: )/, names: ["'group > case A'", "'case B'"], closed: ['review'], live: undefined })
+  assert.equal(owed[0].covers.live.at, Date.parse(at), 'B1670: the red is from the time of its go-live')
   const { title, text: words } = owed[0].step()
   assert.equal(title, 'Also fails on main: test/a.test.mjs')
   assert.deepEqual(words, [
@@ -543,6 +607,10 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: 300_000 }))
   assert.equal(stop('main', 'limit', at('stopped')).kind, 'own-gate')
   assert.equal(stop('rerun', 'limit', at('stopped'), '--test', 'test\\own.test.mjs').kind, 'could-not-check')
+  // B1768: the words of an age measured at the read reach the refusal.
+  writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: null, oldLook: 'read' }))
+  assert.match(stop('main', 'limit', at('stopped')).why, /measured when it was read, as no time of the stop was given$/)
+  writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: 300_000 }))
   const rerun = stop('rerun', 'stall', at('gone'), '--test', 'test\\own.test.mjs')
   assert.deepEqual([rerun.kind, rerun.open, rerun.file, rerun.quietMin], ['own-gate', ['test/own.test.mjs'], 'test/own.test.mjs', null], 'its own file was the open one')
   assert.equal(ask('stop-kind', '--run', 'main', '--by', 'stall', '--changed', at('gone'), '--stopped', at('stopped'), '--out', at('stop.json')).kind, 'could-not-check', 'an unread change')
@@ -556,3 +624,7 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   const plain = ask('log-line', '--file', at('landings.jsonl'), '--fields', at('fields'))
   assert.deepEqual([plain.stop, plain.daily], [null, null])
 }))
+
+test('B1670: one key for a branch name (the copies aside: test/awakeClock.test.mjs F95)', () => {
+  assert.deepEqual([' B-Fix ', 'b-fix', 'None', ' - ', '', null, undefined, 7].map(branchKey), ['b-fix', 'b-fix', null, null, null, null, null, '7'])
+})

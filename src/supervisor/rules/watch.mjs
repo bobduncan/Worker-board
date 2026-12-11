@@ -19,16 +19,18 @@ import { SIDE_WORD } from '../../work/sideWord.mjs'
 import { RETIRED_WATCH_RULES, givenBackFrom, goOnWaitMs, isGoOnWord, putDownOf } from '../../work/holderTimers.mjs'
 import { SUPERVISOR_DEFAULTS } from '../../config.mjs'
 import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf } from '../../work/item.mjs'
-import { givenToOf } from '../../work/reportLines.mjs'
+import { boardCheckOf, cameBackAt, doneMoveAt, givenToOf, moveOf, queuedTakeOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
-import { isBarred } from '../../work/handOut.mjs'
+import { isBarred, leaverMay } from '../../work/handOut.mjs'
+import { takesNothing } from '../../work/leaving.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
 import { EFFORTS, chatEffort, effortOf, effortSaid, familyOf, modelOf } from '../../work/effort.mjs'
 import { chainTries, chainWaitOf, noTriedBefore, reviewWaitOf, unblockedOf, waitsForPerson } from '../../work/resultCheck.mjs'
 import { madeAtMs, openQaTaskOf, qaStandOf } from '../../work/qaTask.mjs'
+import { unaskedStuckEvidence, unaskedStuckOf, unaskedStuckText } from '../../work/unaskedStuck.mjs'
 import { isWordingOnly } from '../../work/recapWords.mjs'
 import { BAN_WHY_MARK, CLEAR_ONLY_CLOSED_WHY, CLEAR_ONLY_TAKEN_WHY, NET_MS, STATES, UNANSWERED_WHY, clearOutcomesOf, envelopesOf, isQueuedFor } from '../../work/handover.mjs'
 import { readingAgeMinutes } from '../../limits.mjs'
@@ -38,7 +40,7 @@ import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
 import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
-import { PART_WORDS, callWaitWords } from '../../callTrace.mjs'
+import { PART_WORDS, callWaitWords, heldCallWords } from '../../callTrace.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
@@ -201,18 +203,24 @@ const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 
  * task waits by design while only the chats in its `notBy` (the builders) are free. One finding per free worker (key `ready-while-free <worker>`), its waiting tasks in the text and evidence, never one per task. Not while the
  * person pauses or a limit is full.
  */
+/** B1619: the marks of the leaving workers as the view's lanes carry them (state.mjs `lane.leaving`, from the same read of the store). */
+const marksOfView = view => ({ marks: workersOf(view).map(lane => lane.leaving ?? null).filter(mark => mark !== null && typeof mark.chat === 'string') })
+
 function readyWhileFree(view, ctx) {
   if (isPaused(view) || isFull(view)) return []
   // T8.5 step 6 (R7 for good, X111, X112): free is the hand-over's own FREE, the one place: nothing in flight, not held, not
   // checking, idle by its mod's report and running. A worker not on the sequence is handed nothing, so it is never free here.
   const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE)
   if (free.length === 0) return []
+  // B1619 (chat 1's review, finding 87): a worker that leaves could have been given only what the one rule allows (handOut.mjs `leaverMay`).
+  const leaving = marksOfView(view)
   const found = []
   for (const lane of free) {
     const mine = plain(lane.name, view.prefix)
     // The tasks this worker could have been given: not one it is named off (notBy), a kept task only for its own worker, no Touches overlap.
     const waiting = view.ready.filter(one => {
       if (isBarred(one, lane, view.prefix)) return false
+      if (!leaverMay(one, lane, { items: view.items, prefix: view.prefix, leaving })) return false
       if ((one.keptFor ?? null) !== null && plain(one.keptFor, view.prefix) !== mine) return false
       const item = view.items.get(one.id)
       return item !== undefined && overlapIn(view.items, item, GIVEN_OR_UNDER_WAY) === null
@@ -287,7 +295,9 @@ export const OVERLAP_IDLE_MINUTES = 30
  */
 function overlapIdle(view, ctx) {
   if (isPaused(view) || isFull(view)) return []
-  const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE)
+  // B1619: a worker that leaves takes no held new step: it idles by design.
+  const leaving = marksOfView(view)
+  const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE && !takesNothing(lane, leaving, view.prefix))
   const waiting = (view.held ?? []).filter(one => typeof one?.overlap === 'string')
   if (free.length === 0 || waiting.length === 0 || (view.ready ?? []).length > 0) return []
   const key = 'overlap-idle board'
@@ -390,7 +400,7 @@ function skipRepeats(view, ctx) {
   return found
 }
 
-const DONE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: \S+ → done\b/
+// B1715 (chat 1's early core review, 2): when a fix went done is reportLines.mjs `doneMoveAt`, the one rule (this file kept a copy, DONE_LINE).
 const FIX_LINE = /^-\s+\S+ \S+ [^:]+: fix (B\d+)\s*$/
 const CLOSE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: closed: /
 
@@ -400,7 +410,7 @@ const CLOSE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: clo
  * its History, also once it came back), at the end of that minute; -Infinity for none. A repair before it is one that
  * fix or close answered for: it never counts again.
  */
-function fixedAtOf(view, key) {
+export function fixedAtOf(view, key) {
   const incident = [...view.items.values()].find(item => valueOf(item, 'Kind') === 'incident' && valueOf(item, 'Key') === key)
   if (incident === undefined) return -Infinity
   const named = (incident.sections?.get('History') ?? []).map(line => FIX_LINE.exec(line)?.[1]).filter(Boolean)
@@ -412,7 +422,7 @@ function fixedAtOf(view, key) {
   for (const id of new Set([valueOf(incident, 'Fix'), ...named].filter(Boolean))) {
     const fix = view.items.get(id)
     if (fix === undefined || stateOf(fix) !== 'done') continue
-    const done = (fix.sections?.get('History') ?? []).map(line => DONE_LINE.exec(line)?.[1]).filter(Boolean).at(-1) ?? valueOf(fix, 'Since')
+    const done = (fix.sections?.get('History') ?? []).map(doneMoveAt).filter(Boolean).at(-1) ?? valueOf(fix, 'Since')
     const ms = sinceMs(done)
     if (Number.isFinite(ms)) at = Math.max(at, ms + (/:\d\d:\d\d$/.test(done) ? 1000 : MIN) - 1)
   }
@@ -677,8 +687,10 @@ const STAMP = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/
 function reportCheckTwice(view) {
   const found = []
   for (const item of stepsOf(view).filter(one => !['done', 'dropped'].includes(stateOf(one)))) {
-    const checks = (item.sections?.get('History') ?? []).filter(line => /\bserver: check (?:passed|failed)\b/.test(line))
-    const lastPass = checks.findLastIndex(line => /\bserver: check passed\b/.test(line))
+    // B420, B1714 (entry 6 of logs/b1642-other-patterns.md): the board's own check lines only (reportLines.mjs `boardCheckOf`), never
+    // words that quote one further on in a line: a quoted failure made a false incident, a quoted pass hid a real one.
+    const checks = (item.sections?.get('History') ?? []).filter(line => boardCheckOf(line) !== null)
+    const lastPass = checks.findLastIndex(line => boardCheckOf(line) === 'passed')
     const failed = checks.slice(lastPass + 1).filter(line => !isWordingOnly(line.match(/server: check failed(?::\s*(.*))?$/)?.[1]))
     if (failed.length < 2) continue
     const since = sinceMs(failed[1].match(STAMP)?.[1])
@@ -789,6 +801,21 @@ function fixDropped(view, ctx) {
     })
   }
   return found
+}
+
+/**
+ * 12c. B1722 (chat 1's review of B1669: nobody got an incident when the words to the partner never arrived, or one arrived and nothing
+ * followed): a step in review that waits for its ask point (`reviewWaitOf` kind 'unasked') whose words are all lost (three ended, none
+ * arrived), or whose word arrived and the step still waits after an hour of running time from when it was typed (a word only taken: 4
+ * hours from the take). One incident per wait (the step and the start of the wait); the decision, the times and the words of who acts
+ * are work/unaskedStuck.mjs's, which the repair `unasked-note` and the health summary read too. The pause and the board's off time
+ * are left out; nothing is filed while the person pauses.
+ */
+function unaskedStuck(view, ctx = {}) {
+  return unaskedStuckOf(view, ctx.noted).map(one => ({
+    rule: 'unasked-stuck', key: `unasked-stuck ${one.id} ${one.since}`, subject: one.id,
+    text: unaskedStuckText(one), evidence: unaskedStuckEvidence(one),
+  }))
 }
 
 /** B660: a held why that is the person's open ask (guards.mjs `readyHold`). */
@@ -1370,11 +1397,10 @@ function staleCheckpoint(view) {
 
 // Redesign Part 2: `familyOf` lives in effort.mjs (the hand-out reads it too); kept here for those who import it from here.
 export { familyOf }
-/** A step's take: its newest History line that took it ("queued → taken", or straight to in progress). */
-const TAKE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: \S+ → taken\b|^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s+[^:]+: queued → in progress\b/
+/** A step's take: its newest History line that took it from the queue (reportLines.mjs `queuedTakeOf`, B1854: the one rule, no pattern of its own). */
 function takenAtOf(item) {
-  const found = (item.sections?.get('History') ?? []).map(line => TAKE_LINE.exec(line)).filter(Boolean).at(-1)
-  const at = found === undefined ? Number.NaN : sinceMs(found[1] ?? found[2])
+  const found = (item.sections?.get('History') ?? []).map(queuedTakeOf).filter(Boolean).at(-1)
+  const at = found === undefined ? Number.NaN : sinceMs(found.at)
   return Number.isFinite(at) ? at : sinceMs(valueOf(item, 'Since'))
 }
 
@@ -1516,6 +1542,8 @@ const SLOW_PAIR_MS = 2 * MIN
 const SLOW_LOOK_MS = 10 * MIN
 /** F9's review: a late answer this long before a popup ask's filing (the call had waited a minute then) is that popup's own call. */
 const POPUP_BEFORE_MS = MIN
+/** B1891: how far a held call's send and answer may stand off its popup ask's minute and filing (the mod's tick and the filing's write). */
+const POPUP_SLACK_MS = 5000
 /** A call sent this close after a sleep began (or before) still counts as sent before it. */
 const SLEEP_SLACK_MS = 5000
 /** Round 3: a stall of the loop can be a hang with the PC awake only under this long, and only for a call sent this long before its end. */
@@ -1543,7 +1571,19 @@ function boardSlow(view) {
   // one slow call: a popup counts only when no call was answered late from a minute before its filing to 10 minutes after.
   const answered = (view.lateCalls ?? []).filter(one => typeof one.popup !== 'string')
   const isTwice = popup => answered.some(call => call.at >= popup.at - POPUP_BEFORE_MS && call.at <= popup.at + SLOW_LOOK_MS)
-  const recent = (view.lateCalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS && !duringSleep(one) && !(typeof one.popup === 'string' && isTwice(one))).sort((a, b) => a.at - b.at)
+  // B1891 (the result check of B1767, chat 1's review): a call held in its chat's own process (view `heldCalls`) is no late call, and the popup
+  // ask its chat filed for it once it waited a minute is its own too. Tied to its own call: the same chat, sent by the popup's minute
+  // (`popup.at - popup.ms`, give or take POPUP_SLACK_MS), still waiting at the filing (answered from POPUP_SLACK_MS before it to 10 min after);
+  // one held call takes away at most one popup, the oldest it fits.
+  const heldLeft = [...(view.heldCalls ?? [])]
+  const ownHeld = new Set((view.lateCalls ?? []).filter(one => typeof one.popup === 'string').sort((a, b) => a.at - b.at).filter(popup => {
+    const index = heldLeft.findIndex(call => typeof popup.chat === 'string' && call.chat === popup.chat && call.sent <= popup.at - popup.ms + POPUP_SLACK_MS
+      && call.at >= popup.at - POPUP_SLACK_MS && call.at <= popup.at + SLOW_LOOK_MS)
+    if (index === -1) return false
+    heldLeft.splice(index, 1)
+    return true
+  }))
+  const recent = (view.lateCalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS && !duringSleep(one) && !(typeof one.popup === 'string' && (isTwice(one) || ownHeld.has(one)))).sort((a, b) => a.at - b.at)
   if (!recent.some((one, index) => index > 0 && one.at - recent[index - 1].at <= SLOW_PAIR_MS)) return []
   const worst = Math.max(...recent.map(one => one.ms))
   const inLook = (view.stalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS).sort((a, b) => a.at - b.at)
@@ -1576,7 +1616,12 @@ function boardSlow(view) {
  * busiest programs then, and where the state was built. Null without slow calls in the trace.
  */
 function causeWords(cause) {
-  if (cause === null || !(cause.calls > 0)) return null
+  if (cause === null || cause === undefined) return null
+  // B1767: the slow calls held in the chats' own processes (callTrace.mjs heldInChat) are named apart, never as the board's. Chat 1's review,
+  // finding 4: the trace knows only the calls the board finished (a popup's call, or one never answered, has no line), so the words claim
+  // nothing of the others.
+  if (!(cause.calls > 0)) return cause.held?.calls > 0 ? `cause: of the slow calls the board finished since ${secondsOf(cause.from)}, none waited in the board; ${heldCallWords(cause.held, { more: false })}` : null
+  const held = cause.held?.calls > 0 ? `; ${heldCallWords(cause.held)}` : ''
   const share = cause.boardShare
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'
   return `cause: ${cause.calls} slow call${cause.calls === 1 ? '' : 's'} since ${secondsOf(cause.from)}`
@@ -1590,6 +1635,7 @@ function causeWords(cause) {
     + holderWords(cause.holders)
     // B1718: the two probes: node's file threads full, or a file held (callTrace.mjs `fsWhyOf`).
     + fsWhyWords(cause.fsWhys)
+    + held
 }
 
 /** B1718: how many slow calls saw node's file threads full, and how many a held file, by the two probes. */
@@ -1793,9 +1839,15 @@ const UNANSWERED_LOOK_MS = DAY
 
 /** A History line's stamp and who wrote it: "- 2026-11-02 11:10 server: queued → taken (for Worker 1)". */
 const HISTORY_WHO = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?) ([^:]{1,80}):\s*(.*)$/
+/** An old give's words ("given to <chat>", "given by the board to <chat>"): before the board wrote a give as a move. */
+const GIVEN_WORDS = /^given (?:by the board )?to\b/
 /**
- * Change 4's follow-up: whether a step was handled after `since`: a History line after it that moves the step (" → "),
- * gives it to a worker ("given by the board to", "given to"), or is the person's. Null item: not handled.
+ * Change 4's follow-up: whether a step was handled after `since`: a History line after it that moves the step, gives it to a worker
+ * ("given by the board to", "given to"), or is the person's. Null item: not handled.
+ * B1714 (entry 1 of logs/b1642-other-patterns.md): a move is the line's own words (reportLines.mjs `moveOf`), a give its words' start
+ * (`wordsOf`), never an arrow anywhere in a line: a checkpoint ("landed → mutant ..."), a check line that quotes one, "Touches corrected:
+ * a → b" or "owner renamed a → b" moves and gives nothing. Failing would look like: a net's incident that a chat's checkpoint hides, or
+ * one that comes back after its step was taken.
  */
 function handledSince(item, since, name = null) {
   if (item === null || item === undefined || !Number.isFinite(since)) return false
@@ -1804,10 +1856,12 @@ function handledSince(item, since, name = null) {
     if (found === null) return false
     const at = sinceMs(found[1])
     if (!Number.isFinite(at) || at <= since) return false
+    const move = moveOf(entry)
     // The board's own take-back from that worker, which can come after the net's mark (its own, or a pause's, a limit's or a
-    // suspended worker's when the net's failed: chat 1's review of B1703, finding 6): it handles nothing.
-    if (name !== null && found[3].includes(`(taken back from ${name}: `)) return false
-    return found[2].trim().toLowerCase() === 'person' || / → /.test(found[3]) || /\bgiven (?:by the board )?to\b/.test(found[3])
+    // suspended worker's when the net's failed: chat 1's review of B1703, finding 6): it handles nothing. B1714: its move's why, by
+    // its own first words (api.mjs `giveBack`: "→ refined (taken back from <chat>: <why>)"), the board's line only.
+    if (name !== null && writerOf(entry) === 'server' && move?.to === 'refined' && move.why?.startsWith(`taken back from ${name}: `) === true) return false
+    return found[2].trim().toLowerCase() === 'person' || move !== null || GIVEN_WORDS.test(lineWordsOf(entry))
   })
 }
 
@@ -2051,7 +2105,8 @@ function obsoleteWrong(view) {
     if (!Number.isFinite(closedAt) || view.now - closedAt > DAY) continue
     const id = idOf(item)
     if (kind === 'incident') {
-      const back = history.slice(at + 1).find(line => /:\s+came back\b/.test(line))
+      // B1728 (entry 36): its "came back" line read whole (reportLines.mjs `cameBackAt`); before, ": came back" anywhere, also in a close's why.
+      const back = history.slice(at + 1).find(line => cameBackAt(line) !== null)
       if (back === undefined) continue
       found.push({
         rule: 'obsolete-wrong', key: `obsolete-wrong ${id}`, subject: id,
@@ -2103,6 +2158,7 @@ export const WATCH_RULES = [
   { id: 'odd-effort', kind: 'watch', says: 'a chat whose effort is not a level', check: oddEffort },
   { id: 'review-stuck', kind: 'watch', says: 'a step in review with no result check for too long', check: reviewStuck, skips: SKIPS_ON_PAUSE },
   { id: 'dropped-fix', kind: 'watch', says: 'a step in review whose fix was dropped, with no new fix, no new check and no block for over 30 min', check: fixDropped, skips: SKIPS_ON_PAUSE },
+  { id: 'unasked-stuck', kind: 'watch', says: 'a step in review that waits for its ask point whose words to the partner never arrived (three ended), or whose word arrived an hour of running time ago (a word only taken: 4 hours) and the step still waits; one incident per wait, with who acts', check: unaskedStuck, skips: SKIPS_ON_PAUSE },
   { id: 'review-held', kind: 'watch', says: 'a step in review whose chain of fixes ends in a fix the ready list holds, for too long (not while a limit is full, nor behind a block by steps that move or are ready, waiting only for a free worker, or end in a fix not refined yet that open-fix finds not late)', check: reviewHeld, skips: SKIPS_HELD },
   { id: 'chain-long', kind: 'watch', says: 'a chain of three tries or more whose newest fix names no "Tried before:" (a patch of the same way again)', check: chainLong },
   { id: 'open-fix', kind: 'watch', says: 'a step in review behind a fix the partner has not refined for over 60 min, its last refine word unanswered for 30 (not while the person\'s pick on a rebuild of its goal is open; then 60 min from the pick)', check: openFix, skips: SKIPS_ON_PAUSE },

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { tempDir } from './tempDir.mjs'
 import test from 'node:test'
 
 import { adoptedOf, chatDescendants, chosenProcesses, cpuLimiter, fileTimeOf, isFreshStart, isSessionlessCli, sessionlessChats, sessionsOfTranscripts } from '../src/cpu.mjs'
@@ -159,7 +160,7 @@ test('F87: what an adopted orphan started is never a chat\'s own process or the 
 })
 
 test('F87: what a chat left behind is remembered across a board restart (the seen file)', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'cpu-f87-seen-'))
+  const dir = await tempDir(t, 'cpu-f87-seen-')
   const seenFile = join(dir, 'cpu-seen.json')
   const windows = fake([desktop, chat, bash, find, board])
   const clock = { now: 1_000_000 }

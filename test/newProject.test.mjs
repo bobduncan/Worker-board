@@ -18,7 +18,7 @@ import vm from 'node:vm'
 
 import { createBoard } from '../server.mjs'
 import { openCommand } from '../start-board.mjs'
-import { checkNewProject, folderIsFree, makeProject, projectFiles, shortcutEnv, shortcutScript } from '../src/newProject.mjs'
+import { checkNewProject, folderIsFree, makeProject, makeShortcuts, projectFiles, runOnce, shortcutEnv, shortcutScript } from '../src/newProject.mjs'
 import { readBoards } from '../src/ports.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -291,4 +291,21 @@ test('the New project button: in the ⚙ part, a form that asks the name, the fo
   // Review: what went wrong on the way stands under it (an icon not made, a board that did not start).
   assert.deepEqual([...done.warnings], [warning])
   assert.deepEqual([...page.newProjectDone({ url: 'u', project: 'p', lines: ['The board runs: u'] }).warnings], [])
+})
+
+test('F156: a run cut for its output, or one that did not start, answers a non-zero code, never a clean one', async () => {
+  const asked = []
+  const answering = answer => async (file, args, options) => {
+    asked.push([file, options.cwd, options.maxBuffer > 0, options.timeoutMs > 0])
+    return answer
+  }
+  const cut = await runOnce('git', ['clone'], { cwd: 'D:\\x' }, answering({ code: 0, stdout: 'half', stderr: '', error: 'maxBuffer' }))
+  assert.notEqual(cut.code, 0)
+  const late = await runOnce('git', ['init'], {}, answering({ code: 0, stdout: '', stderr: '', error: 'timeout' }))
+  assert.notEqual(late.code, 0)
+  assert.deepEqual(await runOnce('nope', [], {}, answering({ code: null, stdout: '', stderr: '', error: 'spawn nope ENOENT' })), { code: -1, out: 'spawn nope ENOENT' })
+  assert.deepEqual(await runOnce('git', [], {}, answering({ code: 0, stdout: 'done\n', stderr: 'note\n', error: null })), { code: 0, out: 'done\nnote\n' })
+  assert.deepEqual(asked[0], ['git', 'D:\\x', true, true])
+  // The icons: a listing cut with code 0 is never read as "made, none kept".
+  await assert.rejects(makeShortcuts({ name: 'Garden board', target: 't', args: '', cwd: 'c', icon: 'i' }, { run: (file, args, options) => runOnce(file, args, options, answering({ code: 0, stdout: '', stderr: '', error: 'maxBuffer' })) }))
 })

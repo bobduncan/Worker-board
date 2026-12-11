@@ -149,7 +149,7 @@ test('land.ps1, real, with a fake clock: Full keeps its limit, Low gives 6 times
     writeFileSync(harness, [
       "$ErrorActionPreference = 'Stop'",
       'Set-StrictMode -Version 2.0',
-      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Start-HandOffPlace', 'Restore-HandOffPlace', 'Set-LowFactorStart', 'Initialize-GateFactor', 'Update-GateLevel', 'Save-LevelWhy', 'Write-LevelWhy', 'Get-LimitWords', 'Write-LimitLine', 'Invoke-RerunAlone', 'Invoke-GateCommand'].map(fn),
+      ...['ConvertTo-Arg', 'Stop-Tree', 'Invoke-Native', 'Say', 'Span-Words', 'Read-NewText', 'Get-SleepGapMs', 'Get-SleptMinutes', 'Get-SleptStretch', 'Add-Words', 'Write-SleptNote', 'Start-HandOffPlace', 'Restore-HandOffPlace', 'Set-LowFactorStart', 'Initialize-GateFactor', 'Update-GateLevel', 'Save-LevelWhy', 'Write-LevelWhy', 'Get-LimitWords', 'Write-LimitLine', 'Invoke-RerunAlone', 'Write-StopTime', 'Invoke-GateCommand'].map(fn),
       fn('Invoke-Landing').replace('function Invoke-Landing(', 'function Invoke-RealLanding('),
       // Counts the reads of the level (gate-limit with a file); from $silentFrom on they answer nothing, as a broken node would.
       "function Invoke-Landing([string[]]$LandingArgs) { if ($LandingArgs[0] -eq 'gate-limit') { if ($LandingArgs -contains '--file') { $script:asks += 1 }; if ($script:silentFrom -ne 0 -and $script:calls -ge $script:silentFrom) { return @{ code = 1; json = $null; err = 'made silent'; out = '' } } }; return Invoke-RealLanding $LandingArgs }",

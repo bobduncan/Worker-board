@@ -203,5 +203,14 @@ test('B1707: the goal map\'s rewrite says "gone" only for a map that is not ther
 test('B1707: the backup load reads this PC\'s config.json and the person\'s settings strictly before it writes them', async () => {
   const load = await readFile(new URL('../src/carry/load.mjs', import.meta.url), 'utf8')
   assert.match(load, /await again\(\(\) => fs\.readFile\(join\(roots\.boardDir, 'config\.json'\), 'utf8'\)\)[^\n]*\.catch\(error => \{ if \(error\?\.code === 'ENOENT' \|\| error instanceof SyntaxError\) return roots\.config \?\? \{\}; throw error \}\)/)
-  assert.match(load, /const theirsText = await again\(\(\) => fs\.readFile\(roots\.userSettingsFile, 'utf8'\)\)\.catch\(absentAs\('\{\}'\)\)/)
+  // F156 clean-up: the person's settings are read (theirsRaw) before the first write, and read again (nowRaw) just before
+  // their own write, so a change made meanwhile is merged, never overwritten. Both reads go through again().
+  const first = load.search(/const theirsRaw = await again\(\(\) => fs\.readFile\(roots\.userSettingsFile, 'utf8'\)\)\.catch\(absentAs\(null\)\)/)
+  // The first thing load makes on disk is the backup folder (fs.mkdir), then the backup's files, then the writes.
+  const firstWrite = Math.min(...['await fs.mkdir(', 'await fs.writeFile(', 'await writeAtomic('].map(call => load.indexOf(call)).filter(at => at >= 0))
+  assert.ok(first > 0, 'the person\'s settings are read with again()')
+  assert.ok(Number.isFinite(firstWrite) && first < firstWrite, 'the person\'s settings are read before the backup and every write')
+  const reRead = load.search(/const nowRaw = await again\(\(\) => fs\.readFile\(roots\.userSettingsFile, 'utf8'\)\)\.catch\(absentAs\(null\)\)/)
+  const ownWrite = load.indexOf('await writeAtomic(roots.userSettingsFile')
+  assert.ok(reRead > 0 && ownWrite > reRead, 'the person\'s settings are read again just before their own write')
 })

@@ -452,14 +452,15 @@ function chainAtWork(ids, items) {
  * else the longest-free worker's `freeSince`; and a worker free at the last read counts from its first free since there (`free`,
  * by name) whatever its report says since. `freeFrom` the free workers' since by name, for the state to keep.
  */
-export function noneReadyOf({ items = new Map(), focus = null, goals = [], ready = null, held = null, lanes = [], pause = null, gaps = [], now, prefix = '', restFree = [], stuck = new Set(), statuses = null, skip = new Map(), seen = null, ...ctx }) {
+export function noneReadyOf({ items = new Map(), focus = null, goals = [], ready = null, held = null, lanes = [], pause = null, gaps = [], now, prefix = '', restFree = [], stuck = new Set(), leaving = null, statuses = null, skip = new Map(), seen = null, ...ctx }) {
   if (typeof focus !== 'string' || !Array.isArray(ready) || ready.length > 0 || !Number.isFinite(now) || isHolding(pause) || pause?.state === 'resuming') return null
   const inFocus = focusGoalsOf(focus, goals)
   const unstarted = [...items.values()].filter(item => (valueOf(item, 'Kind') ?? 'step') === 'step' && UNSTARTED.includes(valueOf(item, 'State')) && inFocus.has(valueOf(item, 'Goal')))
   if (unstarted.length === 0) return null
   const keptFree = seen?.free !== null && typeof seen?.free === 'object' ? seen.free : {}
   const freeFrom = {}
-  const free = idleWorkers(lanes, { items, prefix, restFree, stuck: stuck instanceof Set ? stuck : new Set(stuck ?? []) }).map(lane => {
+  // B1619: a leaving worker (the store's marks) is no free worker.
+  const free = idleWorkers(lanes, { items, prefix, restFree, stuck: stuck instanceof Set ? stuck : new Set(stuck ?? []), leaving }).map(lane => {
     const said = lane.report?.since ?? null
     if (!Number.isFinite(said)) return null
     const from = Number.isFinite(keptFree[lane.name]) ? Math.min(keptFree[lane.name], said) : said

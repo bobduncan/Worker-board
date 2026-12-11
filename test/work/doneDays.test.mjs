@@ -197,6 +197,23 @@ test('the call: Sonnet, no tools, no settings; the prompt on its input; a chat\'
   assert.match(late.why, /longer than 1 seconds/)
 })
 
+test('F156: a recap call cut for its time or its output, with code 0, is never kept as a made recap', async () => {
+  const runs = []
+  const cutAs = (error, stdout) => async (file, args, options) => {
+    runs.push([file, options.timeoutMs, options.input])
+    return { code: 0, stdout, stderr: '', error }
+  }
+  const late = await callClaude({ command: ['claude'], prompt: 'the words', seconds: 2, run: cutAs('timeout', '') })
+  assert.deepEqual(late, { ok: false, why: 'The call took longer than 2 seconds and was stopped.' })
+  const cut = await callClaude({ command: ['claude'], prompt: 'the words', run: cutAs('maxBuffer', '- half a recap') })
+  assert.equal(cut.ok, false)
+  const unstarted = await callClaude({ command: ['claude'], prompt: '', run: async () => ({ code: null, stdout: '', stderr: '', error: 'spawn claude ENOENT' }) })
+  assert.deepEqual(unstarted, { ok: false, why: 'The Claude command line could not be started.' })
+  assert.deepEqual(runs, [['claude', 2000, 'the words'], ['claude', 120_000, 'the words']])
+  const whole = await callClaude({ command: ['claude'], prompt: '', run: async () => ({ code: 0, stdout: '- a recap', stderr: '', error: null }) })
+  assert.deepEqual(whole, { ok: true, text: '- a recap' })
+})
+
 test('the page names a day beside today and finds a completed item by id or words', async () => {
   const script = await readFile(new URL('../../public/board.js', import.meta.url), 'utf8')
   const context = {}

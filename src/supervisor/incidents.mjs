@@ -5,21 +5,23 @@
 // that was fixed makes it "came back". Only what opened or came back goes on to the person and the partner.
 
 import { sinceMs } from '../work/item.mjs'
+import { cameBackAt } from '../work/reportLines.mjs'
 
 const DAY = 24 * 60 * 60_000
 /** How long a fixed incident stays in the view: the section counts the last 24 h and the 24 h before it (page: `supervisorCounts`). */
 const FIXED_KEPT = 2 * DAY
 /** The states in which an incident ended: fixed, closed (no fault left, B685), gone by itself (signals change 6). */
 export const ENDED = ['fixed', 'closed', 'gone']
-/** A History line's stamp and what it says: "- 2026-10-24 18:38 board: came back (seen 3 times)". */
-const BACK_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s.*:\s+came back\b/
 
-/** B573: when an incident was last found: when it came back last (its History), else when it opened (First seen). */
+/**
+ * B573: when an incident was last found: when it came back last (its History), else when it opened (First seen). B1728 (entry 36): its
+ * "came back" line read whole (reportLines.mjs `cameBackAt`, one rule with watch.mjs and stability.mjs), never a close's why that says so.
+ */
 function foundAtOf(item, firstSeen) {
   const lines = item.sections?.get('History') ?? []
   for (let at = lines.length - 1; at >= 0; at -= 1) {
-    const back = lines[at].match(BACK_LINE)
-    const time = back === null ? Number.NaN : sinceMs(back[1])
+    const back = cameBackAt(lines[at])
+    const time = back === null ? Number.NaN : sinceMs(back)
     if (Number.isFinite(time)) return time
   }
   return firstSeen

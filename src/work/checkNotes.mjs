@@ -35,7 +35,7 @@
 // PURE: it reads the items' own fields only. It never imports resultCheck.mjs or qaTask.mjs, which read it.
 
 import { LINE_ENDS, agreedPoints, madeAtMs, owedPoints, sinceMs, valueOf } from './item.mjs'
-import { isReport, wordsOf } from './reportLines.mjs'
+import { isReport, roundOf, wordsOf } from './reportLines.mjs'
 
 /** The roles whose note can change a point of a step. */
 const MAY_CHANGE = ['main', 'advisor']
@@ -101,8 +101,11 @@ export function pairsOf(step) {
   return lines.flatMap((fail, place) => (place % 2 === 0 ? [{ fail, makes: lines[place + 1] }] : []))
 }
 
-/** How often the step's points were agreed: its "refined is ready" lines (0: they came with the step, as a fix's do). */
-export const agreedTimes = step => (step?.sections?.get('History') ?? []).filter(one => /^refined is ready(?:$| \()/.test(wordsOf(one))).length
+/**
+ * How often the step's points were agreed: its "refined is ready" lines, with or without a why (0: they came with the step, as a fix's do).
+ * B1714: the round words are reportLines.mjs `roundOf`'s.
+ */
+export const agreedTimes = step => (step?.sections?.get('History') ?? []).filter(one => roundOf(one)?.ready === true).length
 
 /**
  * Every line of the step's "What we build", in order: `{ text, stands, change }`. `stands` is the point a line stands for: in a pair

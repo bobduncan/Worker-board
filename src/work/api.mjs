@@ -21,7 +21,7 @@ import { isPlacedBefore } from './handOut.mjs'
 import { backStepsOf, handedBackOf } from '../clearOwed.mjs'
 import { logBranchName } from '../landing.mjs'
 import { waitBegin } from '../callTrace.mjs'
-import { blockersOpen, CLEARED, overlapsIn, touchesOf, waitIds, waitWords } from './guards.mjs'
+import { blockersOpen, CLEARED, overlapsIn, readyHold, touchesOf, waitIds, waitWords } from './guards.mjs'
 import { ASK_KINDS, HEAD_KEYS, INCIDENT_EVIDENCE_CHARS, LINE_ENDS, askFiledMs, fixFirst, isFix, newestReportOf, reportsOf, serializeItem, sinceMs, validateHead, valueOf } from './item.mjs'
 import { isAlike, joinTarget, stepOfAsk } from './askPlace.mjs'
 import { askStepOf } from './askStep.mjs'
@@ -36,42 +36,43 @@ import { acceptRefine, answerRefine } from './refineText.mjs'
 import { gamePageIn, gamePageLabel, localAddressIn, placesIn, playProblem } from '../places.mjs'
 import { DECIDED, GOAL_ID, NEEDS, UNDONE, decidedOf, isDailyNote, needsOf, undoneOf } from './dailyNote.mjs'
 import { HOW_MARK, openAsksOf as openAsksUnder, refineAsksOf as asksCounted } from './stepAsks.mjs'
-import { AGAIN_FAILED, AGAIN_START, endsRerun, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
+import { AGAIN_FAILED, AGAIN_START, endsRerun, isAgainFailed, isAgainStart, ACCEPT_OPTIONS, ACCEPT_VIA, acceptStandOf, acceptChoiceOf, NAME_THE_ASK, NOTES, TRIES_BEFORE_ANOTHER_WAY, WARNINGS_MARK, agreedPoints, acceptCardDue, acceptReading, answerReading, boardWarningsOf, chainTries, checkedOf, checkWhy, fewPointsWhy, fixesOf, fixPairs, fixesThrough, fixRootsOf, fixTitle, gitCheckPassed, isOwesRecorded, needsResultCheck, noTriedBefore, openFixesOf, parsePoints, resultCheckAtMs, resultCheckOf, resultCheckSummary, reportCheckFailedOf, reviewWaitOf, sameMiss, scoreWanted, SELF_CHECK, selfCheckLines, selfCheckMissOf, selfCheckOf, selfCheckRefused, selfCheckStands, selfCheckWanted, selfCheckWords, targetOf as standardTargetOf, triedBeforeWanted, warningLines, owesResultCheck, reportOwes, setRefine, withKeptLabel } from './resultCheck.mjs'
 import { NOTE_CHANGES, alikePoints, changesOf, changesSection, fixLines, followNotes, followedLines, followedOf, followedWords, mayChangePoints, notedWords, notesShown, readChanges, samePoint, speaksOfChange, withAnswer } from './checkNotes.mjs'
 import { barredFrom, buildersWithFixes, checkBarredOf, isQaTask, openQaTaskOf, qaModelEffort, qaTitle } from './qaTask.mjs'
 import { RECAP_ANSWERS, dueRecaps, isRecap, recapMadeSince } from './recap.mjs'
 import { RESULT_CHARS, checkLinesWarning, goalParts, recapParts } from './recapWords.mjs'
-import { isReport, isReportOrAsked, isSideNameOf, nameInLine, sideName, writerName } from './reportLines.mjs'
+import { CLAIM_WORDS, doneMoveAt, isReport, isReportOrAsked, isSideNameOf, moveOf, nameInLine, ownWordsOf, sideName, wordsOf as lineWordsOf, writerName, writerOf } from './reportLines.mjs'
 import { reportNoteLine, wordCut } from './reportNote.mjs'
-import { kindsNamed, noneForLook, parseStandard, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
+import { kindsNamed, noneForLook, parseStandard, STANDARD_CHARS, standardNoneRefused, standardOf, standardWanted } from './standard.mjs'
 import { EFFORTS, effortOf, modelOf, parseEffort, parseModel, withEffort, withModel } from './effort.mjs'
 import { appendHistory, nextId, oneRead, putBack, readActivitiesText, readItemFile, readStore, removeItem, writeActivities, writeItem } from './store.mjs'
 import { openNaming, renamedItem } from './names.mjs'
-import { readAutopilotClearedFile, readNamesFile, readObsoleteFile, readPartnerAnswersFile, readPauseFile, writeAutopilotClearedFile, writeNames, writeObsoleteFile, writePartnerAnswers, writePause } from './store.mjs'
+import { readAutopilotClearedFile, readLeavingFile, readNamesFile, readObsoleteFile, readPartnerAnswersFile, readPauseFile, writeAutopilotClearedFile, writeNames, writeObsoleteFile, writeLeaving, writePartnerAnswers, writePause } from './store.mjs'
 import { KEPT_WORDS, MOVED_WORDS, NON_BLOCKING_WORDS, REOPENED_WORDS, SHOWN_MS, UNDONE_WORDS, UNDO_ROUTE_LINE, addedCleared, clearedItem, parseAutopilotCleared, startedCleared, undoWords } from './autopilotCleared.mjs'
 import { checkWords, isLate, obsoletePointsOf, openItemsOf } from './obsolete.mjs'
 import { NOTE_LINE, PARTNER_ANSWER_MS, isDecidedForYou, isRoutedToPartner, routesToPartner, takenBackWords } from './partnerAnswers.mjs'
 import { noteCameDownWords, stillTrueLeaves, stillTrueStep } from './stillTrueRules.mjs'
-import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
+import { ASKS_NOTHING_WHY, isInNoBlock, HANDED_KEPT_WORDS, KEPT_LOOK_WORDS, PLACED_BY_LINK, RECAP_GOES_ON, REFINE_BACK_WORDS, SENT_BACK, TOOK_ADVICE, adviceAnswerOf, asksNothingOf, autopilotRoute, dropsStep, earlierCardWords, handOverOf, handedOnKeptWords, isRecapVerdictAsk, isSentBackLine, isTakenBack, putUnderWords, refineStaysPersonsOf, earlierOfCard, focusRecapPathOf, isAutopilotRouted, isBoardRoutedPerson, isExplicitPerson, isKeptLook, isOfRecapGoal, linksRecap, recapClosesAsk, recapGoneWords, recapRowNumberOf, recapVerdictWords, refineAdviceOf, routedAt, routedWords, rowNumberOfTitle, shortAnswer } from './autopilot.mjs'
 import { HELD, afterPause, checkpointLine, isHolding, pauseAnswer, pauseFacts, stampSecond } from './pause.mjs'
 import { LANDING_ASK_WHY, landingAskOf } from './landingAsk.mjs'
 import { BOOKKEEPING_DROP_WORDS } from './dropAsk.mjs'
 import { LANDED_KIND, landedByOwner, landedHistoryLine, landedWaitOf, landedWord } from './landedWait.mjs'
 import { IN_LINE_WORDS, WENT_LIVE_WORDS, inLineWords, itemFor, lineBuilderOf, stoppedWords, withGoOn, placeOf, readLine, returnedField, returnedWord, reviewWaitWords, updateLine, wentLiveWords, withChange, withHeld, withItem, withMoved, withoutItem } from './goliveLine.mjs'
 import { goFor, goWords, readGos, waitsGoWords } from './goliveGo.mjs'
-import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, waitReminder, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
+import { RECAP_AT_WORK, WAIT_ON_MINUTES, hourMinute as waitClock, WAIT_WORK_GAP_MINUTES, waitReminder, waitRenewedLine, waitStepProblem, waitWhatOf, waitWhoOf, waitWhoProblem, waitsOnLine, waitsOnOf } from './waitsOn.mjs'
 import { isAskedSide } from './sideWord.mjs'
 import { estimateAtOf, nextPlan, planMinutes, planOf, planText } from './stepPlan.mjs'
 import { askedForOf, takenAtOf, takenForLine } from './held.mjs'
 import { RETIRED_WATCH_RULES, TIMED_STATES, continuationOf, givenBackRefusal, goOnWords, putDownLine, putDownWords, retiredWords } from './holderTimers.mjs'
-import { ACTIVE, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
+import { ACTIVE, isNoBranch, parkWords, parkedAfter, putDownCheck, workingOnOther } from './parked.mjs'
 import { REMOVE_TOOL } from './worktrees.mjs'
 import { routingAction } from './routing/api.mjs'
+import { isRemovalOpen, lastStepAt, leavesWords, markOf, mayGet } from './leaving.mjs'
 import { CHANGES, GOAL_MAP, OFF_VIEW, PERSON, READS, ROLES, SERVER } from './actions.mjs'
 import { writeView } from './view.mjs'
 import { rowWordsOf, rowWordsText } from './rowWords.mjs'
 import { cutWords, groupOfStep } from '../goalGuard.mjs'
-import { HOLD_MINUTES, HOLD_ROUTE, heldAsksDue, heldFrom, holdHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
+import { HOLD_ROUTE, heldAsksDue, heldFrom, holdEndedHistory, holdHistory, holdLiftedHistory, holdLine, isHeld, notRecheckedLine, saysStillStands, stillStandsLine, wasReleased } from './askHold.mjs'
 import { offMsOf } from './handoverBoard.mjs'
 import { HOLDABLE, WITH_WORKER, heldBy, rethinkHolds, rethinkLine, rethinkWords, withHold, withoutHoldOf } from './rethink.mjs'
 import { topicOf } from './rethinkTopic.mjs'
@@ -503,8 +504,11 @@ function steady(body, w, chat) {
     .sort((a, b) => rank(a) - rank(b) || fixFirst(a, b) || byId(valueOf(a, 'Id'), valueOf(b, 'Id')))
   const all = [...told, ...mine]
   const open = openOf(chat, w)
-  if (all.length === 0) return { ok: true, result: { text: `Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
-  const text = `Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
+  // B1619: a leaving worker is told so first.
+  const leaving = markOf(w.store.leaving, chat, w.prefix)
+  const leaves = leaving === null ? '' : `You ${leavesWords(leaving).replace(/^leaves/, 'leave')} (the person's "Finish its task, then remove"): take nothing new; the board removes you once it is done.\n\n`
+  if (all.length === 0) return { ok: true, result: { text: `${leaves}Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
+  const text = `${leaves}Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
   return { ok: true, result: { text, items: all.map(item => valueOf(item, 'Id')), id: valueOf(all[0], 'Id'), open, changed: false } }
 }
 
@@ -668,6 +672,25 @@ const changed = (item, text = recordOf(item), more = {}) => ({ ok: true, result:
 /** B832: why a size cannot be used (null when it names minutes: "about 45 min", "2 hours", "1.5 h"). */
 const sizeProblem = (size, who = 'a size') => (sizeMinutes(size) === null ? `Give ${who} the board reads as minutes in "size" (about 45 min, about 2 hours), so every task shows a time.` : null)
 
+/**
+ * F143 (chat 1, 2026-12-07): `work take` on the holder's own step in progress. With no branch given (none, `-` and empty count as
+ * none, parked.mjs isNoBranch), or the one it names, it answers as before. A step with no branch records one made after the take (one
+ * History line), so F74 can put it down at its next checkpoint; a step on another branch refuses. Nothing else changes: no move, no
+ * Taken for, no plan reset.
+ */
+async function lateBranch(item, text, branch, w) {
+  const id = valueOf(item, 'Id')
+  const now = valueOf(item, 'Branch')
+  const unchanged = { ok: true, result: { id, text: recordOf(item), title: valueOf(item, 'Title'), changed: false } }
+  if (isNoBranch(branch) || branch === now) return unchanged
+  if (!/^[\w./-]+$/.test(branch)) return refuse(400, 'A branch is a name such as b12-the-strip.')
+  if (!isNoBranch(now)) return refuse(409, `${id} is on ${now}`)
+  const recorded = said(put(copy(item), 'Branch', branch), w, `branch ${branch} recorded`)
+  const done = await save(ordered(recorded), text, w)
+  const next = `${id} is on ${branch} now. Push it, then write work step ${id} commit <hash> next <words> again: a step blocked by another is put down at that checkpoint.`
+  return done.ok ? changed(ordered(recorded), `${recordOf(ordered(recorded))}\n${next}`, { title: valueOf(recorded, 'Title') }) : done
+}
+
 /** Takes a step: queued for this chat (the board moves it to taken), or taken; then in progress, and the branch. */
 async function take(body, w) {
   const found = await load(body.id, w, { kind: ['step'] })
@@ -681,15 +704,22 @@ async function take(body, w) {
   // Signals change 3: a step the board gave back from this worker is not its to take, until it is given to it again.
   const givenBack = givenBackRefusal(item, w.who, w.prefix)
   if (givenBack !== null) return refuse(409, givenBack)
+  // B1619 (chat 1's review, finding 90): a leaving worker takes nothing new, before the claim branch: only its last step and the fix rounds
+  // of it (leaving.mjs `mayGet`); its own step under way (F143's late branch) is its own already.
+  const isOwnUnderWay = ['taken', 'in progress'].includes(state) && owner !== null && isOwner(item, w.who, w.prefix)
+  // While leaving.json can't be read, a claim (a step nobody owns) is refused; a step already queued for or held by this chat goes on.
+  if ((w.store.leaving?.broken ?? null) !== null && !isOwnUnderWay && !(owner !== null && isOwner(item, w.who, w.prefix))) return refuse(409, `${id}: its leave marks can't be read (${w.store.leaving.broken}): mend leaving.json first.`)
+  const leaves = isOwnUnderWay ? null : leavingRefusal(w.who, item, w)
+  if (leaves !== null) return refuse(409, `${id}: ${leaves}.`)
   if (HELD.includes(state) && owner !== null && !isOwner(item, w.who, w.prefix)) return refuse(409, `${id}: ${owner} holds it (${state}).`)
-  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return { ok: true, result: { id, text: recordOf(item), title: valueOf(item, 'Title'), changed: false } }
+  if (state === 'in progress' && isOwner(item, w.who, w.prefix)) return lateBranch(item, found.text, line(body.branch, 120), w)
   // Review 2: a step the backlog showed in progress without naming its worker is the first taker's.
   // B832 (the person, 2026-10-31: no time on a card): a step is taken with the time left for the whole step, in minutes.
   const minutes = planMinutes(body.minutes)
   if (!(state === 'in progress' && owner === null) && minutes === null) return refuse(400, `${id}: say how long it takes: "minutes" is the time left for the whole step (1 to 1440), e.g. work take ${id} minutes 45.`)
   if (state === 'in progress' && owner === null) {
     // Signals change 7 (B914): a claim that names its minutes keeps them as the take's fixed record too.
-    const claimed = ordered(said(put(put(copy(item), 'Owner', w.who), 'Taken for', minutes === null ? null : takenForLine(minutes)), w, 'claimed (in progress)'))
+    const claimed = ordered(said(put(put(copy(item), 'Owner', w.who), 'Taken for', minutes === null ? null : takenForLine(minutes)), w, CLAIM_WORDS))
     const done = await save(claimed, found.text, w)
     return done.ok ? changed(claimed, undefined, { title: valueOf(claimed, 'Title') }) : done
   }
@@ -763,6 +793,9 @@ async function step(body, w) {
   const estimate = mayAsk ? estimateAskOf(found.item, w) : null
   const asked = item => (estimate === null ? item : appendHistory(item, 'server', estimate.line, w.now))
   const asks = estimate !== null ? estimate.words : mayAsk && isCheckpoint ? minutesAsk(id) : ''
+  // F137 round 2: a work step never ends a wait; past its grace it must say `on=<who>` (the wait then stays as it is) or be refused.
+  const waitProblem = waitStepProblem({ item: found.item, wait: waitsOnOf(found.item), on: body.on, now: w.now, holding: isHolding(w.store.pause ?? null), id, same: (a, b) => plain(a, w.prefix) === plain(b, w.prefix) })
+  if (waitProblem !== null) return refuse(409, waitProblem)
   if (!isPlan) {
     const item = ordered(asked(said(put(copy(found.item), 'Checkpoint', checkpointLine({ ...checkpoint, now: w.now })), w, `checkpoint ${checkpoint.commit} · ${checkpoint.next}`)))
     const done = await save(item, found.text, w)
@@ -848,6 +881,9 @@ const NO_PUT_DOWN = { done: false, words: '' }
 async function putDownWaiting(item, w) {
   const id = valueOf(item, 'Id')
   if (!TIMED_STATES.includes(stateOf(item)) || valueOf(item, 'Owner') === null || !isOwner(item, w.who, w.prefix)) return NO_PUT_DOWN
+  // B1619: a leaving worker's waiting step stays with it (no put-down): it would only get new work it may not take; nor while the marks
+  // can't be read (the hand-out holds then anyway).
+  if (markOf(w.store.leaving, w.who, w.prefix) !== null || (w.store.leaving?.broken ?? null) !== null) return NO_PUT_DOWN
   // The one judgement (parked.mjs `putDownCheck`): the record, its writer (the holder's own), the go-live words, the landing lock, a fresh checkpoint.
   // The landing lock unreadable: not known whether a landing runs: no put-down this time (chat 1's re-check: catch its errors).
   let landing = null
@@ -859,7 +895,9 @@ async function putDownWaiting(item, w) {
     }
   }
   const check = putDownCheck(item, w.store.items, { who: w.who, prefix: w.prefix, landing })
-  if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
+  // F143: a step with no branch is told how to record the one it made since its take.
+  const record = isNoBranch(valueOf(item, 'Branch')) ? ` (it has none yet: record yours with work take ${id} branch=<name>)` : ''
+  if (!check.ok) return { done: false, words: check.why === 'checkpoint' ? ` It stays yours until your checkpoint is in: push the branch${record} and write work step ${id} commit <hash> next <words> (a checkpoint written after this record); then the board puts it down and you get new work.` : '' }
   // Chat 1's re-check: the commit must be KNOWN to be on the remote (the next worker fetches the branch): the server answers from git before the
   // call enters the store's queue (`isPushed`, server.mjs `pushedAheadOf`); no answer, or none to ask, counts as not pushed: the step stays.
   const pushed = typeof w.isPushed === 'function' ? await Promise.resolve().then(() => w.isPushed({ branch: check.branch, commit: check.commit })).catch(() => null) : null
@@ -925,6 +963,91 @@ async function pauseWrite(body, w) {
   const done = await writePause(w.dir, record, w.fs, { expected: now.text })
   if (!done.ok) return refuse(/could not be written/.test(done.why) ? 500 : 409, `${done.why}; try again.`)
   return { ok: true, result: { text: `The pause state is ${to} since ${stamp(w.now).slice(11)}.`, pause: record, changed: true } }
+}
+
+/**
+ * B1619 (the person, 2026-11-30: "worker 7,8,9,10 need to finish their current work but dont pick up new things so i can remove them"):
+ * the person's "Finish its task, then remove" (`leave-after`, from Remove's warning or the limit box, `origin` button or limit). In the
+ * store's one queue, the mark is written FIRST (leaving.json, leaving.mjs): its last step is the step it holds, else in the go-live line,
+ * else in review with a check owed or back with it (`lastStepAt`; a take that came first makes that step the last one). Then a step given
+ * to it and not taken goes back to the list, and every step pinned to it is unpinned, each with a History line. A worker that holds no
+ * step is refused: Remove takes it out at once. A leaving.json that can't be read is never written over.
+ */
+async function leaveAfter(body, w) {
+  const named = chatName(line(body.chat, 80), w)
+  const chat = named.name
+  if (chat === '') return refuse(400, 'Name the worker: chat <name>.')
+  if (w.roleOf !== undefined && (w.roleOf(chat) ?? null) !== 'worker') return refuse(409, `${chat} is no worker of the list.`)
+  const file = await readLeavingFile(w.dir, w.fs)
+  if (file.record.broken !== null) return refuse(409, `${file.record.broken}: mend or remove the file first; nothing was written.`)
+  const was = markOf(file.record, chat, w.prefix)
+  if (was !== null) return { ok: true, result: { text: `${chat} ${leavesWords(was)} already.`, mark: was, changed: false } }
+  const lastStep = lastStepAt(w.store.items, chat, w.prefix)
+  if (lastStep === null) return refuse(409, `${chat} holds no step: remove it at once instead.`)
+  const appSession = typeof body.appSession === 'string' && /^local_[\w-]{1,80}$/.test(body.appSession) ? body.appSession : null
+  const mark = { chat, lastStep, at: w.now, by: w.role, origin: body.origin === 'limit' ? 'limit' : 'button', appSession, filed: null }
+  const written = await writeLeaving(w.dir, [...file.record.marks, mark], w.fs, { expected: file.text })
+  if (!written.ok) return refuse(/could not be written/.test(written.why) ? 500 : 409, `${written.why}; try again.`)
+  const back = []
+  const unpinned = []
+  const failed = []
+  const isPinnedTo = item => valueOf(item, 'Pinned') !== null && plain(valueOf(item, 'Pinned'), w.prefix) === plain(chat, w.prefix)
+  // Only the steps given or pinned to it are loaded (rename's openNaming pattern); each is checked again on its loaded text.
+  const given = item => kindOf(item) === 'step' && valueOf(item, 'Id') !== lastStep && ((stateOf(item) === 'queued' && isOwner(item, chat, w.prefix)) || (['new', 'refined'].includes(stateOf(item)) && isPinnedTo(item)))
+  for (const id of [...w.store.items.values()].filter(given).map(item => valueOf(item, 'Id'))) {
+    const found = await load(id, w, { kind: ['step'] })
+    if (!found.ok) {
+      failed.push(id)
+      continue
+    }
+    if (stateOf(found.item) === 'queued' && isOwner(found.item, chat, w.prefix)) {
+      const moved = move(found.item, 'refined', 'server', w, flowCtx(w, [found.item]), ` (back on the list: ${chat} leaves after ${lastStep})`)
+      if (!moved.ok) {
+        failed.push(id)
+        continue
+      }
+      // Chat 1's review, finding 4: a step given to it that was pinned to it goes back unpinned, or nobody would get it.
+      const wasPinned = isPinnedTo(found.item)
+      let next = put(put(moved.item, 'Owner', null), 'Waits on', null)
+      if (wasPinned) next = said(put(next, 'Pinned', null), w, `unpinned from ${chat}: it leaves after ${lastStep}`)
+      const done = await save(ordered(next), found.text, w)
+      if (!done.ok) failed.push(id)
+      else {
+        back.push(id)
+        if (wasPinned) unpinned.push(id)
+      }
+    } else if (['new', 'refined'].includes(stateOf(found.item)) && isPinnedTo(found.item)) {
+      const done = await save(ordered(said(put(copy(found.item), 'Pinned', null), w, `unpinned from ${chat}: it leaves after ${lastStep}`)), found.text, w)
+      if (done.ok) unpinned.push(id)
+      else failed.push(id)
+    }
+  }
+  const more = [back.length === 0 ? '' : ` Back on the list: ${back.join(', ')}.`, unpinned.length === 0 ? '' : ` Unpinned: ${unpinned.join(', ')}.`, failed.length === 0 ? '' : ` Not moved: ${failed.join(', ')}: try again.`].join('')
+  return { ok: true, result: { text: `${chat} ${leavesWords(mark)}: it gets nothing new.${more}`, mark, back, unpinned, failed, changed: true } }
+}
+
+/**
+ * B1619: the end of a mark. `leave-undo` (the person's Undo: the server closes a filed word first, server.mjs), and `leave-end` (the
+ * board: its leave came, `why`), both by the chat's name; `leave-filed` (the board) keeps the id and time of the remove word it filed, for
+ * the row. Never over a leaving.json that can't be read.
+ */
+async function leaveChange(body, w) {
+  const file = await readLeavingFile(w.dir, w.fs)
+  if (file.record.broken !== null) return refuse(409, `${file.record.broken}: nothing was written.`)
+  const name = line(body.chat, 80)
+  const mark = markOf(file.record, name, w.prefix)
+  if (mark === null) return { ok: true, result: { text: `${name || 'That chat'} is not marked to leave.`, changed: false } }
+  const others = file.record.marks.filter(one => one !== mark)
+  if (w.action === 'leave-filed') {
+    const id = line(body.word, 80)
+    if (id === '') return refuse(400, 'Name the remove word: word <id>.')
+    const written = await writeLeaving(w.dir, [...others, { ...mark, filed: { id, at: w.now } }], w.fs, { expected: file.text })
+    return written.ok ? { ok: true, result: { text: `${mark.chat}: its remove word ${id} is filed.`, changed: true } } : refuse(409, `${written.why}; try again.`)
+  }
+  const written = await writeLeaving(w.dir, others, w.fs, { expected: file.text })
+  if (!written.ok) return refuse(409, `${written.why}; try again.`)
+  const why = w.action === 'leave-undo' ? 'kept by your Undo: it stays and gets work again' : line(body.why, 200) || 'its leave came'
+  return { ok: true, result: { text: `${mark.chat} is no longer marked to leave (${why}).`, mark, changed: true } }
 }
 
 /** B299: a picture's name in a few words: its file's name without the folder and the extension. */
@@ -1114,7 +1237,7 @@ async function ask(body, w, { alone = false } = {}) {
   const page = play === '' ? gamePageIn(asked) : null
   if (page !== null) {
     const branch = isAlone ? null : valueOf(of.item, 'Branch')
-    play = `${typeof branch === 'string' && /^[\w][\w./-]{0,120}$/.test(branch) && !branch.includes('..') && branch !== 'none' ? branch : 'main'}&page=${page}`
+    play = `${typeof branch === 'string' && /^[\w][\w./-]{0,120}$/.test(branch) && !branch.includes('..') && !isNoBranch(branch) ? branch : 'main'}&page=${page}`
   }
   // An address the board cannot turn into a link, with no play and no picture: said to the worker, nothing refused.
   const unlinked = ['do', 'look'].includes(kind) && play === '' && pictures.length === 0 ? localAddressIn(asked) : null
@@ -1332,11 +1455,15 @@ function pictureStepOf(pictures, folder) {
  * T20.1: whether the chat holds the step (its owner, or the worker that checks it) or held it (its History has a take by the chat, and
  * nobody else owns it now: an ask under a step another chat holds is refused as it always was).
  */
+// B1714 (entry 2 of logs/b1642-other-patterns.md): a take is the chat's own move to or from taken (reportLines.mjs `moveOf`: "queued →
+// taken", "taken → in progress"), never the word "taken" anywhere in its line ("hand-taken branch" in a checkpoint). Failing would look
+// like: a chat that never took the step files an ask under it once nobody owns it, or a chat that took it is refused.
 function heldByChat(step, w) {
   if (valueOf(step, 'Owner') !== null) return isOwner(step, w.who, w.prefix) || isCheckerOf(step, w)
   return (step.sections.get('History') ?? []).some(one => {
-    const took = one.match(/^-\s+\d{4}-\d\d-\d\d \d\d:\d\d (.+?): .*\btaken\b/)
-    return took !== null && plain(took[1], w.prefix) === plain(w.who, w.prefix)
+    const move = moveOf(one)
+    const who = writerOf(one)
+    return move !== null && (move.to === 'taken' || move.from === 'taken') && who !== null && plain(who, w.prefix) === plain(w.who, w.prefix)
   })
 }
 
@@ -1803,7 +1930,7 @@ async function releaseHold(found, w, { stillStands = null, since = '' } = {}) {
   put(item, 'Filed', String(w.now))
   const route = stillStands === null ? notRecheckedLine(chat, since || held?.minute || '?') : stillStandsLine(now, stillStands)
   item.sections.set('Route', [...(item.sections.get('Route') ?? []), route])
-  const history = stillStands === null ? `hold ended: ${chat} did not re-check it in ${HOLD_MINUTES} minutes of the board's running time` : `hold lifted: ${chat} says it still stands`
+  const history = stillStands === null ? holdEndedHistory(chat) : holdLiftedHistory(chat)
   const done = await save(ordered(said(item, w, history)), found.text, w)
   return done.ok ? { ok: true, item } : done
 }
@@ -2466,7 +2593,8 @@ async function refineByAdvice(stepId, asks, w) {
   const found = await load(stepId, w, { kind: ['step'] })
   if (!found.ok || CLOSED_STEP.includes(stateOf(found.item))) return null
   const questions = blockQuestions(found.item)
-  const sentBefore = (found.item.sections.get('History') ?? []).some(one => one.includes(SENT_BACK))
+  // B1715 (entry 24): the board's own line, by its first words (autopilot.mjs `isSentBackLine`), never a quote.
+  const sentBefore = (found.item.sections.get('History') ?? []).some(isSentBackLine)
   const took = []
   let back = false
   for (const ask of asks) {
@@ -3182,8 +3310,14 @@ const LINE_CLOSED = ['done', 'dropped']
 export const lineSwitchOf = (workDir, read = readStore) => async () => lineIsOn(await read(workDir))
 /** chat 1's go as quoted: its words and its time (HH:MM). */
 const GO_TIME = /\b\d{1,2}:\d{2}\b/
-const INTO_LINE_AT = new RegExp(`: ${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d)`)
-const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => INTO_LINE_AT.exec(String(one))?.[1]).filter(Boolean).at(-1) ?? '')
+/**
+ * B1715 (entry 17): when the step went into the go-live line, from the line its worker's `line` call writes ("In the go-live line since
+ * <minute> (go: <chat 1's go words>; place <n>)", goliveLine.mjs `inLineWords`), read from the start of its words to their end
+ * (reportLines.mjs `ownWordsOf`); never the words quoted in a checkpoint, a hold or a why. Failing would look like: a quote gives
+ * another time for how long the step waited in the line; or a real entry's time not seen.
+ */
+const INTO_LINE_AT = new RegExp(`^${IN_LINE_WORDS} (\\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d) \\(go: .*; place \\d+\\)$`)
+export const inLineSince = item => sinceMs((item.sections.get('History') ?? []).map(one => ownWordsOf(one, INTO_LINE_AT)?.[1]).filter(Boolean).at(-1) ?? '')
 
 /**
  * P3: the builder puts its reviewed board branch in the go-live line (`id`, `branch`, `head`, `go`: chat 1's go words and time, and
@@ -3204,7 +3338,7 @@ async function lineUp(body, w) {
   if (!pre.ok) return pre
   const { id } = pre
   const branch = line(body.branch, 120) || (valueOf(found.item, 'Branch') ?? '')
-  if (branch === '' || branch.toLowerCase() === 'none') return refuse(400, `Name ${id}'s board branch in "branch".`)
+  if (isNoBranch(branch)) return refuse(400, `Name ${id}'s board branch in "branch".`)
   if (!/^[A-Za-z0-9._][A-Za-z0-9._/-]*$/.test(branch)) return refuse(400, `"${branch}" is no branch name the line can land.`)
   const head = line(body.head ?? body.commit, 60).toLowerCase()
   if (!/^[0-9a-f]{7,40}$/.test(head)) return refuse(400, `Name the head of ${branch} you pushed in "head" (its commit hash, 7 to 40 characters).`)
@@ -3499,15 +3633,19 @@ function lastReport(item) {
 /** The actions of a chat's work call whose `wake`s the server sends after its answer (server.mjs `bridgeWorkOnce`). */
 export const WAKES_AFTER = new Set(['partner-answer', 'escalate', 'words'])
 
-const CUT_LINE = / server: result cut: (\d+) characters\b/
+/** B1714 (entry 7): the words of the board's own cut line ("result cut: 2400 characters, the first 2000 kept"), by "server" (`cutOf`). */
+const CUT_WORDS = /^result cut: (\d+) characters(?:$|, )/
+const cutOf = line => (writerOf(line) === 'server' ? CUT_WORDS.exec(lineWordsOf(line)) : null)
 /**
  * 2026-10-25: `{ cut }`, how many characters the step's last report (reportLines.mjs `isReport`) had before the board cut it at its
  * limit; `{}` when it was not cut. Were free words to count (B1642), a checkpoint after the cut would hide it from a check run again.
+ * B1714 (entry 7): only the board's own cut line counts (`cutOf`), never one a checkpoint or a hold quotes: else a check run again
+ * warns of a cut that was not made, or gives another length.
  */
 function cutField(item) {
   const history = (item.sections.get('History') ?? []).map(String)
   const from = history.findLastIndex(one => isReport(one))
-  const found = history.slice(from + 1).map(one => CUT_LINE.exec(one)).filter(Boolean).at(-1)
+  const found = history.slice(from + 1).map(cutOf).filter(Boolean).at(-1)
   return found === undefined ? {} : { cut: Number(found[1]) }
 }
 
@@ -3530,7 +3668,12 @@ export const STUCK_CHECK_MS = 2 * 60_000
 const CHECK_LINE = /^- (\d{4}-\d\d-\d\d \d\d:\d\d) server: check (passed|failed|pending)\b/
 /** B404: how often a stuck check is run again after one report; then it waits for the person's Check again. */
 export const STUCK_RETRIES = 3
-const RUN_AGAIN = / server: check run again: it stood on check pending\b/
+/**
+ * B1714 (entry 8): the words with which the board runs a stuck check again (`recheckStuck`), counted by "server" only and whole
+ * (`isRunAgain`): a checkpoint that quotes them counts as no run, so a stuck check does not wait for the person sooner.
+ */
+const RUN_AGAIN = 'check run again: it stood on check pending for more than 2 minutes'
+const isRunAgain = line => writerOf(line) === 'server' && lineWordsOf(line).trimEnd() === RUN_AGAIN
 /**
  * B404: the steps in review whose board check has stood on "check pending" for more than STUCK_CHECK_MS (a restart
  * seconds after a report ends the check that ran), by id. `skip`: the ids whose check runs now. Its runs again are counted from the
@@ -3542,11 +3685,12 @@ export function stuckChecks(items, now, skip = new Set()) {
     .filter(item => {
       const lines = (item.sections.get('History') ?? []).map(one => String(one).trim())
       // P2: the start of the board's own re-run stands for a pending check until its failure is written (a pass is a check line).
-      const last = lines.map(one => CHECK_LINE.exec(one) ?? (one.includes(` server: ${AGAIN_START}`) ? [one, one.slice(2, 18), 'pending'] : one.includes(` server: ${AGAIN_FAILED}`) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
+      // B1714 (entry 9): the board's own re-run lines only (resultCheck.mjs `isAgainStart`, `isAgainFailed`), never one a line quotes.
+      const last = lines.map(one => CHECK_LINE.exec(one) ?? (isAgainStart(one) ? [one, one.slice(2, 18), 'pending'] : isAgainFailed(one) ? [one, one.slice(2, 18), 'failed'] : null)).filter(Boolean).at(-1)
       if (last === undefined || last[2] !== 'pending' || !(now - sinceMs(last[1]) > STUCK_CHECK_MS)) return false
       const history = (item.sections.get('History') ?? []).map(String)
       const from = history.findLastIndex(one => isReportOrAsked(one))
-      return history.slice(from + 1).filter(one => RUN_AGAIN.test(one)).length < STUCK_RETRIES
+      return history.slice(from + 1).filter(isRunAgain).length < STUCK_RETRIES
     }).map(item => valueOf(item, 'Id')).sort(byId)
 }
 
@@ -3557,7 +3701,7 @@ async function recheckStuck(body, w) {
   for (const id of stuckChecks(w.store.items.values(), w.now, skip)) {
     const found = await load(id, w, { kind: ['step'] })
     if (!found.ok) continue
-    const item = appendHistory(said(found.item, w, 'check run again: it stood on check pending for more than 2 minutes'), 'server', 'check pending', w.now)
+    const item = appendHistory(said(found.item, w, RUN_AGAIN), 'server', 'check pending', w.now)
     const done = await save(item, found.text, w)
     if (done.ok) checks.push({ id, branch: valueOf(item, 'Branch'), ...lastReport(item), touches: touchesLines(item) })
   }
@@ -4174,7 +4318,10 @@ async function blockOn(body, w, isBlock) {
   if (isSame && waits === null) {
     // F74: a retried block that changes nothing may still put the step down (its checkpoint came since).
     const putDown = isBlock ? await putDownWaiting(found.item, w) : NO_PUT_DOWN
-    return putDown.done ? putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w) : { ok: true, result: { id, text: `${recordOf(found.item)}${putDown.words === '' ? '' : `\n${putDown.words.trim()}`}`, changed: false } }
+    if (putDown.done) return putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w)
+    // B1692: an unblock that clears nothing says so, never the record.
+    if (!isBlock) return { ok: true, result: { id, text: `${standsWords(found.item, w)}\nNot blocked by ${on}: nothing to clear.`, changed: false } }
+    return { ok: true, result: { id, text: `${recordOf(found.item)}${putDown.words === '' ? '' : `\n${putDown.words.trim()}`}`, changed: false } }
   }
   let item = copy(found.item)
   if (!isSame) item = said(put(item, 'Blocked by', after.join(' and ')), w, `${isBlock ? 'blocked by' : 'no longer blocked by'} ${on}${serverWhy(body, w)}`)
@@ -4184,6 +4331,8 @@ async function blockOn(body, w, isBlock) {
   // F74: the holder's own record of a blocker, with its checkpoint in: the board puts the step down (`putDownWaiting`).
   const putDown = isBlock ? await putDownWaiting(ordered(item), w) : NO_PUT_DOWN
   if (putDown.done) return putDownAnswer(id, `${id} blocked by ${on}.`, putDown.words, w)
+  // B1692: unblock answers in a few lines (what holds the step now, what it cleared), never the record.
+  if (!isBlock) return changed(ordered(item), [standsWords(ordered(item), w), ...(isSame ? [] : [`No longer blocked by ${on}.`]), ...(waits === null ? [] : [`No longer waits for: ${waits}.`])].join('\n'))
   return changed(ordered(item), putDown.words === '' ? undefined : `${id} ${isBlock ? 'blocked by' : 'no longer blocked by'} ${on}.${putDown.words}`)
 }
 
@@ -4216,7 +4365,11 @@ async function waitOn(found, on, w, isBlock, body) {
     // a side chat a new why is a new wait with a fresh clock (and so one new word, work/sideWord.mjs); waits on board chats stay as they were.
     const newWhy = isAskedSide(on) && String(body.why ?? '').trim() !== '' && waitWhatOf(body.why).toLowerCase() !== standing?.what.toLowerCase()
     if (standing !== null && plain(standing.who, w.prefix) === plain(on, w.prefix) && !newWhy) {
-      return { ok: true, result: { id, text: `${id} waits on ${standing.who} since ${waitClock(standing.since)} already (${standing.what}): the record stands; work unblock ${id} once it answered.`, changed: false } }
+      // F137 round 2: the same who again renews the grace (a History line), never the since: the Late and the landing wait stand.
+      const renewed = ordered(said(copy(found.item), w, waitRenewedLine(standing.who)))
+      const kept = await save(renewed, found.text, w)
+      if (!kept.ok) return kept
+      return changed(renewed, `${id} waits on ${standing.who} since ${waitClock(standing.since)} already (${standing.what}): the record stands, its ${WAIT_WORK_GAP_MINUTES} min grace for a work step starts anew; work unblock ${id} once it answered.`)
     }
     // A new why on the same chat keeps that chat's name as the record wrote it.
     if (standing !== null && plain(standing.who, w.prefix) === plain(on, w.prefix)) on = standing.who
@@ -4318,7 +4471,7 @@ async function clearWaits(found, w) {
   const left = isPerson || rethink.length === 0 ? null : rethink.join('; ')
   const item = said(put(copy(found.item), 'Waits for', left), w, `no longer waits for: ${gone}`)
   const done = await save(ordered(item), found.text, w)
-  return done.ok ? changed(ordered(item)) : done
+  return done.ok ? changed(ordered(item), `${standsWords(ordered(item), w)}\nNo longer waits for: ${gone}.`) : done
 }
 
 /**
@@ -4383,7 +4536,7 @@ async function make(call, w) {
     problem: null,
   }), w, of === '' ? 'made' : `made, the next try of ${of}`)
   // B856: a step made with a picture (not from a how, whose block holds its own) keeps it as its Picture, shown in its window.
-  const picture = body.what === undefined ? line(body.picture, 200) : ''
+  const picture = body.what === undefined ? line(body.picture, ROUND_LIMITS.picture) : ''
   if (picture !== '') item.sections.set('Picture', [withId(picture)])
   if (priority.fix) item = ordered(markedFix(item, w))
   if (standard !== null) item.sections.set('Standard', [standard.line])
@@ -4415,7 +4568,8 @@ async function make(call, w) {
  */
 function withStandard(body) {
   if (body.standard !== undefined || body.what === undefined) return body
-  const all = lines(body.what, 300, { perEntry: true })
+  // B1692: uncut, so the one call (`refine` with `what`) can refuse a line over 300 characters (cutsOf); `refined` cuts it as before.
+  const all = lines(body.what, Infinity, { perEntry: true })
   const at = all.findIndex(one => /^(?:[-*]\s+)?Standard:\s*\S/i.test(one.trim()))
   if (at < 0) return body
   return { ...body, standard: all[at].trim().replace(/^(?:[-*]\s+)?Standard:\s*/i, ''), what: all.filter((one, index) => index !== at) }
@@ -4472,6 +4626,10 @@ async function pin(body, w) {
   const role = w.roleOf?.(chat) ?? null
   if (role === 'helper') return refuse(409, helperNoTask(chat))
   if (role !== 'worker') return refuse(409, `${chat} is no worker of the list: a task is pinned to a worker.`)
+  // B1619: never to a worker that leaves after its last step; nor while the marks can't be read.
+  if ((w.store.leaving?.broken ?? null) !== null) return refuse(409, `${w.store.leaving.broken}: mend it first; nothing was pinned.`)
+  const leaving = markOf(w.store.leaving, chat, w.prefix)
+  if (leaving !== null) return refuse(409, `${chat} ${leavesWords(leaving)}: no task is pinned to it.`)
   // T9.1.1: a Quality Assurance task is never pinned to a chat that built the step it checks (or a fix of it): the give would refuse it.
   if (isQaTask(found.item) && barredFrom(found.item, w.store.items).some(name => plain(name, w.prefix) === plain(chat, w.prefix))) {
     return refuse(409, `${id} is a Quality Assurance task: ${chat} built ${valueOf(found.item, 'Checks')} (or a fix of it), so it is not pinned to ${chat}.`)
@@ -5037,12 +5195,12 @@ const withMark = item => {
 function howBlock(body, goal, w, standard = null, effort = null, model = null) {
   if (w.role !== 'advisor') return refuse(403, 'Only the partner makes a step refined at once, from the how the person agreed.')
   if (goal === '') return refuse(400, 'A step from the agreed how names its goal in "goal" (G17).')
-  const summary = line(body.summary, 600)
+  const summary = line(body.summary, ROUND_LIMITS.summary)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, ROUND_LIMITS.what, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
-  const picture = line(body.picture, 200)
-  const size = line(body.size, 40).replace(/^about\s+/i, '')
+  const picture = line(body.picture, ROUND_LIMITS.picture)
+  const size = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
   const unsized = sizeProblem(size)
   if (unsized !== null) return refuse(400, unsized)
   const block = [
@@ -5094,24 +5252,39 @@ function checkerWords(item, w) {
 
 /**
  * The Advisor's refine: the block in today's form (round, summary, picture, goal, size, questions); Refined: open. B468:
- * with its effort, given now or in an earlier round; model per step: and its model.
+ * with its effort, given now or in an earlier round; model per step: and its model. B1692: with `what` (and no questions) it is
+ * also made ready (`readyOnto`), in the same save: Refined: ready, or nothing written. Its answer is short (`standsWords`).
  */
 async function refine(call, w) {
-  const body = withModel(withEffort(call))
+  // B1692: the one call is this round as `refine` writes it without `what`, then its ready form as `refined` writes it with
+  // `what` (`ready`: the call with the Standard, Effort and Model lines of what read): one file, the same byte for byte.
+  const isWhole = lines(call.what).length > 0
+  const body = withModel(withEffort(isWhole ? { ...call, what: undefined } : call))
+  const ready = isWhole ? withModel(withEffort(withStandard(call))) : null
   const found = await load(body.id, w, { kind: ['step'] })
   if (!found.ok) return found
   const reported = refineRefused(found.item, w)
   if (reported !== null) return reported
-  const summary = line(body.summary, 600)
+  const summary = line(body.summary, ROUND_LIMITS.summary)
   if (summary === '') return refuse(400, 'Give the summary in "summary".')
-  const picture = line(body.picture, 200)
+  const picture = line(body.picture, ROUND_LIMITS.picture)
   const goal = line(body.goal, 20)
   if (goal !== '' && !/^G\d+$/.test(goal)) return refuse(400, 'A goal is named by its id (G17).')
-  const size = line(body.size, 40).replace(/^about\s+/i, '')
-  const questions = lines(body.questions, 600, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
+  const size = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
+  const questions = lines(body.questions, ROUND_LIMITS.questions, { perEntry: true }).map(one => one.replace(/^[-*]\s+/, '').trim())
   // B462: each question is an ask, so it leads with an ask's short title.
   const long = questions.findIndex(one => refineQuestionProblem(one) !== null)
   if (long >= 0) return refuse(400, `Question ${long + 1} ${refineQuestionProblem(questions[long])}`)
+  if (isWhole) {
+    if (questions.length > 0) return refuse(400, 'A round with questions is not ready: leave out "what" (or the questions). Nothing changed.')
+    // The Advisor's addition: a ready step may go to a worker within seconds, so a text over its limit is refused, never cut.
+    const cuts = [...cutsOf(call, body, ['summary', 'picture', 'size']), ...cutsOf(call, ready, ['standard', 'what'])]
+    const notText = cuts.filter(one => / is not text /.test(one)).map(one => one.replace(/ is not text and was left out$/, ''))
+    if (notText.length > 0) return refuse(400, `Not text: ${notText.join(', ')}. Nothing changed.`)
+    if (cuts.length > 0) return refuse(400, `Too long: ${cuts.join('; ')}. Nothing changed.`)
+    const words = rowWordsBlock(found.item, w)
+    if (words !== '') return refuse(409, `${body.id} goes in two calls (refine, then refined), so you read the person's earlier words first. Nothing changed.${words}`)
+  }
   // B354: the standard given, else the one the step had.
   const given = body.standard === undefined ? null : parseStandard(body.standard, w.kinds)
   if (given !== null && !given.ok) return refuse(400, given.why)
@@ -5120,6 +5293,7 @@ async function refine(call, w) {
   const effort = parseEffort(body.effort)
   if (effort !== null && !effort.ok) return refuse(400, effort.why)
   const effortLine = liftEffortLine(effort?.line ?? effortLineOf(found.item), guarded)
+  const raised = effortLine !== (effort?.line ?? effortLineOf(found.item)) ? effortLine : null
   const model = parseModel(body.model)
   if (model !== null && !model.ok) return refuse(400, model.why)
   const modelLine = liftModelLine(model?.line ?? modelLineOf(found.item), guarded)
@@ -5144,19 +5318,41 @@ async function refine(call, w) {
   item.sections.set('Context', withMark(found.item))
   put(item, 'Refined', 'open')
   if (goal !== '') put(item, 'Goal', goal)
-  const next = ordered(said(item, w, `refined, round ${round}`))
+  let next = ordered(said(item, w, `refined, round ${round}`))
+  let readyRaised = null
+  if (isWhole) {
+    // B1692: the one call. The ready part reads this item, with its new round (a how's mark is gone from it), never the stored one;
+    // the open questions of the step's own earlier round do not stop it: this round replaces them, and they are withdrawn after the save.
+    const id = valueOf(next, 'Id')
+    const own = new Set(refineAsksOf(w, id).map(one => valueOf(one, 'Id')))
+    const made = readyOnto({ item: next }, ready, w, openAsksUnder(w.store.items, id, next).filter(one => !own.has(valueOf(one, 'Id'))))
+    if (!made.ok) return made
+    next = made.item
+    readyRaised = made.raised
+  }
+  // One save: the round and, with `what`, its ready form. A failed save changed nothing and withdrew nothing.
   const done = await save(next, found.text, w)
   if (!done.ok) return done
   // B299: each question is an ask of kind decide under the step, so it stands under Needs your attention; the open
   // ones of an earlier round are withdrawn, replaced by this round.
   const stepId = valueOf(next, 'Id')
-  for (const old of refineAsksOf(w, stepId)) await settleAsk(w, old, 'withdrawn', null, `replaced by round ${round}`)
+  const withdrawn = []
+  const stillOpen = []
+  for (const old of refineAsksOf(w, stepId)) (await settleAsk(w, old, 'withdrawn', null, `replaced by round ${round}`) ? withdrawn : stillOpen).push(valueOf(old, 'Id'))
   const asked = []
   for (const question of questions) {
     const made = await makeAsk(w, { of: next, kind: 'decide', text: [question], via: 'refine', title: refineTitleOf(question) })
     if (made.ok) asked.push(made.id)
   }
-  return changed(next, `${recordOf(next)}${rowWordsBlock(next, w)}`, { asks: asked })
+  const more = [
+    ...(call.what !== undefined && !isWhole ? ['"what" was empty: the round stays open.'] : []),
+    ...readAsLines(call, ready ?? body),
+    ...raisedLines(raised ?? readyRaised),
+    ...(asked.length === 0 ? [] : [`Asked: ${asked.join(', ')}.`]),
+    ...(withdrawn.length === 0 ? [] : [`Withdrawn: ${withdrawn.join(', ')} (replaced by round ${round}).`]),
+    ...stillOpenLines(stillOpen, round),
+  ]
+  return changed(next, `${standsWords(next, w, cutsOf(call, body, isWhole ? [] : ['summary', 'picture', 'size', 'standard', 'questions']), more, withdrawn)}${rowWordsBlock(next, w)}`, { asks: asked })
 }
 
 /** B299: the open asks of a step's refine (`Via: refine`), oldest first. */
@@ -5166,13 +5362,15 @@ function refineAsksOf(w, stepId) {
     .sort((a, b) => byId(valueOf(a, 'Id'), valueOf(b, 'Id')))
 }
 
-/** B299: an ask of a refine answered (with the person's words) or withdrawn, as its file holds it now. */
+/** B299: an ask of a refine answered (with the person's words) or withdrawn, as its file holds it now. B1692: true once it is no longer open. */
 async function settleAsk(w, ask, state, text, why) {
   const found = await load(valueOf(ask, 'Id'), w, { kind: ['ask'] })
-  if (!found.ok || stateOf(found.item) !== 'open') return
+  if (!found.ok) return false
+  if (stateOf(found.item) !== 'open') return true
   const item = put(put(copy(found.item), 'State', state), 'Since', stamp(w.now))
   if (text !== null) item.sections.set('Answer', [text])
-  await save(said(item, w, why), found.text, w)
+  const done = await save(said(item, w, why), found.text, w)
+  return done.ok
 }
 
 /**
@@ -5235,14 +5433,26 @@ async function refined(call, w) {
   if (!found.ok) return found
   const reported = refineRefused(found.item, w)
   if (reported !== null) return reported
+  const made = readyOnto(found, body, w, openAsksUnder(w.store.items, valueOf(found.item, 'Id'), found.item))
+  if (!made.ok) return made
+  const done = await save(made.item, found.text, w)
+  if (!done.ok) return done
+  // B1692: a short answer, never the record (its what twice cost ~12,900 characters a round in the Advisor's chat).
+  return changed(made.item, `${standsWords(made.item, w, cutsOf(call, body, ['what', 'size', 'standard']), [...readAsLines(call, body), ...raisedLines(made.raised)])}${rowWordsBlock(made.item, w)}`)
+}
+
+/**
+ * B1692: the ready form on `found.item`, as `refined` and the one call (`refine` with `what`) write it: `{ ok, item, raised }`
+ * (`raised`: the effort line the goal guard lifted to, or null), or a refusal. Writes nothing; `waiting`: the open asks that stop it.
+ */
+function readyOnto(found, body, w, waiting) {
   const id = valueOf(found.item, 'Id')
   const block = found.item.sections.get('Refined') ?? []
   if (block.length === 0) return refuse(409, `${id} has no refine block yet: refine it first.`)
   // B299: a refine is ready only once the person answered its questions. B309: every ask under the step counts, also
   // one its worker filed.
-  const waiting = openAsksUnder(w.store.items, id, found.item)
   if (waiting.length > 0) return refuse(409, `${id}: ${waiting.map(one => `${valueOf(one, 'Id')} ("${valueOf(one, 'Title')}")`).join(', ')} ${waiting.length === 1 ? 'is' : 'are'} still open: the person answers first.`)
-  const what = lines(body.what, 300, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
+  const what = lines(body.what, ROUND_LIMITS.what, { perEntry: true }).map(one => `- ${one.replace(/^[-*]\s+/, '').trim()}`)
   if (what.length === 0) return refuse(400, 'Say what we build in "what", one line per part.')
   // B354: a step that names a kind of work of the settings is ready only with its standard (given now, or before).
   const given = body.standard === undefined ? null : parseStandard(body.standard, w.kinds)
@@ -5258,6 +5468,7 @@ async function refined(call, w) {
   const effort = parseEffort(body.effort)
   if (effort !== null && !effort.ok) return refuse(400, effort.why)
   const effortLine = liftEffortLine(effort?.line ?? effortLineOf(found.item), guarded)
+  const raised = effortLine !== (effort?.line ?? effortLineOf(found.item)) ? effortLine : null
   // Model per step: the model given now, else the one the step had.
   const model = parseModel(body.model)
   if (model !== null && !model.ok) return refuse(400, model.why)
@@ -5279,7 +5490,7 @@ async function refined(call, w) {
   }
   // B832: a step ready for a worker carries a size the board reads as minutes (its Size line, kept from the round).
   // A "size" given now replaces the one of the round.
-  const givenSize = line(body.size, 40).replace(/^about\s+/i, '')
+  const givenSize = line(body.size, ROUND_LIMITS.size).replace(/^about\s+/i, '')
   if (givenSize !== '') {
     const at = kept.findIndex(one => /^\s*Size:/.test(one))
     const written = `${indent}Size: about ${givenSize}`
@@ -5308,8 +5519,87 @@ async function refined(call, w) {
     if (!moved.ok) return moved
     next = moved.item
   }
-  const done = await save(next, found.text, w)
-  return done.ok ? changed(next, `${recordOf(next)}${rowWordsBlock(next, w)}`) : done
+  return { ok: true, item: next, raised }
+}
+
+/** B1692: the board's limits of the texts of a refine round (`line` and `lines` cut at them). */
+const ROUND_LIMITS = { summary: 600, picture: 200, size: 40, standard: STANDARD_CHARS, what: 300, questions: 600 }
+
+/**
+ * B1692: what a call's texts lose to the board's limits, one line each: a text over its limit (its length), and a list entry that is
+ * no text (left out). `call` as given (for the entries left out), `body` with the Standard, Effort and Model lines taken out of it.
+ */
+function cutsOf(call, body, names) {
+  const out = []
+  for (const name of names) {
+    if (name === 'what' || name === 'questions') {
+      // Each entry by its number as sent (a list's place, or a text's line); an entry read as the standard, effort or model is the
+      // field's (its length is checked as that field's), and a blank one is left out quietly, as `lines` does.
+      const raw = Array.isArray(call[name]) ? call[name] : typeof call[name] === 'string' ? call[name].split(LINE_ENDS) : []
+      raw.forEach((one, at) => {
+        if (typeof one !== 'string') {
+          if (one !== undefined && one !== null) out.push(`${name} entry ${at + 1} is not text and was left out`)
+          return
+        }
+        const words = lines([one], Infinity, { perEntry: true })[0]
+        if (words === undefined || isFieldLine(call, one)) return
+        if (words.length > ROUND_LIMITS[name]) out.push(`${name} entry ${at + 1} ("${line(words, 30)}...") has ${words.length} of at most ${ROUND_LIMITS[name]} characters`)
+      })
+    } else {
+      const length = line(body[name], Infinity).length
+      if (length > ROUND_LIMITS[name]) out.push(`${name} has ${length} of at most ${ROUND_LIMITS[name]} characters`)
+    }
+  }
+  return out
+}
+
+/** B1692: the patterns withStandard, withEffort and withModel read a field from a line of `what` (and `questions`) by. */
+const FIELD_LINES = { standard: /^(?:[-*]\s+)?Standard:\s*\S/i, effort: /^(?:[-*]\s+)?Effort:\s*\S/i, model: /^(?:[-*]\s+)?Model:\s*(?:sonnet|opus)(?![\w-])/i }
+/** B1692: whether `entry` is the line the board reads a field from: the first that matches it, while the call gives no such field. */
+function isFieldLine(call, entry) {
+  return Object.entries(FIELD_LINES).some(([key, pattern]) => call[key] === undefined && pattern.test(entry.trim())
+    && ['what', 'questions'].map(name => (Array.isArray(call[name]) ? call[name] : typeof call[name] === 'string' ? call[name].split(LINE_ENDS) : [])
+      .find(one => typeof one === 'string' && pattern.test(one.trim()))).find(one => one !== undefined) === entry)
+}
+
+/** B1692: a line of `what` or `questions` that the board read as the step's standard, effort or model (withStandard, withEffort, withModel). */
+function readAsLines(call, body) {
+  return ['standard', 'effort', 'model'].filter(key => call[key] === undefined && body[key] !== undefined)
+    .map(key => {
+      const list = ['what', 'questions'].find(name => lines(call[name], Infinity).some(one => new RegExp(`^(?:[-*]\\s+)?${key}:`, 'i').test(one.trim()))) ?? 'what'
+      return `A line of ${list} was read as the ${key}: ${line(body[key], 120)}.`
+    })
+}
+
+/** B1692: the effort the goal guard raised, as a line of the short answer. */
+const raisedLines = raised => (raised === null || raised === undefined ? [] : [`Effort raised by the goal guard: ${line(raised, 160)}.`])
+
+/** B1692: the old questions a new round could not withdraw: the step goes to nobody while one is open, so each is named with its way out. */
+const stillOpenLines = (ids, round) => (ids.length === 0 ? [] : [`Still open: ${ids.join(', ')}: the board gives the step to nobody while ${ids.length === 1 ? 'it is' : 'they are'} open; withdraw ${ids.length === 1 ? 'it' : 'each'}: ${ids.map(id => `work withdraw ${id} why="replaced by round ${round}"`).join('; ')}.`])
+
+/**
+ * B1692: the short answer of refine, refined and unblock: where the step stands, what holds it, what was cut. Never the record.
+ * What holds a ready step is the hand-out's own rule (guards.mjs `readyHold`: open blockers, words to clear, a blocking ask, a refine
+ * question open or not folded in), read on a store with this step as it is now and `closed` (the asks this call withdrew, which the
+ * call's snapshot still lists open) closed; an open round's holds are the same rule's blockers and words. `Waits on` (a holder's wait
+ * on a chat, which holds no hand-out) from its field.
+ */
+function standsWords(item, w, cuts = [], more = [], closed = []) {
+  const round = roundOf(item)
+  const isReady = valueOf(item, 'Refined') === 'ready'
+  const items = new Map(w.store.items)
+  items.set(valueOf(item, 'Id'), item)
+  for (const id of closed) if (items.has(id)) items.set(id, put(copy(items.get(id)), 'State', 'withdrawn'))
+  const ctx = { store: { items } }
+  const open = blockersOpen(item, ctx)
+  const hold = isReady ? readyHold(item, ctx) : [...(open.length === 0 ? [] : [`blocked by ${open.join(', ')}`]), ...(waitWords(item) === null ? [] : [`waits for: ${waitWords(item)}`])].join('; ') || null
+  const holds = [...(hold === null ? [] : [hold]), ...(valueOf(item, 'Waits on') === null ? [] : [`waits on ${valueOf(item, 'Waits on')}`])]
+  const what = (item.sections.get('What we build') ?? []).length
+  return [
+    `${valueOf(item, 'Id')}: ${stateOf(item)}${round === 0 ? '' : `, round ${round} ${isReady ? `ready (${what} lines)` : 'open'}`}${holds.length === 0 ? '' : ` · held: ${holds.join('; ')}`}`,
+    ...more,
+    ...(cuts.length === 0 ? [] : [`Cut off: ${cuts.join('; ')}.`]),
+  ].join('\n')
 }
 
 /** The person answers an ask; a step that waited only on its asks goes on (the flow's move by the server). */
@@ -5778,6 +6068,21 @@ async function retireQueue(body, w) {
   return done.ok ? changed(next) : done
 }
 
+/**
+ * B1619: why `chat` may not get `item` because it leaves (leaving.mjs `mayGet`, the one rule: its mark in this call's read of the store,
+ * leaving.json; or its removal under way, the lane's `removal`), in plain words; null when it may. `broken`: a leaving.json that can't be
+ * read refuses too (the marks are not known: a give could reach a leaving worker).
+ */
+function leavingRefusal(chat, item, w, { broken = false } = {}) {
+  const leaving = w.store.leaving ?? { marks: [], broken: null }
+  if (broken && leaving.broken !== null) return `${leaving.broken}: no step is given until it is mended`
+  const mark = markOf(leaving, chat, w.prefix)
+  const removalOpen = isRemovalOpen((w.lanes ?? []).find(one => plain(one?.name, w.prefix) === plain(chat, w.prefix)))
+  if (mark === null && !removalOpen) return null
+  if (mayGet(mark, item, w.store.items, { prefix: w.prefix, removalOpen })) return null
+  return `${chat} ${removalOpen ? 'is being removed' : leavesWords(mark)}: it gets nothing new`
+}
+
 /** Redesign Part 2: the states in which a worker holds a task for the give: given (queued) or under way. */
 const HOLDS_FOR_GIVE = ['queued', 'taken', 'in progress']
 
@@ -5803,6 +6108,10 @@ async function give(found, body, w) {
   if (isQaTask(found.item) && barredFrom(found.item, w.store.items).some(name => plain(name, w.prefix) === plain(chat, w.prefix))) return refuse(409, `${id} is a Quality Assurance task: ${chat} built ${valueOf(found.item, 'Checks')} (or a fix of it), so it does not check it.`)
   const holds = [...w.store.items.values()].find(one => kindOf(one) === 'step' && HOLDS_FOR_GIVE.includes(stateOf(one)) && isOwner(one, chat, w.prefix))
   if (holds !== undefined) return refuse(409, `${chat} holds ${valueOf(holds, 'Id')} (${stateOf(holds)}): no second task.`)
+  // B1619 (chat 1's review, finding 89): the authoritative check: the click and the hand-over run in two queues, so a mark written between
+  // the hand-over's read and this give refuses it here; handOver's retry decides again from a fresh read.
+  const leaves = leavingRefusal(chat, found.item, w, { broken: true })
+  if (leaves !== null) return refuse(409, `${id}: ${leaves}.`)
   const hold = w.standardHold?.(found.item) ?? null
   if (hold !== null) return refuse(409, hold)
   const ctx = flowCtx(w, [found.item])
@@ -5857,6 +6166,16 @@ async function rename(body, w) {
     const done = await save(said(next, w, `${nameInLine(from)} renamed to ${nameInLine(to)}${same}`), found.text, w)
     if (done.ok) moved.push(id)
     else failed.push(done.why)
+  }
+  // B1619 (chat 1's review, findings 76 and 88): a leaving worker's mark follows its name, in the same queue turn.
+  const leavingFile = await readLeavingFile(w.dir, w.fs)
+  const leavingMark = leavingFile.record.broken === null ? markOf(leavingFile.record, from, w.prefix) : null
+  if (leavingFile.record.broken !== null && leavingFile.text !== null) failed.push(`its leave mark: ${leavingFile.record.broken}`)
+  else if (leavingMark !== null && markOf(leavingFile.record, to, w.prefix) !== null) failed.push(`its leave mark: ${to} is already marked to leave; Undo that mark first`)
+  else if (leavingMark !== null) {
+    const written = await writeLeaving(w.dir, leavingFile.record.marks.map(one => (one === leavingMark ? { ...one, chat: to } : one)), w.fs, { expected: leavingFile.text })
+    if (written.ok) moved.push('its leave mark')
+    else failed.push(`its leave mark: ${written.why}`)
   }
   if (w.role !== 'server') {
     const names = await readNamesFile(w.dir, w.fs)
@@ -5970,7 +6289,9 @@ async function incident(body, w) {
   const isBack = wasEnded && old?.standing !== true
   if (old?.standing === true) {
     const why = `old case still standing (began ${clock(old.since)}, before ${old.fix === null ? 'it was closed' : `${old.fix} was done`} at ${clock(old.doneAt)})`
-    if (!(loaded.item.sections.get('History') ?? []).some(entry => entry.endsWith(why))) next = said(next, w, why)
+    // B1728 (entry 37): once, by the line's own words, whole (whoever filed the finding wrote it, as its "came back"); before, any line
+    // that ENDED in these words (a close's why, a re-key's) kept the board from writing its own.
+    if (!(loaded.item.sections.get('History') ?? []).some(entry => lineWordsOf(entry).trimEnd() === why)) next = said(next, w, why)
   }
   if (isBack) next = said(put(put(next, 'State', 'came back'), 'Since', stamp(w.now)), w, `came back (seen ${count} times${old === null ? '' : `; old case outlived its ${old.fix === null ? 'close' : 'fix'}`})`)
   next = ordered(next)
@@ -5988,11 +6309,15 @@ const sinceOf = value => (typeof value === 'number' ? value : typeof value === '
 /** "HH:MM" of a time on this PC's clock. */
 const clock = ms => stamp(ms).slice(11)
 
-/** When a step was done: its last History move to done, else its Since while it is done; NaN when it is not done. */
-function doneAtOf(step) {
+/**
+ * When a step was done: its last History move to done, else its Since while it is done; NaN when it is not done. B1715 (entry 19): the
+ * move as the line's own words (reportLines.mjs `doneMoveAt`, the one rule), never "→ done" in a checkpoint or a why. Failing would look like: a fixed
+ * incident's "old case still standing" counted from a later quote (a new case read as the old one), or from its Since.
+ */
+export function doneAtOf(step) {
   if (step === undefined || stateOf(step) !== 'done') return Number.NaN
-  const moved = (step.sections?.get('History') ?? []).findLast(entry => /→ done\b/.test(entry))
-  const at = sinceMs(moved?.match(/^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?)\s/)?.[1])
+  const moved = (step.sections?.get('History') ?? []).map(doneMoveAt).findLast(one => one !== null)
+  const at = sinceMs(moved ?? '')
   return Number.isFinite(at) ? at : sinceMs(valueOf(step, 'Since'))
 }
 
@@ -6231,6 +6556,10 @@ const CHANGE = {
   undo,
   touches,
   rename,
+  'leave-after': leaveAfter,
+  'leave-undo': leaveChange,
+  'leave-filed': leaveChange,
+  'leave-end': leaveChange,
   'pause-all': pauseWrite,
   'resume-all': pauseWrite,
   resumed: pauseWrite,

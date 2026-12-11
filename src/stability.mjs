@@ -11,6 +11,7 @@ import { modelOf } from './work/effort.mjs'
 import { match } from './work/handOut.mjs'
 import { BAN_WHY_MARK } from './work/handover.mjs'
 import { sinceMs, valueOf } from './work/item.mjs'
+import { cameBackAt, minuteOf as lineMinuteOf, ownWordsOf } from './work/reportLines.mjs'
 import { absentAs, appendLines, writeUnflushed } from './write.mjs'
 
 /** The minute lines are kept this long; older ones go at the first write of a day. */
@@ -32,12 +33,14 @@ const isBanned = (lane, family) => {
  */
 export function minuteOf(state, items, prefix = '', at = Date.now()) {
   const ready = state?.readyList?.ready ?? []
+  const leaving = { marks: (state?.chats ?? []).map(lane => lane?.leaving ?? null).filter(mark => mark !== null && typeof mark.chat === 'string') }
   const free = []
   for (const lane of state?.chats ?? []) {
     if (!isWorkerLane(lane) || lane.handover?.state !== 'free') continue
     const open = ready.filter(one => items.has(one.id) && !isBanned(lane, modelOf(items.get(one.id)).family))
     // match() hands out one step per idle lane, so the question is asked for each entry alone: could it go to this lane?
-    const could = open.filter(one => match({ ready: [one], idle: [lane], items, prefix }).length > 0).map(one => one.id)
+    // B1619: a leaving worker could take only what the one rule allows (match's own bar, from the lanes' marks).
+    const could = open.filter(one => match({ ready: [one], idle: [lane], items, prefix, leaving }).length > 0).map(one => one.id)
     if (could.length > 0) free.push({ chat: lane.name, could })
   }
   return { at, free }
@@ -304,33 +307,49 @@ export function interventionsOf({ actions = [], lastStop = null, kept = [], kept
   return { interventions, unsure: unique(unsure).filter(one => !interventions.some(found => found.kind === one.kind && found.at === one.at)) }
 }
 
-/** A History line of the server: "- 2026-11-08 22:41 server: came back (seen 119 times)": the day and the minute ("2026-11-08 22:41"). */
-const COMEBACK_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s+[^:]+:\s*came back\b/
-const CLOSE_LINE = /^-\s+(\d{4}-\d{2}-\d{2} \d{2}:\d{2})\s+[^:]+:\s*closed: (No fault|obsolete)/i
-
-/** The minutes ("2026-11-08 22:41") of an incident's "came back" History lines of `day`, oldest first. */
-const comebacksOf = (item, day) => (item.sections?.get('History') ?? []).map(line => line.match(COMEBACK_LINE)?.[1]).filter(at => at !== undefined && at.slice(0, 10) === day).sort()
+/**
+ * The minutes ("2026-11-08 22:41") of an incident's "came back" History lines of `day`, oldest first: "- 2026-11-08 22:41 server: came back
+ * (seen 119 times)". B1728: read whole by reportLines.mjs `cameBackAt`, the one rule with supervisor/incidents.mjs and watch.mjs
+ * `obsoleteWrong` (before, COMEBACK_LINE here: the same words from the line's own start, but any end).
+ */
+const comebacksOf = (item, day) => (item.sections?.get('History') ?? []).map(line => cameBackAt(line)?.slice(0, 16)).filter(at => at !== undefined && at.slice(0, 10) === day).sort()
 
 /**
- * Whether an incident was a false alarm on `day`: State closed with a History line "closed: No fault" or "closed: obsolete", ONLY.
+ * B1728 (chat 1's decision of 2026-12-01, 17:30): a close that makes an incident a false alarm. What follows "closed: " is the closer's
+ * own why (api.mjs, the close of an incident), so only "No fault" and "obsolete" as its whole first words count, in any case, each
+ * followed by a colon, a comma, a full stop, " (" or the end of the line: "No fault: ..." is a false alarm, "No fault left: ..." is not
+ * (a fault that is gone now), nor "obsolete config value was the cause: ...". The line's own words (`ownWordsOf`), by any writer.
+ */
+const CLOSE_WORDS = /^closed: (?:No fault|obsolete)(?:[:,.]| \(|$)/i
+/**
+ * The rule of alarmsVersion 2, ONLY for the recorded days it counted (`recordStability` keeps a day's version): "closed: No fault" or
+ * "closed: obsolete" and anything after, "No fault left ..." too. Days counted so before the change keep their numbers.
+ */
+const CLOSE_WORDS_2 = /^closed: (?:No fault|obsolete)/i
+/** The minute of a close of `version`'s rule (`CLOSE_WORDS`, or `CLOSE_WORDS_2` for 2), or undefined. */
+const closeAt = (line, version) => (ownWordsOf(line, version === 2 ? CLOSE_WORDS_2 : CLOSE_WORDS) === null ? undefined : lineMinuteOf(line) ?? undefined)
+
+/**
+ * Whether an incident was a false alarm on `day`: State closed with a History line "closed: No fault" or "closed: obsolete", ONLY (by
+ * `version`'s rule, `closeAt`).
  * An incident that came back on `day` is false only when such a close line comes AFTER the day's last comeback (a close before it
  * was undone by the comeback). Everything else is real, an incident that went gone by itself included (a real problem that went away).
  */
-const isFalse = (item, day) => {
+const isFalse = (item, day, version) => {
   if (valueOf(item, 'State') !== 'closed') return false
   const last = comebacksOf(item, day).at(-1) ?? null
   return (item.sections?.get('History') ?? []).some(line => {
-    const at = line.match(CLOSE_LINE)?.[1]
+    const at = closeAt(line, version)
     return at !== undefined && (last === null || at > last)
   })
 }
 
 /**
  * The incidents that count in `day`: the ones raised in it (their `First seen`, else their `Since`) and the ones whose History says
- * they "came back" in it (a problem that comes back counts on the day it comes back). Each counts once a day:
+ * they "came back" in it (a problem that comes back counts on the day it comes back), false alarms by `version`'s rule (B1728). Each counts once a day:
  * `{ real, false, ids, cameBack }`, `cameBack` the ids that came back in `day`. PURE.
  */
-export function alarmsOf(incidents, day) {
+export function alarmsOf(incidents, day, version = ALARMS_VERSION) {
   const all = [...incidents].filter(item => valueOf(item, 'Kind') === 'incident')
   const back = new Set(all.filter(item => comebacksOf(item, day).length > 0).map(item => valueOf(item, 'Id')))
   const seen = new Set()
@@ -342,7 +361,7 @@ export function alarmsOf(incidents, day) {
     seen.add(id)
     return true
   })
-  const falses = mine.filter(item => isFalse(item, day))
+  const falses = mine.filter(item => isFalse(item, day, version))
   const order = (a, b) => Number(a.slice(1)) - Number(b.slice(1))
   return {
     real: mine.length - falses.length, false: falses.length, ids: mine.map(item => valueOf(item, 'Id')).sort(order),
@@ -508,8 +527,12 @@ const measureOf = ({ day, now, closed, actions, history }) => {
 /** The 14 closed lines the state shows, newest last. */
 export const SHOWN_DAYS = 14
 
-/** The version of the alarm count a closed line carries: 2 = a problem that came back counts on the day it came back. */
-export const ALARMS_VERSION = 2
+/**
+ * The version of the alarm count a closed line carries: 2 = a problem that came back counts on the day it came back; 3 (B1728) = also only
+ * "closed: No fault" and "closed: obsolete" as whole words make a false alarm ("No fault left ..." is real). A recorded day with 2 keeps
+ * its rule at every recount (`recordStability`), also after a later close: only days from the go-live on count by 3.
+ */
+export const ALARMS_VERSION = 3
 
 /** The names of the files the writer reads and writes, in the board's data folder. */
 export const filesOf = dir => ({
@@ -554,8 +577,10 @@ export async function recordStability(state, { dir, items = new Map(), clock = D
     const shown = new Set(lines.map(line => line.day).filter(one => one < day).sort().slice(-SHOWN_DAYS))
     const recount = line => {
       if (!shown.has(line.day) || items.size === 0) return line
-      const alarms = alarmsOf(incidents, line.day)
-      return line.alarmsVersion === ALARMS_VERSION && JSON.stringify(alarms) === JSON.stringify(line.alarms) ? line : { ...line, alarms, alarmsVersion: ALARMS_VERSION }
+      // B1728: a day recorded with version 2 keeps that rule; every other day (the go-live's day, which had none yet) gets today's.
+      const version = line.alarmsVersion === 2 ? 2 : ALARMS_VERSION
+      const alarms = alarmsOf(incidents, line.day, version)
+      return line.alarmsVersion === version && JSON.stringify(alarms) === JSON.stringify(line.alarms) ? line : { ...line, alarms, alarmsVersion: version }
     }
     const closed = lines.map(line => recount(line.day < day && line.closed !== true ? closes(line) : line))
     const recounted = closed.some((line, index) => line !== lines[index])

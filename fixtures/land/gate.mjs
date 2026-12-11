@@ -8,7 +8,7 @@
 //     | compare <plan> <file> (a test that also fails on main: see below)
 //     | board-hang-open | board-hang-late | board-stall-open | board-pass-own | board-fail-own | daily-red | mod-in-queue | mod-hang (one check: see each below)
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -137,7 +137,9 @@ else if (mode === 'mod-in-queue') {
   const waiting = () => readdirSync(`${process.env.HEAVY_RUN_LOCK}.queue`).filter(name => name.endsWith('.json')).sort().map(name => label(join(`${process.env.HEAVY_RUN_LOCK}.queue`, name)))
   const saw = { cwd: process.cwd(), priority: getPriority(), holder: label(process.env.HEAVY_RUN_LOCK), waiting: waiting(), env: process.env }
   writeFileSync(`${from}.new`, JSON.stringify(saw))
-  copyFileSync(`${from}.new`, `${from}.json`)
+  // F156 (b): a rename, not a copy: a copy makes the target first and holds it while it writes, so the test that waits for it to exist
+  // read it half written (EBUSY). The target is absent (the test removes it before each run), so the rename is whole at once.
+  renameSync(`${from}.new`, `${from}.json`)
   const until = Date.now() + 60_000
   const look = setInterval(() => {
     if (!existsSync(`${from}.go`) && Date.now() < until) return
@@ -148,6 +150,22 @@ else if (mode === 'mod-in-queue') {
   }, 50)
 }
 else if (mode === 'mod-hang') setTimeout(() => {}, 120000)
+// F156: with GATE_HOLD (a file path) it passes once the test writes that file, not on its timer (a loaded PC outran the timer); after
+// GATE_HOLD_CAP_MS (60 s) without it the gate fails, so the landing and its test fail loudly. Without GATE_HOLD the timer, as before.
+else if (mode === 'board-slow-pass' && process.env.GATE_HOLD) {
+  const end = Date.now() + Number(process.env.GATE_HOLD_CAP_MS ?? 60_000)
+  const look = setInterval(() => {
+    if (existsSync(process.env.GATE_HOLD)) {
+      clearInterval(look)
+      board(0)
+    } else if (Date.now() >= end) {
+      clearInterval(look)
+      console.error('F156: GATE_HOLD never came')
+      board(1)
+      process.exitCode = 1
+    }
+  }, 100)
+}
 else if (mode === 'board-slow-pass') setTimeout(() => board(0), Number(process.env.GATE_SLOW_MS ?? 8000))
 // F39 (part 6): a gate that leaves a process behind outside its tree, its folder in its command line (a WMI-started board's way).
 else if (mode === 'board-pass-leave-sleeper') {

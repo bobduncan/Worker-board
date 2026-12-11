@@ -302,7 +302,8 @@ describe('two PCs: save on A (the data branch, the step branch, the pictures, th
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, DATA_BRANCH])).length > 0, true, 'the data branch is on the remote')
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b1149'])).slice(0, 40), line(await a.git(wt, ['rev-parse', 'HEAD'])), 'the given-back step\'s branch is pushed at its commit')
     assert.equal(line(await a.git(a.gameRepo, ['ls-remote', '--heads', remote, 'b20'])), '', 'the review step\'s merged branch has nothing to push')
-    assert.equal(line(await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH]).catch(() => ({ out: '' }))), '', 'no data branch in the game checkout itself')
+    // F156: line() throws for a failed call; git log of a branch that is not there fails, with no output.
+    assert.equal((await a.git(a.gameRepo, ['log', '-1', '--format=%s', DATA_BRANCH])).out.trim(), '', 'no data branch in the game checkout itself')
     const savedA = JSON.parse(await readFile(join(dataA, 'saved.json'), 'utf8'))
     assert.deepEqual([savedA.kind, savedA.branch, savedA.boardSteps.map(one => one.id), savedA.branchesPushed.map(one => one.branch), savedA.heldWords], ['final', DATA_BRANCH, ['B40'], ['b1149', 'fixb'], 1])
     assert.equal(line(await a.git(a.boardDir, ['ls-remote', '--heads', 'origin', 'fixb'])).slice(0, 40), line(await a.git(a.boardDir, ['rev-parse', 'fixb'])), 'the board step\'s branch went to the board origin')
@@ -373,10 +374,12 @@ describe('two PCs: save on A (the data branch, the step branch, the pictures, th
     assert.equal((await stat(join(b.project, 'pictures', 'knight.png'))).mtimeMs, 1700000001234, 'the picture came back from the Drive with its time')
     assert.equal(JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8')).carried, true, 'config.json written from the carried settings')
     assert.deepEqual(JSON.parse(await readFile(b.userSettingsFile, 'utf8')).permissions.allow, ['Bash(git status)', 'Bash(npm test)'])
-    assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
+    assert.ok(l.logs.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up under data\/carry-backup\/\S+\), focus G95, 1 pictures/.test(one)), l.logs.join('\n'))
     assert.ok(l.logs.some(one => /^Board step B40 \(in progress\): Priority: fix; still held for the board PC$/.test(one)) && l.logs.some(one => /^Held word for Worker 4 \(B40\), retype it: look at Q5/.test(one)) && l.logs.some(one => /^This PC lacks: Codex/.test(one)))
-    assert.deepEqual([done.replaced, done.stamp], [[], null], 'nothing was replaced: no backup of files (the user settings alone were backed up before their merge)')
-    assert.equal((await readdir(join(b.boardDir, 'data', 'carry-backup'))).length, 1, 'one stamp folder: the user settings\' backup')
+    // F156 clean-up (C9): config.json is written, so it is backed up, with the user settings, under a stamp the load names.
+    assert.deepEqual([done.replaced, typeof done.stamp], [[], 'string'], 'nothing of the set was replaced; config.json and the user settings were backed up')
+    assert.equal((await readdir(join(b.boardDir, 'data', 'carry-backup'))).length, 1, 'one stamp folder')
+    assert.deepEqual((await readdir(join(b.boardDir, 'data', 'carry-backup', done.stamp))).sort(), ['backup.json', 'config.json', 'user-settings.json'])
   })
 
   step('B changes a file and saves; A with no record or past its last sync refuses to save, then loads B\'s change with a backup', async () => {
@@ -566,7 +569,7 @@ test('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): 
   const configB = JSON.parse(await readFile(join(b.boardDir, 'config.json'), 'utf8'))
   assert.equal(slashes(configB.project), slashes(b.project), 'config.json is written on a first load, for this PC')
   assert.ok(existsSync(join(b.project, '.claude', 'work', 'B1149.md')) && existsSync(join(b.memoryDir, 'MEMORY.md')), 'the store and the memory are here')
-  assert.ok(logsB.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up\), focus G64, 0 pictures/.test(one)), `the focus comes from goals.md's Focus line:\n${logsB.join('\n')}`)
+  assert.ok(logsB.some(one => /^Loaded \d\d:\d\d: \d+ items \(\d+ written, 0 backed up( under data\/carry-backup\/\S+)?\), focus G64, 0 pictures/.test(one)), `the focus comes from goals.md's Focus line:\n${logsB.join('\n')}`)
   got = await load(rootsB, { ...optionsB, picturesOnly: true }, depsB)
   assert.equal(got.ok, true, JSON.stringify(got.refusals))
   assert.ok(logsB.some(one => /^Pictures \d\d:\d\d: 0 pictures copied/.test(one)), logsB.join('\n'))
@@ -616,6 +619,8 @@ test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data ho
     secrets: async () => [{ kind: 'bridge key', value: KEY }], driveFree: async () => 1e12, lacks: async () => [],
   })
   const rootsA = await rootsOf({ boardDir: a.boardDir, flags: { remote }, env, git: a.git })
+  const moved = await rootsOf({ boardDir: a.boardDir, flags: { remote }, env: { ...env, CLAUDE_CONFIG_DIR: join(a.home, 'cc') }, git: a.git })
+  assert.equal(moved.userSettingsFile, join(a.home, 'cc', 'settings.json'), 'B1811: where CLAUDE_CONFIG_DIR says, as the memory folder does')
   assert.deepEqual([rootsA.dataHome, rootsA.dataDir === rootsA.dataHome], [dataA, false], 'the data home is not the carry folder: no in-place refusal')
   const logsA = []
   let done = await save({ ...rootsA, config: rootsA.configGiven }, { log: text => logsA.push(text), now: 1794831000000 }, { ...depsOf(a), recordFile: rootsA.recordFile })
@@ -658,6 +663,8 @@ test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data ho
   const c = await pc(root, 'C')
   await c.ok(c.project, ['clone', '-q', remote, c.gameRepo])
   await mkdir(join(c.boardDir, 'data'), { recursive: true })
+  // F156: as on a real PC the board folder is a repository (a failed git call there now stops the save, never reads as no branches).
+  await c.ok(c.boardDir, ['init', '-q', '-b', 'main'])
   await writeFile(join(c.boardDir, 'config.json'), JSON.stringify({ project: c.project, gameRepo: c.gameRepo, port: 4397 }))
   const rootsC = await rootsOf({ boardDir: c.boardDir, flags: { remote }, env: { ...c.env }, git: c.git })
   const mixedLoad = await load({ ...rootsC, config: rootsC.configGiven }, { log: () => {} }, { ...depsOf(c), recordFile: rootsC.recordFile })

@@ -3,6 +3,7 @@
 // steps to deliver (a wake: the chat's own `take` moves queued → taken), and the flags the board shows. It moves
 // nothing itself and never invents a move the flow does not allow; a file it cannot read is named, not moved.
 
+import { keptForLeaving } from './leaving.mjs'
 import { GIVE_BACK_GUARD, GIVE_GUARD, flowHandsOut, mayMove, statesOf } from './flow.mjs'
 import { blockersOpen, overlapsIn, waitWords } from './guards.mjs'
 import { idleWorkers, nobodyMay, oldQueued, readyList, strandedGives, workerStart } from './handOut.mjs'
@@ -17,6 +18,7 @@ import { REST_GUARD, REST_MS, flowRests, openAskIds, restsFree } from './parked.
 import { givenBackOf } from './holderTimers.mjs'
 import { isKeptLook } from './keptLook.mjs'
 import { NOT_MERGED, backWordsOf } from './resultCheck.mjs'
+import { boardCheckOf } from './reportLines.mjs'
 
 /** The states in which a step is its Owner's work now. */
 const HOLDS = ['taken', 'in progress', 'waiting on you']
@@ -222,7 +224,9 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   // A step in review whose check failed: flagged on its Owner's lane. T8.5 step 6: its worker is told by the hand-over's
   // "back to you" envelope at its first turn's end (handover.mjs `decide`, rule 3), not here.
   for (const item of ok.filter(one => stateOf(one) === 'review')) {
-    const checks = (item.sections.get('History') ?? []).filter(line => /\bserver: check (?:passed|failed)\b/.test(line))
+    // B420, B1714 (entry 5 of logs/b1642-other-patterns.md): the board's own check lines only (reportLines.mjs `boardCheckOf`), never
+    // words that quote one further on in a line: a checkpoint that quotes "server: check passed" took the flag of a failed check away.
+    const checks = (item.sections.get('History') ?? []).filter(line => boardCheckOf(line) !== null)
     const failed = checks.at(-1)?.match(/^- (\S+ \S+) server: check failed(?::\s*(.*))?$/)
     if (failed === undefined || failed === null) continue
     const id = valueOf(item, 'Id')
@@ -317,9 +321,14 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   // only one more worker is asked of the main chat, when ready tasks wait and no worker is free for them.
   // B1598: the one rule of the follow-up time (readyNow.mjs), shared with the hand-over decided from the kept state.
   const followUpMs = followUpMsOf(settings.followUpMinutes)
-  const ready = readyList(items, { now, focus, focusGoals, backup, backupGoals, followUpMs, standardHold, routingHeld, prefix, beyondFocus: settings.handOutBeyondFocus === true })
+  // B1619 (chat 1's review, finding 80): a leaving worker's own steps kept for it (unless it can't be woken now), a keep naming one lifted:
+  // the same rule and the same wake input as the hand-over's decide (leaving.mjs `keptForLeaving`).
+  const leaving = store.leaving ?? null
+  const listed = readyList(items, { now, focus, focusGoals, backup, backupGoals, followUpMs, standardHold, routingHeld, prefix, beyondFocus: settings.handOutBeyondFocus === true })
+  const ready = { ...listed, ready: keptForLeaving(listed.ready, { leaving, lanes: live, items, prefix, unwakeable: wakeable?.unwakeable ?? new Set() }) }
   // B1273: and while the Claude app is on another account (pause.mjs `awayOver`: an `isHolding` state of its own).
-  const handOutHeld = isHolding(store.pause) || store.pause?.state === 'resuming' || limitsFull === true
+  // B1619: a leaving.json that can't be read holds the hand-out (the marks are not known; its problem line stands on top).
+  const handOutHeld = isHolding(store.pause) || store.pause?.state === 'resuming' || limitsFull === true || (leaving?.broken ?? null) !== null
   const handsOut = flowHandsOut(flow)
   if (!handsOut) {
     flags.push({ kind: 'broken', id: null, chat: null, text: `flow.json lets the board hand out no task: add the move refined → queued by server when "${GIVE_GUARD}" (examples/work/flow.json)`, button: null })
@@ -335,18 +344,18 @@ export function reconcile({ store, flow = store.flow, lanes = [], now, times, pr
   const retiredIds = new Set(retired.map(one => one.id))
   const stranded = handOutHeld || !handsOut ? [] : strandedGives({ items, lanes: live, now, waitMs: NET_MS, prefix, sent }).filter(one => !retiredIds.has(one.id))
   // A free worker counts as free for the start of one more worker (its task comes by the hand-over).
-  const idle = idleWorkers(live, { items, prefix, restFree, stuck: handedBack })
+  const idle = idleWorkers(live, { items, prefix, restFree, stuck: handedBack, leaving })
   const asked = !handsOut || !isHandoverOn ? null : workerStart({ ready: ready.ready, idle, lanes: live, maxWorkers: settings.maxWorkers, isHeld: handOutHeld, items, sent, now, prefix,
     // Gap 2: a pinned task's worker unknown this long counts as off.
     offAfterMs: Number.isFinite(settings.offAfterMinutes) ? settings.offAfterMinutes * MIN : Infinity,
     // B1279 (X205): who the wake procedure can start now; with it, the start is a wake need, never a start word.
-    wakeable })
+    wakeable, leaving })
   // B1279: the off workers the hand-out passed over (none of them can be woken now) while ready work waits: the notice, and no start but
   // a new worker's when the last launch did start a chat (B1304).
   const passedOver = Array.isArray(asked?.passedOver) ? asked.passedOver : []
   const start = asked === null ? null : asked.spawn > 0 ? { spawn: asked.spawn } : Array.isArray(asked.passedOver) ? null : asked
   // B1304: a new worker asked for in their place (`replaces`), or held as the last launch started nothing (`held`): the notice says which.
   const replacement = passedOver.length === 0 ? null : asked.replaces === true ? { asked: true } : Number.isFinite(asked.held?.at) ? { heldAt: asked.held.at } : null
-  const nobody = !handsOut || !isHandoverOn ? [] : nobodyMay({ ready: ready.ready, lanes: live, maxWorkers: settings.maxWorkers, items, sent, now, prefix, wakeable })
+  const nobody = !handsOut || !isHandoverOn ? [] : nobodyMay({ ready: ready.ready, lanes: live, maxWorkers: settings.maxWorkers, items, sent, now, prefix, wakeable, leaving })
   return { moves, deliveries, flags, notes, partnerAsks, escalations, restFree, handedBack: [...handedBack], ready, nobody, start, retired, stranded, handOutHeld, startsByWake: wakeable !== null, passedOver, replacement }
 }

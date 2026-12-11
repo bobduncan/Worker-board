@@ -5,7 +5,7 @@
 // queues; the repairs and incidents of the last day; the words not delivered; the limits and the pause. When it must cut,
 // the newest and oddest lines stay, and so do the steps every chat holds. PURE.
 
-import { checkingStepsOf, endedByOf, handedBackOf } from '../clearOwed.mjs'
+import { checkingStepsOf, endedByAll, endedOfChat, handedBackOf } from '../clearOwed.mjs'
 import { chatEffort, effortOf, modelOf } from '../work/effort.mjs'
 import { openBlockersOf, sinceMs, valueOf } from '../work/item.mjs'
 import { checkpointOf, isHolding } from '../work/pause.mjs'
@@ -18,6 +18,7 @@ import { readingAgeMinutes } from '../limits.mjs'
 import { chatWaitWords, isChatWait, isRecapWait, recapSuspensionWords } from '../work/waitsOn.mjs'
 import { assetWaitWords, isAssetWait } from '../work/assetWait.mjs'
 import { envelopesOf, lastClearWhyOf } from '../work/handover.mjs'
+import { canActOn } from '../work/unaskedStuck.mjs'
 import { boardOffMs, checkpointLate, familyOf, reviewLateOf, switchOf, queueExcuseOf, testQueueWords, undeliveredWords, wordMatters } from './rules/watch.mjs'
 import { workCallsWords } from '../workCalls.mjs'
 
@@ -98,7 +99,7 @@ const lineOf = (text, { tier = 2, odd = false, at = -Infinity, max = LINE_CHARS,
 const ownerOf = owners => (owners.some(one => one === null) ? null : owners.find(one => one !== 'info') ?? 'info')
 
 /** Signals change 6: the rules whose keys own the health summary's odd lines (the page marks them in the rules list). */
-export const HEALTH_OWNERS = Object.freeze(['stale-suspended', 'effort-mismatch', 'review-stuck', 'dropped-fix', 'open-fix', 'review-held', 'owner-gone', 'stale-checkpoint', 'held-elsewhere', 'undelivered', 'working-not-running'])
+export const HEALTH_OWNERS = Object.freeze(['stale-suspended', 'effort-mismatch', 'review-stuck', 'dropped-fix', 'unasked-stuck', 'open-fix', 'review-held', 'owner-gone', 'stale-checkpoint', 'held-elsewhere', 'undelivered', 'working-not-running'])
 /** The rule of a key reviewLateOf names (watch.mjs): its first word, and the dropped fix's key that its rule dropped-fix files. */
 const RULE_OF_KEY = { 'review-stuck': 'review-stuck', 'fix-dropped': 'dropped-fix', 'open-fix': 'open-fix', 'review-held': 'review-held' }
 
@@ -110,6 +111,8 @@ function chatLines(view, now) {
     ...(view.helper === null ? [] : [{ lane: view.helper, role: "partner's helper" }]),
   ]
   const steps = stepsOf(view)
+  // B1640 (remark 5): when each chat's steps ended for it, read once for all chats (clearOwed.mjs endedByAll), not once per chat.
+  const endedBy = endedByAll(steps, view.prefix)
   return chats.map(({ lane, role }) => {
     const mine = steps.filter(item => plain(valueOf(item, 'Owner'), view.prefix) === plain(lane.name, view.prefix))
     const since = view.since.get(lane.name)
@@ -140,7 +143,7 @@ function chatLines(view, now) {
     const onWords = onId === null ? back !== null ? backWords : `; on no step${handed === null ? '' : `; ${handed} handed to it`}` : `; on ${onId}${on === null ? '' : ` "${oneLine(valueOf(on, 'Title'), 60)}" (${valueOf(on, 'State')})`}`
     // Chat 1's re-check of the combo: when this worker's steps ended for it, over every step, by the one rule (clearOwed.mjs endedByOf:
     // its own reports, the put-downs that name it; never an earlier holder's).
-    const reports = endedByOf(steps, lane.name, view.prefix)
+    const reports = endedOfChat(endedBy, lane.name, view.prefix)
     const report = reports.length === 0 ? '; no report known' : `; last report ${reports[0].id} at ${dayClockOf(reports[0].at, now)}`
     // X51 to X53: a worker stopped on purpose says so (and is no odd one); one parked for other steps is no limit stop.
     const purpose = onPurposeOf(lane, on, view)
@@ -446,6 +449,9 @@ function lateOwner(item, view, now, seen = new Set()) {
   const wait = valueOf(item, 'State') === 'review' ? reviewWaitOf(item, view.items, view.held, now, view.recaps) : null
   if (wait === null) return 'info'
   const judged = reviewLateOf({ ...view, now }, item, wait, key => view.seen?.get(key))
+  // B1722: the late line of a step that waits for its ask point belongs to the rule unasked-stuck only when that can still act (a word
+  // arrived, or all three are spent); with no word yet, or one that waits, it stays unowned and starts a sweep, as it did.
+  if (judged !== null && judged.key?.split(' ')[0] === 'unasked') return canActOn({ ...view, now }, valueOf(item, 'Id')) ? 'unasked-stuck' : null
   if (judged !== null) return judged.key === null ? null : RULE_OF_KEY[judged.key.split(' ')[0]] ?? null
   // The review of 2026-11-02 (2a): a step late only because what it waits for is late (its open fix at work, its blockers)
   // takes that one's owner, as `isLate` (via `reviewLate`) takes its lateness: a fix past its age is info, a fix whose owner

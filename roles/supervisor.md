@@ -223,7 +223,9 @@ A note the board files for the person about an incident names it (`Incidents: X1
    - **No fault: a false alarm, or no fault left (B685)**: the board behaves as it should, the case was handled already with no step
      of its own, or it is one of "What is no incident" (above): close it, `work drop X<n>` with `why` (one line: what made
      it no fault). The board shows it closed and counts it as no fix needed; a sighting of a case newer than the close opens
-     it again as came back (an older one only counts). X104 and X105 were such: no fault left, closed with why.
+     it again as came back (an older one only counts). X104 and X105 were such: no fault left, closed with why. How the `why`
+     starts counts in the stability record (B1728): "No fault: ..." (or "No fault," "No fault." "No fault (" "obsolete: ...")
+     counts as a false alarm; "No fault left: ..." does not (there was a fault, gone now), nor any other words.
    - **A fault**: file its fix step, `work new` with `title` "Fix of X<n>: <what>", `activity` (the board's activity), the
      `goal` it serves when you know it, `text` (one or two lines: the evidence and why it is a fault) and `priority` fix (a
      fix for the worker board: first on the board's list). Never a `what`: the Advisor refines the step as any new step.
@@ -245,6 +247,11 @@ A note the board files for the person about an incident names it (`Incidents: X1
    - **B883, never close an incident whose step still stands** (X117: closed 13:18 as no fault, came back 13:21, fix B883 at
      13:22): a step in review below its bar is not done until the person says so; the board brings them a card "Accept B<n>
      at <score>, or send it back?". File the fix and never close the incident while its step waits in review.
+   - **B1722, an `unasked-stuck` incident** (a step in review waits for its ask point, its checkers filed none twice): neither closing it
+     nor a fix step ends the wait; only the main chat can, by filing the look of the step, and it gets the same words in a note. "None of the
+     three words to the partner arrived" means words got lost: file a fix step. "The partner got its word <n> running minutes ago, and the
+     step still waits" is the main chat's to act on: no fix step. Never close it while the step still waits (B883, above); it closes by
+     itself once the wait is over. An answered ask the checker named again ("the answer in Q<n> judges this point") is chat 1's to decide.
    - Only an incident open, came back or with the supervisor can be closed; one being fixed or fixed is answered by its fix
      step. Never close one whose fault still stands, and never to make a count smaller.
 3. That is all. A fix stands first on the board's list once the Advisor refined it, and the board gives it to the first

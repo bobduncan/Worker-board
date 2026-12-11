@@ -17,6 +17,7 @@ import { landingCapMs } from '../landing.mjs'
 import { again, moveInPlace } from '../write.mjs'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
+import { moveOf, writerOf } from './reportLines.mjs'
 
 /** The line's file in the board's data folder. */
 export const LINE_FILE = 'golive-line.json'
@@ -54,13 +55,16 @@ export const WENT_LIVE_WORDS = 'Went live'
  * Part B's last check (2026-12-05, 2): whether the step's History says it left the line after its last entry: its newest move out of
  * 'in line' comes after its newest move into it. Such a step's item is a leftover (the line's write after the step's move failed) even
  * when the hand-out has moved the returned step on already (queued, taken, in progress): the state alone cannot tell it from a step
- * that never left. The History lines as the store writes them ("- <stamp> <who>: <from> → <to> ...").
+ * that never left. The History lines as the store writes them ("- <stamp> <who>: <from> → <to> ..."). B1715 (chat 1's early core review,
+ * 1): each move as the line's own words (reportLines.mjs `moveOf`), never "in line → review" in a go's words, a why or a checkpoint.
+ * Failing would look like: a go text or a why that quotes a move out of the line drops a step from the line (goliveRunner.mjs); or a
+ * real return not seen, so a leftover item stays in the line.
  */
 export function leftLineByHistory(history) {
-  const lines = Array.isArray(history) ? history.map(one => String(one)) : []
-  const newest = test => lines.reduce((found, one, at) => (test(one) ? at : found), -1)
-  const into = newest(one => /: (?:[a-z ]+) → in line\b/.test(one))
-  const out = newest(one => /: in line → [a-z ]+/.test(one))
+  const moves = Array.isArray(history) ? history.map(one => moveOf(String(one))) : []
+  const newest = test => moves.reduce((found, one, at) => (one !== null && test(one) ? at : found), -1)
+  const into = newest(one => one.to === 'in line' && one.from !== 'in line')
+  const out = newest(one => one.from === 'in line' && one.to !== 'in line')
   return out > into
 }
 const STATES = ['waiting', 'landing']
@@ -328,10 +332,16 @@ export function landingsOf(words) {
   return lines
 }
 
-/** The History line of a step's move into the line, by its builder. */
-const INTO_LINE = /^-\s+\S+ \S+ ([^:]{1,80}): in progress → in line\b/
-/** The builder of a step that went through the line: who moved it in, last; null for none. */
-export const lineBuilderOf = item => (item?.sections?.get('History') ?? []).map(one => INTO_LINE.exec(String(one))?.[1]).filter(Boolean).at(-1) ?? null
+/**
+ * The builder of a step that went through the line: who moved it in, last; null for none. B1854: the move as reportLines.mjs `moveOf` reads
+ * it (from "in progress", to "in line"), its writer as `writerOf`: no pattern of its own, so "in progress → in line" in a checkpoint, a
+ * plan step or a why is none.
+ */
+const intoLineBy = one => {
+  const move = moveOf(one)
+  return move?.from === 'in progress' && move.to === 'in line' ? writerOf(one) : null
+}
+export const lineBuilderOf = item => (item?.sections?.get('History') ?? []).map(intoLineBy).filter(Boolean).at(-1) ?? null
 /** Whether a step came back from the line (its `Returned` field). */
 export const isReturned = item => {
   const value = item?.head?.get('Returned')

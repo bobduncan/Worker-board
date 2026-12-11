@@ -31,7 +31,7 @@ const QUEUE = filesOf('tools/one-at-a-time.mjs')
 /** The test runner, which reads what a stopped run left (`--stopped`), with what it loads. */
 const READER = filesOf(
   'tools/test.mjs', 'tools/openFilesReporter.mjs', 'src/landing.mjs', 'tools/one-at-a-time.mjs', 'src/goliveFiles.mjs', 'src/awakeClock.mjs', 'src/runStop.mjs', 'src/testEvents.mjs', 'src/failureMark.mjs',
-  'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/fencePriority.mjs',
+  'src/pcSpeed.mjs', 'src/gitEnv.mjs', 'src/heavyRoot.mjs', 'src/fencePriority.mjs',
 )
 
 // As the test queue gives them to every test of a go-live (and of each rerun): a landing of this file must not get them, nor may a run
@@ -104,7 +104,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       world.branch('feat-a', { 'a.txt': 'a\n' })
       await world.boards()
       world.config({ gateBoard: world.gate('board-slow-pass'), lockBeatSeconds: 1, pollMs: 200 })
-      world.env.GATE_SLOW_MS = '9000'
+      // F156: the gate passes only once the test writes this file (after the second refused and the beat was seen), not on a 9 s
+      // timer, which a loaded PC outran: the first landing ended and removed feat-a before the second ran. 60 s without it fails the gate.
+      const gateHold = join(world.root, 'gate-hold')
+      world.env.GATE_HOLD = gateHold
       const first = world.land('feat-a', '-By', 'chat 3')
       const lock = join(world.data, 'landing.lock')
       const until = async (check, what) => { for (let n = 0; n < 600; n += 1) { const got = check(); if (got) return got; await new Promise(done => setTimeout(done, 100)) } throw new Error(`no ${what}`) }
@@ -123,8 +126,11 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const beaten = await until(() => { try { const now = JSON.parse(readFileSync(lock, 'utf8')); return now.at !== taken.at && now.phase === 'gate' && !ended && now } catch { return false } }, 'a beat during the gate')
       assert.equal(beaten.since, taken.since, 'a beat keeps when it was taken')
       assert.equal(ended, false, 'seen while the first landing was still in its gate')
+      // F156: now the gate may pass.
+      writeFileSync(gateHold, 'go\n')
       const done = await first
-      assert.equal(done.status, 0, done.out)
+      // F156: with the gate's log, which names a hold that never came.
+      assert.equal(done.status, 0, `${done.out}\nthe gate's log: ${logs().map(name => readFileSync(join(world.data, 'landings', name), 'utf8').slice(-1500)).join('\n')}`)
       assertCleanedUp(world)
     })
 
@@ -1166,6 +1172,87 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  test('B1721: a board that comes back with the new commit but can\'t read its messages is no board that came back: rolled back, and the rollback waits for one that can', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--unread-once'] })
+    world.config({ comeBackSeconds: 3 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    const out = lines(ran.out)
+    assert.equal(out.at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 3 s`)
+    const revert = git(world.main, 'rev-parse', 'HEAD')
+    assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
+    // The rollback's restart read them: both boards answer with the revert and nothing unread.
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
+    const [line] = world.landings()
+    assert.equal(line.result, 'rolled-back')
+    assertCleanedUp(world)
+  })
+
+  // B1771: the come-back check reads the commit with the light /api/version, then one full /api/state read with a long per-call limit.
+  test('B1771: a board that comes back with the new commit but needs over 10 s to build its state stands: the light read proves the commit, one long state read proves the board', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--slow-state', '12'] })
+    world.config({ comeBackSeconds: 45 })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    const [line] = world.landings()
+    assert.deepEqual([line.result, line.after], ['landed', head])
+    assertCleanedUp(world)
+  })
+
+  test('B1771: a board that answers its version but never builds its state is no board that came back: rolled back, and the rollback\'s restart is read the same way', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--state-hang-once'] })
+    world.config({ comeBackSeconds: 6 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but built no state within 6 s`)
+    const revert = git(world.main, 'rev-parse', 'HEAD')
+    assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
+    for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
+    assert.equal(world.landings()[0].result, 'rolled-back')
+    assertCleanedUp(world)
+  })
+
+  test('B1771: a state read that starts just before the come-back deadline runs its own limit (the old poll\'s 10 s), so a board that builds its state late still stands', LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    await world.boards({}, { args: ['--slow-state', '8'] })
+    world.config({ comeBackSeconds: 5 })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    assertCleanedUp(world)
+  })
+
+  test('B1771: a board whose light read says nothing unread but whose full state names an unread file is no board that came back', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--state-unread-once'] })
+    world.config({ comeBackSeconds: 6 })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 6 s`, ran.out)
+    assertCleanedUp(world)
+  })
+
+  test('B1771: an older board without the light read is read from /api/state as before, and the log line says so', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({ args: ['--no-version'] }, { args: ['--no-version'] })
+    const ran = await world.land('feat', '-By', 'chat 3')
+    assert.equal(ran.status, 0, ran.out)
+    assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
+    assert.ok(lines(ran.out).includes(`note: the board on ${world.ports[1]} has no light version read (an older board): its commit is read from /api/state as before`), ran.out)
+    assert.equal(world.landings()[0].after, head)
+    assertCleanedUp(world)
+  })
+
   test('a board that was started without its keeper is refused before anything changes in warm mode: it needs -Cold', LONG, async t => {
     const world = await makeWorld(t)
     world.branch('feat')
@@ -1175,6 +1262,31 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(lines(ran.out).at(-1), `refused: the board on ${world.ports[0]} was started without its keeper and cannot restart itself: it needs -Cold`)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
+    assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
+    assertCleanedUp(world)
+  })
+
+  test("B1721: a board that already can't read its messages is refused before anything changes: never landed and rolled back", LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    await world.boards({}, { args: ['--unread-now'] })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 1, ran.out)
+    assert.equal(lines(ran.out).at(-1), `refused: the board on ${world.ports[1]} can't read its messages (outbox.jsonl, EBUSY): it would not come back as good; land once it can`)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+    assert.equal(git(world.remote, 'rev-parse', 'main'), world.before)
+    assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
+    assertCleanedUp(world)
+  })
+
+  test("B1721: a board that said it can't read its messages and then gives no answer is refused at the deadline, never passed", LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    await world.boards({}, { args: ['--unread-now', '--mute-after-unread'] })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 1, ran.out)
+    assert.equal(lines(ran.out).at(-1), `refused: the board on ${world.ports[1]} can't read its messages (outbox.jsonl, EBUSY): it would not come back as good; land once it can`)
+    assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
     assert.equal(existsSync(join(world.data, 'landings')), false, 'no gate ran')
     assertCleanedUp(world)
   })
@@ -1302,6 +1414,27 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(refused.status, 1)
     assert.match(lines(refused.out).at(-1), /^refused: the mod gate cannot run: claude CLI not found \(the app's own claude\.exe is never used\) \(see /)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
+  })
+
+  // S12 (chat 1's review, 4): the go-lives' tempRoot moved to the project's .heavy folder; a gate cut before the switch left its
+  // worktree in the system temp, which is swept too, the same way, while the two differ. Mutant: only tempRoot swept.
+  test('S12: a cut gate in the system temp is swept too while tempRoot is another folder: the junction first, then the worktree', LONG, async t => {
+    const world = await makeWorld(t)
+    world.branch('feat')
+    const target = join(world.root, 'nm-target')
+    mkdirSync(target)
+    writeFileSync(join(target, 'keep.txt'), 'the files behind a junction must survive the sweep')
+    const old = join(world.systemTemp, 'land-gate-old00005')
+    git(world.main, 'worktree', 'add', '--detach', old, 'HEAD')
+    const linked = spawnSync('cmd.exe', ['/c', 'mklink', '/J', join(old, 'node_modules'), target], { windowsHide: true })
+    assert.equal(linked.status, 0, String(linked.stdout))
+    writeFileSync(`${old}.owner`, '999999')
+    git(world.main, 'branch', 'same')
+    const ran = await world.land('same')
+    assert.equal(existsSync(old), false, ran.out)
+    assert.ok(lines(ran.out).some(line => line.startsWith('note: removed the gate worktree ') && line.includes(old)), ran.out)
+    assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'the files behind a junction must survive the sweep')
+    assert.equal(world.worktrees(), 1)
   })
 
   test('gate worktrees a cut landing left are swept at the start: the junction first (its target untouched), then the worktree; one whose landing still runs is left', LONG, async t => {

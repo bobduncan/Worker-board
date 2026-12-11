@@ -9,6 +9,7 @@
 
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
+import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
 import { cp, mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { cpus, tmpdir } from 'node:os'
@@ -17,7 +18,10 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { keeperFence } from '../src/keeperStart.mjs'
-import { removeDir } from './tempDir.mjs'
+import { ROOT_ENV, folderNameOf } from '../tools/fileTemp.mjs'
+import { finishedRoots } from '../tools/test.mjs'
+import { sharedPs } from './psHost.mjs'
+import { removeDir, tempDir } from './tempDir.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures', 'mods']
@@ -45,13 +49,63 @@ const freePort = () => new Promise(done => {
     server.close(() => done(port))
   })
 })
-const ps = command => spawnSync('powershell', ['-NoProfile', '-NonInteractive', '-Command', command], { encoding: 'utf8', timeout: 30_000, windowsHide: true }).stdout.trim()
+// F147 part 1 (P2): the looks go through this file's PowerShell pool (test/psHost.mjs); they read node processes, never the PowerShell's own.
+const ps = command => sharedPs().run(command)
 /** `"<pid> <PriorityClass> <ProcessorAffinity>"` per pid, or `"<pid> gone"`. */
-const stateOf = pids => ps(`foreach ($id in @(${pids.join(',')})) { try { $p = Get-Process -Id $id -ErrorAction Stop; Write-Output "$($p.Id) $($p.PriorityClass) $($p.ProcessorAffinity)" } catch { Write-Output "$id gone" } }`).split(/\r?\n/)
+const stateOf = async pids => (await ps(`foreach ($id in @(${pids.join(',')})) { try { $p = Get-Process -Id $id -ErrorAction Stop; Write-Output "$($p.Id) $($p.PriorityClass) $($p.ProcessorAffinity)" } catch { Write-Output "$id gone" } }`)).split(/\r?\n/)
 /** Runs `program args` as a chat under Low would start it: Idle priority, the last two cores; the words it printed. */
 const startLow = (args, options = {}) => spawnSync('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '/WAIT', '""', process.execPath, ...args], { encoding: 'utf8', timeout: 90_000, windowsHide: true, ...options })
-/** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
 const inLike = text => text.replace(/'/g, "''").replace(/[[\]]/g, '[$&]')
+/**
+ * F24b, F149 review 2 and round 2: the command-line patterns (PowerShell -like) of what a killed run of the CPU job case left (its keeper
+ * and board copy, which WMI started in no tree): under the temp folder, and, since a run of tools/test.mjs gives each test file a folder
+ * of its own in a new run root, under each root of a run that is over (`roots`: tools/test.mjs finishedRoots), one exact prefix each.
+ * Never a wildcard over the roots: both test slots share the temp folder, and the other slot's live run of this very case is in one.
+ * The next run's start sweeps the old roots once these processes let go of them. PURE.
+ */
+const leftoverPatterns = ({ temp, roots = [] }) => [
+  `${inLike(temp)}\\board-idle-*\\kiwi-board\\server.mjs`,
+  ...roots.map(root => `${inLike(root)}\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs`),
+]
+/** The roots whose leftovers this run may stop: those of runs that are over beside this run's own root; none outside a tools/test.mjs run. */
+const overRoots = (root = process.env[ROOT_ENV]) => (root ? finishedRoots(dirname(root), { own: root }) : [])
+
+test('F24b, F149 review 2: what a killed CPU job run left is found under the temp folder and under each root of a run that is over', () => {
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\T' }), ['C:\\T\\board-idle-*\\kiwi-board\\server.mjs'], 'a plain node --test: as before')
+  assert.deepEqual(leftoverPatterns({ temp: 'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c', roots: ['C:\\H\\files-dEAd01'] }), [
+    'C:\\H\\files-ab12CD\\cpuStartIdle-1a2b3c\\board-idle-*\\kiwi-board\\server.mjs',
+    'C:\\H\\files-dEAd01\\cpuStartIdle-*\\board-idle-*\\kiwi-board\\server.mjs',
+  ], 'one exact prefix per root, never files-*')
+  assert.match(folderNameOf('test/cpuStartIdle.test.mjs'), /^cpuStartIdle-[0-9a-f]{6}$/, 'the folder name the pattern looks for')
+  assert.deepEqual(leftoverPatterns({ temp: "C:\\O'Brien" }), ["C:\\O''Brien\\board-idle-*\\kiwi-board\\server.mjs"], 'quoted for -like')
+})
+
+test('F149 round 2: a live run\'s root beside a dead one is never looked in: not this run\'s, not the other slot\'s, not a kept one', async t => {
+  const heavy = await tempDir(t, 'f149-slots-')
+  const root = (name, run) => {
+    mkdirSync(join(heavy, name, 'cpuStartIdle-1a2b3c'), { recursive: true })
+    if (run !== null) writeFileSync(join(heavy, name, 'run.json'), JSON.stringify(run))
+    return join(heavy, name)
+  }
+  const own = root('files-oWn001', { pid: process.pid })
+  const dead = root('files-dEAd01', { pid: 2_000_000_001 })
+  root('files-oTher1', { pid: process.pid })
+  root('files-kEPt01', { pid: 2_000_000_001, kept: true })
+  // F149b: a root with no run.json is over only past any run's hold (every run writes one first); a young one may be a run starting.
+  const unnamed = root('files-noNam1', null)
+  const then = new Date(Date.now() - 3 * 60 * 60 * 1000)
+  utimesSync(unnamed, then, then)
+  root('files-yOung1', null)
+  // F149b: a run.json that cannot be parsed (one being written) is a live run's.
+  mkdirSync(join(heavy, 'files-hALf01', 'cpuStartIdle-1a2b3c'), { recursive: true })
+  writeFileSync(join(heavy, 'files-hALf01', 'run.json'), '{"pid": 20')
+  // The real liveness probe: this process is the other slot's live runner.
+  const over = overRoots(own)
+  assert.deepEqual(over.sort(), [dead, unnamed].sort())
+  assert.equal(leftoverPatterns({ temp: join(own, 'cpuStartIdle-1a2b3c'), roots: over }).some(pattern => /oTher1|kEPt01|yOung1|hALf01|files-\*/.test(pattern)), false)
+  assert.deepEqual(overRoots(''), [], 'outside a tools/test.mjs run: no root')
+})
+/** Kills every node.exe whose command line runs `script` (a temp copy's server.mjs, or a demo keeper), whatever stdout said. */
 const killRunning = script => ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
 /** How many node.exe processes still run `script`. */
 const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' }).Count`)
@@ -59,7 +113,7 @@ const stillRunning = script => ps(`@(Get-CimInstance Win32_Process -Filter "Name
  * The keeper's board: its child that runs `script` (the command line, not the parent alone: Windows gives a dead process's pid out again
  * within seconds, and an orphan of the old process would then count as the keeper's child; seen with a lingering probe, 2026-11-14).
  */
-const childOf = (keeper, script) => Number(ps(`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${keeper}" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | Select-Object -First 1).ProcessId`))
+const childOf = async (keeper, script) => Number(await ps(`(Get-CimInstance Win32_Process -Filter "ParentProcessId=${keeper}" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | Select-Object -First 1).ProcessId`))
 /** The program name of `pid`'s parent (WmiPrvSE.exe for a process made through WMI), or '' when unknown. */
 const parentNameOf = pid => ps(`$up = (Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").ParentProcessId; if ($up) { (Get-CimInstance Win32_Process -Filter "ProcessId=$up").Name }`)
 
@@ -69,7 +123,7 @@ async function untilState(pids, want) {
   const history = []
   let seen = []
   while (Date.now() < until) {
-    seen = stateOf(pids)
+    seen = await stateOf(pids)
     if (history.at(-1) !== seen.join(' | ')) history.push(seen.join(' | '))
     if (seen.length === pids.length && seen.every(line => line.endsWith(` ${want}`))) return seen
     if (seen.every(line => line.endsWith(' gone'))) break
@@ -94,11 +148,11 @@ test('the probe, read while it runs: Idle, the two-core mask', windows, async t 
   const pid = await new Promise(done => shell.stdout.on('data', chunk => { out += chunk; const found = Number(out.trim().split(/\s+/)[0]); if (found) done(found) }))
   t.after(async () => {
     shell.kill()
-    ps(`Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue`)
+    await ps(`Stop-Process -Id ${pid} -Force -ErrorAction SilentlyContinue`)
     const until = Date.now() + 5000
-    while (Date.now() < until && stateOf([pid])[0] !== `${pid} gone`) await new Promise(done => setTimeout(done, 200))
+    while (Date.now() < until && (await stateOf([pid]))[0] !== `${pid} gone`) await new Promise(done => setTimeout(done, 200))
   })
-  assert.deepEqual(stateOf([pid]), [`${pid} Idle ${LAST_TWO.toString()}`], 'the start line applies Idle and the two-core mask')
+  assert.deepEqual(await stateOf([pid]), [`${pid} Idle ${LAST_TWO.toString()}`], 'the start line applies Idle and the two-core mask')
 })
 
 // S6 (PC plan; chat 1, 2026-12-06): inside a heavy run (a gate) the WMI keeper is made on the run's fence (src/keeperStart.mjs keeperFence), so
@@ -112,10 +166,10 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
     const script = `server.mjs*--demo --port ${port}`
     const until = Date.now() + 15_000
     do {
-      killRunning(script)
+      await killRunning(script)
       await new Promise(done => setTimeout(done, 400))
-    } while (Date.now() < until && stillRunning(script) !== '0')
-    assert.equal(stillRunning(script), '0', 'keeper and board of the demo are gone')
+    } while (Date.now() < until && (await stillRunning(script)) !== '0')
+    assert.equal(await stillRunning(script), '0', 'keeper and board of the demo are gone')
   })
   const started = startLow([join(ROOT, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
@@ -123,8 +177,8 @@ test('F24b through start-board.mjs, under F10: the keeper is made by WMI and inh
   // S6 (chat 1's review): in a Low fence the fence's cores are the two the chat's start had, so the cores alone cannot tell WMI's keeper
   // from a child's: the route is read as well.
   assert.doesNotMatch(started.stdout, /started as a child/, 'made through WMI')
-  assert.equal(parentNameOf(keeper).toLowerCase(), 'wmiprvse.exe', 'the keeper is a child of WMI\'s provider host, not of the chat\'s start')
-  const board = childOf(keeper, `server.mjs --demo --port ${port}`)
+  assert.equal((await parentNameOf(keeper)).toLowerCase(), 'wmiprvse.exe', 'the keeper is a child of WMI\'s provider host, not of the chat\'s start')
+  const board = await childOf(keeper, `server.mjs --demo --port ${port}`)
   assert.ok(Number.isInteger(board) && board > 0, 'the keeper has its board')
   const seen = await untilState([keeper, board], `Normal ${WMI_CORES.toString()}`)
   assert.deepEqual([...seen], [`${keeper} Normal ${WMI_CORES.toString()}`, `${board} Normal ${WMI_CORES.toString()}`], `a WMI keeper: Normal on all cores (the fence's inside a heavy run), nothing inherited; saw over time: ${(seen.history ?? seen).join(' >> ')}`)
@@ -137,10 +191,10 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
   t.after(async () => {
     const until = Date.now() + 15_000
     do {
-      killRunning(script)
+      await killRunning(script)
       await new Promise(done => setTimeout(done, 500))
-    } while (Date.now() < until && stillRunning(script) !== '0')
-    assert.equal(stillRunning(script), '0')
+    } while (Date.now() < until && (await stillRunning(script)) !== '0')
+    assert.equal(await stillRunning(script), '0')
   })
   // The keeper itself at Idle on the two cores, as a chat under Low would spawn it; it runs on (no /WAIT), its board under it.
   const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', LAST_TWO.toString(16), '/B', '""', process.execPath, join(ROOT, 'server.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: ROOT, windowsHide: true, stdio: 'ignore' })
@@ -150,7 +204,7 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
   const until = Date.now() + 120_000
   let pids = []
   while (Date.now() < until && pids.length < 2) {
-    pids = ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | ForEach-Object { $_.ProcessId }`).split(/\r?\n/).filter(Boolean).map(Number)
+    pids = (await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${inLike(script)}*' } | ForEach-Object { $_.ProcessId }`)).split(/\r?\n/).filter(Boolean).map(Number)
     if (pids.length < 2) await new Promise(done => setTimeout(done, 500))
   }
   assert.equal(pids.length, 2, `keeper and board: ${pids}`)
@@ -161,8 +215,9 @@ test('F24b, server.mjs alone, directly: the demo keeper started with start /LOW 
 test('F24b, the CPU job: a copy of the board at Full started at Idle on two cores runs its keeper and board at Normal on all cores', windows, async t => {
   // A run that was ended (a queue's give-way, cap or stop: taskkill /T /F) never ran its t.after, and this copy's keeper, made by WMI, is
   // in no tree: first end what such a run left, only the processes that run a copy of this case under the temp folder (review 2026-12-02).
-  const leftover = `${inLike(tmpdir())}\\board-idle-*\\kiwi-board\\server.mjs`
-  ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+  for (const leftover of leftoverPatterns({ temp: tmpdir(), roots: overRoots() })) {
+    await ps(`Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${leftover}*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`)
+  }
   const dir = await mkdtemp(join(tmpdir(), 'board-idle-'))
   const board = join(dir, 'kiwi-board')
   t.after(async () => {
@@ -170,10 +225,10 @@ test('F24b, the CPU job: a copy of the board at Full started at Idle on two core
     const script = join(board, 'server.mjs')
     const until = Date.now() + 15_000
     do {
-      killRunning(script)
+      await killRunning(script)
       await new Promise(done => setTimeout(done, 500))
-    } while (Date.now() < until && stillRunning(script) !== '0')
-    assert.equal(stillRunning(script), '0', 'every process of the copy is gone')
+    } while (Date.now() < until && (await stillRunning(script)) !== '0')
+    assert.equal(await stillRunning(script), '0', 'every process of the copy is gone')
     for (let tries = 0; tries < 10; tries++) {
       try {
         await removeDir(dir)
@@ -197,7 +252,7 @@ test('F24b, the CPU job: a copy of the board at Full started at Idle on two core
   const started = startLow([join(board, 'start-board.mjs'), '--port', String(port)], { cwd: board, env: { ...process.env, WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CPU: 'on' } })
   const keeper = Number(started.stdout.match(/process (\d+)/)?.[1])
   assert.ok(Number.isInteger(keeper), `${started.stdout} ${started.stderr}`)
-  const child = childOf(keeper, join(board, 'server.mjs'))
+  const child = await childOf(keeper, join(board, 'server.mjs'))
   assert.ok(Number.isInteger(child) && child > 0, 'the keeper has its board')
   const seen = await untilState([keeper, child], `Normal ${ALL.toString()}`)
   assert.deepEqual(seen, [`${keeper} Normal ${ALL.toString()}`, `${child} Normal ${ALL.toString()}`], `keeper and board at Normal on all ${CORES} cores; saw: ${seen.join(' | ')}`)

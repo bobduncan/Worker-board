@@ -437,7 +437,9 @@ test('only the Shut down ends Away: once in the server, in its own function, bef
   const server = (await readFile(join(HERE, '..', 'server.mjs'), 'utf8')).replaceAll('\r\n', '\n')
   assert.equal(server.split('endAwayAtShutdown(').length, 2)
   const look = server.slice(server.indexOf('const shutdownLook = async () => {'), server.indexOf('const shutdownNow = async body => {'))
-  assert.match(look, /leaving = \{ at: clock\(\), why: 'shutdown' \}[^]*await endAwayAtShutdown\(\{ cpu, keepers: awayKeepers, settle: settleWithin, ms: RESTART_WAIT_MS[^]*process\.exit\(0\)/)
+  assert.match(look, /leaving = \{ at: clock\(\), why: 'shutdown' \}[^]*await restBeforeExit\('Shut down', \(\) => endAwayAtShutdown\(\{ cpu, keepers: awayKeepers, settle: settleWithin, ms: AWAY_END_MS[^]*process\.exit\(0\)/)
+  // B1726: Away's end keeps its 10 s; the board's own wait for its work has its own number.
+  assert.match(server, /^const AWAY_END_MS = 10_000$/m)
 })
 
 // ---- the page

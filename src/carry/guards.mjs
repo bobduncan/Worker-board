@@ -5,6 +5,7 @@
 import { foldWords } from '../outboxFold.mjs'
 import { RESUMED } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
+import { isNoBranch } from '../work/noBranch.mjs'
 
 export const LOCK_FRESH_MS = 15 * 60_000
 export const TEXT_MOST_BYTES = 10 * 1024 * 1024
@@ -116,9 +117,10 @@ export function boardStepsOf(items, boardBranches = []) {
     if (state === null || ['done', 'dropped'].includes(state)) continue
     const branch = valueOf(item, 'Branch')
     const isFix = valueOf(item, 'Priority') === 'fix'
-    const onBoard = branch !== null && branch !== 'none' && boardBranches.includes(branch)
+    // B1833: the one no-branch rule (None and '-' too).
+    const onBoard = !isNoBranch(branch) && boardBranches.includes(branch)
     if (!isFix && !onBoard) continue
-    out.push({ id: valueOf(item, 'Id'), title: valueOf(item, 'Title') ?? '', state, branch: branch ?? 'none', why: isFix ? 'Priority: fix' : 'its branch is in the board repository' })
+    out.push({ id: valueOf(item, 'Id'), title: valueOf(item, 'Title') ?? '', state, branch: isNoBranch(branch) ? 'none' : branch, why: isFix ? 'Priority: fix' : 'its branch is in the board repository' })
   }
   return out.sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }))
 }

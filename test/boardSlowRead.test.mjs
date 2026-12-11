@@ -15,6 +15,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
+import { readTextForWait } from './readForWait.mjs'
+import { WAIT_WORDS } from '../src/callTrace.mjs'
 import { WATCH_RULES } from '../src/supervisor/rules/watch.mjs'
 import { buildView } from '../src/supervisor/view.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
@@ -27,7 +29,33 @@ const MIN = 60_000
 /** Every whole read of the copy takes this long; what must not wait for one answers well within it. */
 const READ_MS = 5_000
 const QUICK_MS = 2_000
+/** F156 (c): a call the board answered in time but whose reply never reached the test in this long is a hang, whatever the load. */
+const HANG_MS = 15_000
 const pause = ms => new Promise(done => setTimeout(done, ms))
+
+/** F156 (c): the copy's trace line of the work call `request` (data/call-trace.jsonl), waited for up to 5 s; its text, or why there is none. */
+async function traceOf(board, request) {
+  for (const end = Date.now() + 5_000; ;) {
+    const text = await readTextForWait(join(board, 'data', 'call-trace.jsonl')).catch(error => `(no trace file: ${error.message})`)
+    const line = text.split('\n').find(one => one.includes(`"request":"${request}"`))
+    if (line) return line
+    if (Date.now() >= end) return `(no trace line for ${request})`
+    await pause(200)
+  }
+}
+
+/** F156 (B): the waits a trace marks as the disk's: `flush` and `rename`, only when its slowFile (or fsWhy) says why `disk`. */
+const DISK_WAITS = ['flush', 'rename']
+const isDiskHeld = line => line?.slowFile?.why === 'disk' || line?.fsWhy === 'disk'
+/**
+ * F156 (B): the ms of a trace line's disk waits, 0 when the trace does not say the disk held a file. Per part the larger of its
+ * flush and rename (each is the time one of its kind was under way, and the two may overlap: never taken out twice), then summed.
+ */
+const diskMsOf = line => (!isDiskHeld(line) ? 0 : Object.values(line?.waits ?? {})
+  .map(part => Math.max(0, ...DISK_WAITS.map(wait => (Number.isFinite(part?.[wait]) ? part[wait] : 0)))).reduce((sum, ms) => sum + ms, 0))
+/** F156 (B): every part of a trace line's waits in words, with its ms ("action: flush (flush) 5051 ms, rest (cause not known) 12 ms"). */
+const waitsSaid = line => Object.entries(line?.waits ?? {}).map(([part, waits]) => `${part}: ${Object.entries(waits ?? {})
+  .map(([wait, ms]) => `${wait} (${WAIT_WORDS[wait] ?? 'not a known wait'}) ${ms} ms`).join(', ')}`).join('; ') || 'no waits'
 
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -139,14 +167,31 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // (busy, then idle: the idle after a busy resets the state and starts a whole read of 5 s; the note comes while it runs.)
   assert.equal((await report('Lead', 'busy')).status, 200)
   assert.equal((await report('Lead', 'idle')).status, 200)
-  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }))
+  const noteId = `digger-id-${Date.now()}-9`
+  const noted = await timed(() => work('Digger', { action: 'note', to: 'main', text: 'a note while the board reads' }, noteId))
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
-  assert.ok(noted.ms < QUICK_MS, `a work note waited ${noted.ms} ms for a whole read`)
+  // F156 (c): the 2 s rule (B760, B1030) is the board's own: the note's trace from its send to its answer, stamped when the reply is
+  // written and closed (callTrace's end, at the response's close, server.mjs), and it answers from the kept state. Measured at the test
+  // process it also counted the PC's load after the answer: a gate run read 3029 ms for a board answer of 377 ms (trace: kept, cpuMax 93).
+  // A real hang still fails on the wall clock at 15 s. The wall time and the trace line are in every message.
+  const noteLine = await traceOf(board, noteId)
+  const note = (() => { try { return JSON.parse(noteLine) } catch { return null } })()
+  // F156 (B): a gate's note waited 5051 ms, all of it the flush of the store's files to a disk that held them (slowFile flush, why
+  // disk): no read. So the board's time less only the waits its trace marks as the disk's must stay under 2 s; nothing else is taken out.
+  const diskMs = diskMsOf(note)
+  const say = `wall time ${noted.ms} ms; board time ${note?.total} ms, of it the disk's ${diskMs} ms; its waits: ${waitsSaid(note)}; its trace: ${noteLine}`
+  assert.ok(noted.ms < HANG_MS, `a work note hung: ${say}`)
+  assert.ok(note !== null, `no trace line of the note: ${say}`)
+  assert.equal(note.stateWhy, 'kept', `the note did not answer from the kept state: ${say}`)
+  assert.ok(Number.isFinite(note.total) && note.total - diskMs < QUICK_MS, `a work note waited ${note.total - diskMs} ms on the board (not the disk's) for a whole read: ${say}`)
 
   // Two work calls answered after their mods gave up (sent 15 s and 20 s before): the board counts both, and board-slow
   // finds them as one.
-  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-1`)
-  await work('Lead', { action: 'next' }, `lead-id-${Date.now() - 20_000}-2`)
+  // B1767: both from Digger. A late call from Lead would be held in its own chat (callTrace heldInChat): Digger's note, another
+  // chat's call, came quickly meanwhile, so the board was free and the wait was Lead's own.
+  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-10`)
+  const lateId = `digger-id-${Date.now() - 20_000}-11`
+  await work('Digger', { action: 'next' }, lateId)
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   let state = null
   await until(async () => {
@@ -158,14 +203,14 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   assert.deepEqual(found.map(one => one.key), ['board-slow board'])
 
   // B1139: the copy's own trace (data/call-trace.jsonl) holds each work call cut into its parts, timed from the chat's send: the
-  // late `next` of the Lead reads about 20 s, nearly all of it before the board took it.
+  // late `next` (Digger's, sent 20 s before) reads about 20 s, nearly all of it before the board took it.
   let traced = []
   await until(async () => {
-    traced = (await readFile(join(board, 'data', 'call-trace.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(line => JSON.parse(line))
-    return traced.some(one => one.request?.startsWith('lead-id-'))
+    traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(line => JSON.parse(line))
+    return traced.some(one => one.request === lateId)
   }, 'the trace of the late call')
-  const late = traced.find(one => one.request?.startsWith('lead-id-'))
-  assert.deepEqual([late.action, late.chat, late.status, late.attempt], ['next', 'Lead', 200, 1])
+  const late = traced.find(one => one.request === lateId)
+  assert.deepEqual([late.action, late.chat, late.status, late.attempt], ['next', 'Digger', 200, 1])
   assert.ok(late.total >= 20_000 && late.beforeBoard >= 19_000, JSON.stringify(late))
   for (const mark of ['lock', 'body', 'known', 'begin', 'fresh', 'ctx', 'action', 'answered']) assert.ok(Number.isFinite(late.marks[mark]), `${mark}: ${JSON.stringify(late.marks)}`)
   assert.ok(traced.some(one => one.action === 'note' && one.chat === 'Digger'))

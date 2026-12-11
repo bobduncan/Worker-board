@@ -5,15 +5,23 @@
 // reported anew, its check as still running ("Checking"), no "back to you" line went out, its row lost the step, and the worker could
 // be told to stop its own tests. It had not happened: all 1,391 such lines on 2026-12-01 were real. B1629 wrote the strict rule for
 // the owed result check; it stands here once, and the ten readers listed in DESIGN.md ask it, as resultCheck.mjs does. A pattern of
-// its own in one of them is the old fault. handOut.mjs FINISHED_MOVE still has one (DESIGN.md, "Not changed").
+// its own in one of them is the old fault. B1714: twelve more readers (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md,
+// handOut.mjs FINISHED_MOVE among them) ask `moveOf`, `writerOf`, `saysOf`, `roundOf`, `isRoundWritten` or `boardCheckOf` below (DESIGN.md, "Free
+// words in the other readers of a step's History"); B1715: entries 11 to 24 and 28 to 30 (takes, waits, hand-outs, finished times,
+// refines and hand-backs) ask them too, with `ownWordsOf` and `isTakeLine` below. B1728: entries 32 to 37 (asks and incidents) ask
+// `routedToOf`, `cameBackAt`, `wordsOf` and `saysOf` (DESIGN.md, "Free words in the readers of asks and incidents").
 //
 // What failing would look like: a step the board handed back shows "Checking" with no "back to you" line, or a step in review whose
 // History has a checkpoint with "→ review" or "server: check failed" after its newest report line. A real report that no longer
 // counts shows as the opposite: no clear owed after a report, a step left out of "Last task", a check never called stuck.
 //
+// B1715's failing would look like: a checkpoint or another free text changes a row's "since", a step's finished time, its order in the
+// list or who may check it; or the opposite, a real take, wait, end or hand-back is no longer seen (DESIGN.md, "Free words in the readers
+// of takes, waits, hand-outs, ends and refines").
+//
 // It imports nothing, so a reader in any folder takes it without a loop. PURE.
 
-const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}\s+/
+const HISTORY_TIME = /^-\s+\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2})?\s+/
 
 /**
  * The words of a History line ("- <date time> <who>: <words>"): what follows the first ": " after the time. The
@@ -64,30 +72,151 @@ export function isSideNameOf(name, listed, prefix = '') {
  * arrow. B1642: the board's own words also end there, so free words that start with them are none.
  */
 const STATE_WORDS = '[\\p{L}-]+(?: [\\p{L}-]+){0,3}'
-const handIn = (states, { notFrom = null, also = ['reported again'] } = {}) => {
-  const move = `${notFrom === null ? '' : `(?!${notFrom} → )`}${STATE_WORDS} → (?:${states})`
-  return new RegExp(`^(?:${[move, ...also].join('|')})(?:$| \\()`, 'u')
+/** B1714: a move's words (`moveOf`): two state names with the arrow, then the end or " (" and its why. */
+const MOVE_WORDS = new RegExp(`^(${STATE_WORDS}) → (${STATE_WORDS})(?:$| \\((.*)$)`, 'u')
+
+/**
+ * B1714 (entries 1 to 10, 25 and 26 of logs/b1642-other-patterns.md): who wrote a History line, as `wordsOf` reads it: what stands between
+ * its time and the first ": " ("server", "person", a chat's name as `writerName` writes it); null for a line that has none. A reader that
+ * counts only the board's own line checks this is "server" too, beside the words: one condition, never the proof (B1727: several of the
+ * board's own lines repeat a chat's words; `boardMoveOf`).
+ */
+export const writerOf = line => String(line).replace(HISTORY_TIME, '').match(/^(.*?):\s/)?.[1].trim() ?? null
+
+/**
+ * B1714: a move as api.mjs `move` writes it, by any writer: its words (`wordsOf`) are a state's name (letters, one to four words), the
+ * arrow, the new state, then the end or " (" and its why. `{ from, to, why }` (`why` without its closing bracket, null for none), or null.
+ * One pattern with B1642's report readers (`handIn` below). A chat's own words are never one: a checkpoint ("checkpoint <commit> · ...
+ * → review"), a step of its plan, a hold ("held: ..."), "Touches corrected: a → b" or a check line that quotes an arrow has more than a
+ * state's name before its arrow, and the new state's name must end the words or stand before " (". What the why says never counts,
+ * unless a reader reads it on purpose, whole or by its own first words (watch.mjs `handledSince`'s take-back). A move only the board
+ * writes is read with `boardMoveOf` (the whole line, writer "server", the states its own move leaves from and goes to).
+ */
+export function moveOf(line) {
+  const hit = MOVE_WORDS.exec(wordsOf(line))
+  return hit === null ? null : { from: hit[1], to: hit[2], why: hit[3] === undefined ? null : hit[3].replace(/\)$/, '') }
 }
 
-const REPORT = handIn('review')
-const HANDED_IN = handIn('review|in line', { notFrom: 'in line' })
-const MOVE_TO_REVIEW = handIn('review', { also: [] })
-const REPORT_OR_ASKED = handIn('review', { also: ['reported again', 'check asked again'] })
+/**
+ * B1642, B1714: a hand-in's reader: a move (`moveOf`) to one of `states`, never from `notFrom`, or one of the board's own words `also`
+ * (a report again by default), each to the end or " (".
+ */
+const handIn = (states, { notFrom = null, also = ['reported again'] } = {}) => {
+  const own = new RegExp(`^(?:${also.join('|') || '(?!)'})(?:$| \\()`, 'u')
+  return line => {
+    const move = moveOf(line)
+    return move !== null ? states.includes(move.to) && move.from !== notFrom : own.test(wordsOf(line))
+  }
+}
+
+const REPORT = handIn(['review'])
+const HANDED_IN = handIn(['review', 'in line'], { notFrom: 'in line' })
+const MOVE_TO_REVIEW = handIn(['review'], { also: [] })
+const REPORT_OR_ASKED = handIn(['review'], { also: ['reported again', 'check asked again'] })
 
 /** A report's line: a move to review (the go-live line's landing too, "in line → review"), or "reported again". */
-export const isReport = line => REPORT.test(wordsOf(line))
+export const isReport = line => REPORT(line)
 
 /**
  * B1629, P3: a line with which a step was handed in by its worker: its move to review, its move into the go-live line (its step ends
  * for it there, with all that a report needs), or "reported again". The line's landing ("in line → review") is the board's, never one.
  */
-export const isHandedIn = line => HANDED_IN.test(wordsOf(line))
+export const isHandedIn = line => HANDED_IN(line)
 
 /** B148: a move to review alone, never "reported again". */
-export const isMoveToReview = line => MOVE_TO_REVIEW.test(wordsOf(line))
+export const isMoveToReview = line => MOVE_TO_REVIEW(line)
 
 /** B404, P2: a report, or the person's "Check again" ("check asked again"): each has the board check the step anew. */
-export const isReportOrAsked = line => REPORT_OR_ASKED.test(wordsOf(line))
+export const isReportOrAsked = line => REPORT_OR_ASKED(line)
+
+/**
+ * B1714 (chat 1's early core review, small 1): THE round words of a refine, read here once: the line's words (`wordsOf`) are "refined,
+ * round <n>" or "refined is ready", then the end or " (" and its why ("refined is ready (from the how of G60)"), by any writer; never a
+ * hold or a checkpoint that ends so. `{ round, ready, why }` (`round` the number or null, `ready` for "refined is ready", `why` without its
+ * closing bracket or null), or null. Read by `isRoundWritten` (no why), goalGuard.mjs `firstRefinedAt` (any) and checkNotes.mjs
+ * `agreedTimes` (ready, any why), effort.mjs `refinedAtOf` (any) and refineGate.mjs (B1715: its round written, `isRoundWritten`, and a
+ * round with its number, its copies WRITTEN and ROUND gone).
+ */
+const ROUND_WORDS = /^refined(?:, round (\d+)| is ready)(?:$| \((.*)$)/
+export function roundOf(line) {
+  const hit = ROUND_WORDS.exec(wordsOf(line).trimEnd())
+  return hit === null ? null : { round: hit[1] === undefined ? null : Number(hit[1]), ready: hit[1] === undefined, why: hit[2] === undefined ? null : hit[2].replace(/\)$/, '') }
+}
+
+/**
+ * B667, B1714 (entry 25, and stepAsks.mjs's copy of the same rule): a refine round written: its round words (`roundOf`) with no why, by
+ * any writer. A "refined is ready" with more words after it ("(from the how of G60)") is none here (goalGuard.mjs counts it as a refine).
+ */
+export const isRoundWritten = line => roundOf(line)?.why === null
+
+/**
+ * B1714: whether a History line's words are exactly `words`, or `words` and then ": " and more (the board's own line with its detail,
+ * "check run again by the board: failed: ..."), by `writer` when one is given ("server"): never words that only start so ("<words> and
+ * then ...") or quote them further on.
+ */
+export function saysOf(line, words, writer = null) {
+  if (writer !== null && writerOf(line) !== writer) return false
+  const own = wordsOf(line).trimEnd()
+  return own === words || own.startsWith(`${words}: `)
+}
+
+/**
+ * B1715 (entries 15 to 18, 22 to 24 and 30 of logs/b1642-other-patterns.md): the board's own words with more after their first ones (a
+ * time, a step's id, a fix's id, the go words), read from the START of a line's words (`wordsOf`, its end trimmed), by `writer` when given
+ * ("server"): `rule` begins with "^", and ends with "$" where the board writes the whole line ("parked (resumes after B12)"). Its match (with
+ * its groups), or null. Never the same words further on in a line: a checkpoint, a plan, a hold or a why that quotes them is none.
+ */
+export function ownWordsOf(line, rule, writer = null) {
+  if (writer !== null && writerOf(line) !== writer) return null
+  return rule.exec(wordsOf(line).trimEnd())
+}
+
+/** B1715: a chat's claim of a step, as api.mjs `take` writes it in the chat's own line (with "server" when the board takes it for one). */
+export const CLAIM_WORDS = 'claimed (in progress)'
+
+/**
+ * B1715 (entries 11 and 14): a chat's own take of a step: its move (`moveOf`) to taken, from taken to in progress, or its claim
+ * (`CLAIM_WORDS`, the whole words), by any writer: the reader compares the writer with the chat it asks for. The board's take FOR a chat
+ * is `takenForOf`. Never "→ taken" in a checkpoint, a plan or a why (held.mjs `takenAtOf`: a row's "since" moved to a checkpoint's minute;
+ * rethinkFocus.mjs: the wrong former worker of a stopped step).
+ */
+export function isTakeLine(line) {
+  const move = moveOf(line)
+  if (move !== null) return move.to === 'taken' || (move.from === 'taken' && move.to === 'in progress')
+  return wordsOf(line).trimEnd() === CLAIM_WORDS
+}
+
+/** B1715: a History line's time as the store writes it ("YYYY-MM-DD HH:MM", seconds too), and its writer, for the readers below. */
+const LINE_HEAD = /^-\s+(\d{4}-\d\d-\d\d \d\d:\d\d(?::\d\d)?)\s+([^:]{1,80}):\s/
+
+/**
+ * B1715 (chat 1's early core review, 2 and 4): THE take from the queue, read here once: a move (`moveOf`) from queued to taken or in
+ * progress, by any writer: `{ at, who }` (its time as written, and its writer; B1854: the chat the board took it for, when that is the
+ * board's own line "server: queued → taken (for <chat>)", `takenForOf`), or null. Read by handover.mjs `lastTakeAt` and
+ * holderTimers.mjs (`lastTakenAt`, `givenBackFrom`; before, its own copy TAKE_LINE). A cheap look for ": queued → " goes first: the
+ * hand-out asks it of every line of every step (about 4 ms a pass again instead of 20). Never those words in a checkpoint or a why.
+ */
+export function queuedTakeOf(line) {
+  const text = String(line ?? '')
+  if (!text.includes(': queued → ')) return null
+  const move = moveOf(text)
+  if (move?.from !== 'queued' || !['taken', 'in progress'].includes(move.to)) return null
+  const head = LINE_HEAD.exec(text)
+  if (head === null) return null
+  // B1854: the board's own take FOR a chat ("server: queued → taken (for X)", `takenForOf`, the whole line) is X's take; the same words
+  // in a chat's line or a why stay that chat's (or none), and any other take by the board stays the server's.
+  return { at: head[1], who: takenForOf(text) ?? head[2].trim() }
+}
+
+/**
+ * B1715 (chat 1's early core review, 2): THE move to done, read here once: its time as written (seconds too), or null for every other
+ * line. A move (`moveOf`) from any state, also one of several words ("in progress → done"; the old copies took one word only), by any
+ * writer. Read by doneDays.mjs (the finished steps), supervisor/rules/watch.mjs (when an incident's fix went done), state.mjs `doneTimes`
+ * and api.mjs `doneAtOf`. Never "→ done" in a checkpoint or a why.
+ */
+export function doneMoveAt(line) {
+  return moveOf(line)?.to === 'done' ? LINE_HEAD.exec(String(line))?.[1] ?? null : null
+}
 
 /** The board's own line of its check of a report ("- 2026-10-27 21:03 server: check failed: ..."); the result check is another line. */
 const CHECKED = /^-\s+\S+ \S+ server: check (passed|failed)\b/
@@ -152,3 +281,24 @@ export function givenToOf(line) {
   const chat = move === null || move.why === null ? null : GIVEN_TO_WHY.exec(move.why)?.[1].trim() ?? null
   return chat === null ? null : { at: move.at, chat }
 }
+
+/**
+ * B1728 (entry 32 of logs/b1642-other-patterns.md): the route the board gave an ask (api.mjs `makeAsk` and `routeAsk`: "server: autopilot:
+ * routed to <route>", keptLook.mjs `routedWords`), read whole: its words are exactly those, written by the board ("server"); the route,
+ * or null. Read by autopilot.mjs `isAutopilotRouted` and `routedAt`, and stepAsks.mjs (an ask kept for the recap). Before, " autopilot:
+ * routed to <word>" at the end of any line: another chat's question that joined the ask ("also from <chat>: ...") or a hand-over's why
+ * ("to the person: ...") could end so, and Autopilot took the ask for routed and left it, or gave it another routing time.
+ */
+const ROUTED_WORDS = /^autopilot: routed to (\w+)$/
+export const routedToOf = line => ownWordsOf(line, ROUTED_WORDS, 'server')?.[1] ?? null
+
+/**
+ * B1728 (entry 36, and stability.mjs COMEBACK_LINE: one rule for the three readers): an incident's "came back" as api.mjs `reportIncident`
+ * writes it, read whole: "came back (seen <n> times)", or with "; old case outlived its close" or "its fix" before the bracket closes. By
+ * any writer: the one that files the finding writes it (the board's rules as "server", the Supervisor's sweep as its own chat, whose
+ * name the project's settings give). Its time as written (seconds too), or null. Read by supervisor/incidents.mjs (when it was last
+ * found), supervisor/rules/watch.mjs `obsoleteWrong` and stability.mjs (the day it came back). Before, ": came back" anywhere: the why of a
+ * close ("closed: no fault: came back once") gave the incident a later found time, or filed a false obsolete-wrong.
+ */
+const CAME_BACK_WORDS = /^came back \(seen \d+ times(?:; old case outlived its (?:close|fix))?\)$/
+export const cameBackAt = line => (ownWordsOf(line, CAME_BACK_WORDS) === null ? null : LINE_HEAD.exec(String(line))?.[1] ?? null)

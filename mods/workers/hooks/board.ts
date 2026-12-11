@@ -23,13 +23,18 @@ export const REPORT_PATH = '/api/bridge/report'
  * for a helper and for what may be one, never for a command alone. What failing would look like: "safe to restart" while a helper
  * works, or a pause that waits for hours for a chat that has only a command.
  */
-export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean }
-/** B1648: what still runs after the turn, as a report says it. */
-export type Running = Pick<TurnReport, 'background' | 'agents'>
-/** B1648: the report of a state: what still runs counts for idle only, and `agents` beside background work only. */
+export type TurnReport = { state: 'busy' | 'idle' | 'asking' | 'ended'; since: number; background: boolean; agents?: boolean; unsure?: true }
+/**
+ * B1648: what still runs after the turn, as a report says it. B1640 (remark 2): `unsure`, the background is only a guess (after a load
+ * this copy could not tell what runs: register.tsx `backgroundNow`), no task it knows of. The board then does not count it as work once
+ * the chat's process has ended (src/chatReport.mjs `asleepLane`). What failing would look like: a finished idle chat woken with "go on
+ * from where you were" after the app crashed while its mod was unsure.
+ */
+export type Running = Pick<TurnReport, 'background' | 'agents' | 'unsure'>
+/** B1648: the report of a state: what still runs counts for idle only, and `agents` and `unsure` beside background work only. */
 export function reportOf(state: TurnReport['state'], since: number, running: Running): TurnReport {
   const background = state === 'idle' && running.background
-  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}) }
+  return { state, since, background, ...(background && running.agents !== undefined ? { agents: running.agents } : {}), ...(background && running.unsure === true ? { unsure: true } : {}) }
 }
 
 /**
@@ -294,7 +299,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.45.0'
+export const MOD_VERSION = '0.47.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
@@ -369,6 +374,43 @@ export function backgroundStartOf(tool: string, input: { run_in_background?: unk
   if (startsHelper(tool)) return WORKFLOW_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
   if (tool !== 'Monitor' && input.run_in_background !== true) return null
   return STARTED_ID.exec(JSON.stringify(out ?? ''))?.[1] ?? null
+}
+
+/**
+ * B1696: a workflow's run, as its start answers it: the run's id, and the folders its record may stand in. The app (2.1.330 to 2.1.335
+ * read) writes `<project>/<session>/workflows/<runId>.json` once the run ends, in the session it has AT THAT TIME (a /clear moves it
+ * to the new one), and names `transcriptDir` `<project>/<session>/subagents/workflows/<runId>` in the start's result.
+ */
+export type WorkflowRun = { id: string; project: string; session: string }
+/** The run of a Workflow call's answer (`{ result }`), or null for any other shape: a cloud run, words only, another folder. */
+export function runOf(out: unknown): WorkflowRun | null {
+  const result = isRecord(out) && isRecord(out.result) ? out.result : null
+  const id = result?.runId
+  const dir = result?.transcriptDir
+  if (typeof id !== 'string' || !/^wf_[\w-]{3,60}$/.test(id) || typeof dir !== 'string') return null
+  const found = /^(.+)[\\/]([\w-]{3,80})[\\/]subagents[\\/]workflows[\\/]([\w-]+)$/.exec(dir)
+  return found === null || found[3] !== id ? null : { id, project: found[1], session: found[2] }
+}
+/** Whether a kept run is whole (kept.ts). */
+export function isRun(value: unknown): value is WorkflowRun {
+  return isRecord(value) && typeof value.id === 'string' && /^wf_[\w-]{3,60}$/.test(value.id) && typeof value.project === 'string' && value.project !== '' && typeof value.session === 'string' && /^[\w-]{3,80}$/.test(value.session)
+}
+/** The record's own task and status, by the whole JSON (never a text search: a result or a script may name another status first). */
+export type RunRecord = { taskId: string; status: string }
+export function parseRunRecord(text: string): RunRecord | null {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text)
+  } catch {
+    return null
+  }
+  return isRecord(raw) && typeof raw.taskId === 'string' && typeof raw.status === 'string' ? { taskId: raw.taskId, status: raw.status } : null
+}
+/** How a run ended for this task by its record: only these three, and only the record of this very task (a resume writes over it). */
+export type RecordEnd = 'completed' | 'failed' | 'killed'
+export function recordEnd(record: RunRecord, taskId: string): RecordEnd | null {
+  if (record.taskId !== taskId) return null
+  return record.status === 'completed' || record.status === 'failed' || record.status === 'killed' ? record.status : null
 }
 
 /**

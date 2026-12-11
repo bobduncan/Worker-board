@@ -27,7 +27,7 @@ import { boardLanes, isWakeWord, wakeWordOf, wakerOrder } from './say.mjs'
 import { envelopesOf } from './work/handover.mjs'
 import { isHolding } from './work/pause.mjs'
 import { CARRY_SEND_MS, CARRY_VERDICT_MS, COURIER, COURIER_WAIT_MS, carriedChats, carrierOf, carryWord, isSendRefusal, isSilentSend, noteHandRefused, plainWhy } from './wakeCarry.mjs'
-import { moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
+import { TORN, moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
 
 /** A wake attempt sent this long ago without the woken chat's report is failed. */
 export const WAKE_VERDICT_MS = 2 * 60_000
@@ -782,6 +782,8 @@ export function wakeNeeds(state, outbox = [], { resumeList = [], canLaunch = tru
     if (lane?.isRunning !== false || lane.isLeftover === true || (lane.removedAt ?? null) !== null || typeof lane.name !== 'string') continue
     // F9: a chat whose Workers mod was unloaded has no mod left to answer a wake: the person restarts it (src/modGone.mjs).
     if ((lane.modGone ?? null) !== null) continue
+    // B1619 (chat 1's review, finding 104): a chat whose removal is under way is woken for nothing (one hands answer could wake and archive it).
+    if (lane.removal?.isOpen === true) continue
     const need = needOf(lane, { state, waiting, prefix, resumeList, ownerName })
     if (need === null) continue
     const paths = pathsOf(lane, canLaunch === true)
@@ -966,12 +968,16 @@ export function wakesOfFile(value) {
 /**
  * The record at the board's start: `{ record, setAside, unread }`, as `readReports`: no file is an empty record; a torn
  * file or one of another shape is moved aside as `<file>.broken-<time>`; one that could not be read or moved is `unread`.
+ * B1864: `keepAside` false: neither is moved, the read gives `code` TORN (src/write.mjs `readKept`).
  */
-export async function readWakes(file, now, fs = undefined) {
-  const read = await readKept(file, now, fs)
-  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread }
+export async function readWakes(file, now, fs = undefined, { keepAside = true } = {}) {
+  const read = await readKept(file, now, fs, { keepAside })
+  // B1721: `code` for a file that is there but could not be read: the board owes its read and writes nothing over it until then.
+  if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread, ...(typeof read.code === 'string' ? { code: read.code } : {}) }
   const record = wakesOfFile(read.value)
   if (record !== null) return { record, setAside: null, unread: null }
+  // B1864: a read that writes nothing (`keepAside` false) leaves a file of another shape where it is, owed.
+  if (!keepAside) return { record: emptyWakes(), setAside: null, unread: 'not wakes, not read yet', code: TORN }
   const aside = `${file}.broken-${stampOf(now)}`
   try {
     await moveInPlace(file, aside, fs)
@@ -990,9 +996,30 @@ export function wakesSaver({ file, record, waitMs = WAKES_SAVE_MS, write = write
     timer = null
     isDirty = false
     const text = textOfWakes(record)
-    writing = writing.then(() => write(file, text)).then(onSaved, onError).catch(() => {})
+    writing = writing.then(() => write(file, text)).then(onSaved, error => {
+      // B1721 round 2: a failed save counts as a change, so the next change or flush writes it again.
+      isDirty = true
+      onError(error)
+    }).catch(() => {})
   }
   return {
+    /** B1721 round 2: whether the file holds the record as it is: no change waits for its save (a failed save is one). */
+    isSaved: () => !isDirty,
+    /**
+     * B1721 (chat 1's last check): no save starts from now until the next change or flush, and the one under way has ended: before a
+     * gain after another process's hold reads the file, so no timer set before writes this process's older record over the other's.
+     */
+    async pause() {
+      if (timer !== null) clearTimer(timer)
+      timer = null
+      await writing
+    },
+    /** B1721 round 3: the record was put in place from the file: nothing of it waits to be saved. */
+    forget() {
+      if (timer !== null) clearTimer(timer)
+      timer = null
+      isDirty = false
+    },
     changed() {
       isDirty = true
       if (timer !== null) return
