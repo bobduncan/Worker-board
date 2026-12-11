@@ -3493,7 +3493,7 @@ async function main(args) {
   let leaveTurn = Promise.resolve()
   const inLeaveTurn = work => {
     const run = leaveTurn.then(work, work)
-    leaveTurn = run.catch(() => {})
+    leaveTurn = run.catch(error => console.error(`B1619: a leave turn failed: ${error?.message ?? error}`))
     return run
   }
   /** B1619: ends the leave mark of `name` (a new worker takes the name), with a board.log line; nothing when there is none. */
