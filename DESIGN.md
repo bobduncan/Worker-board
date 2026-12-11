@@ -6914,7 +6914,8 @@ decides on, **status** is what the pill shows.
   owner, no main-chat word to wake it once stopped), and its "No ask filed" card says "its board link is gone" and offers only
   "Open <chat>'s chat".
   A popup ask about the board's own tools (Q742, Q744) makes no Waiting for you: Working, "its call to the board is slow"; the
-  Supervisor's board-slow counts it, unless a late answer from a minute before its filing to 10 min after stands for that call.
+  Supervisor's board-slow counts the work tool's only (`use workers (work)`, B1893: the chat tool writes local card files and never
+  calls the board), unless a late answer from a minute before its filing to 10 min after stands for that call.
   It is no filed form ask and no filing of the chat's questions: one whose withdraw got lost never hides a later real question
   (the board's own "Asked you a question in its chat" card stands).
   A real popup's hands entry, "Waiting for you" (the worker rows, the Advisor's, its helper's and the Product owner's cards, the

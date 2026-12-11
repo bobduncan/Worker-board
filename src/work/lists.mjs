@@ -11,7 +11,7 @@ import { NOTE_LINE, PARTNER_ANSWER_MS, TAKE_BACK_MS, isDecidedForYou, isRoutedTo
 import { TOOK_ADVICE, autopilotRoute, formHandsOf, routedAt, standsForPerson } from './autopilot.mjs'
 import { heldAtMs, heldFrom, isHeld } from './askHold.mjs'
 import { isKeptLook } from './keptLook.mjs'
-import { isBoardCallPopup } from './yourWords.mjs'
+import { isBoardCallPopup, isBoardWorkCallPopup } from './yourWords.mjs'
 import { isRecap } from './recap.mjs'
 import { saysOf } from './reportLines.mjs'
 
@@ -64,12 +64,12 @@ const asksOfStore = work => itemsOf(work).filter(item => valueOf(item, 'Kind') =
 /** How long a popup ask's call had been stuck when the mod filed it (the Workers mod's popup.ts `STUCK_SHOWN_MS`). */
 export const BOARD_CALL_POPUP_MS = 60_000
 /**
- * 2026-11-13 (Q742, Q744): the popup asks about the board's own tools, open or withdrawn, as the late work calls they stand for:
+ * 2026-11-13 (Q742, Q744): the work tool's popup asks (B1893: never the chat tool's), open or withdrawn, as the late work calls they stand for:
  * `[{ at, ms, popup }]`, `at` the time the ask was filed, `ms` how long the call had waited, `popup` the ask's id. The Supervisor's rule
  * board-slow counts them with the calls the board answered after the mod gave up.
  */
 export function boardCallPopups(work) {
-  return asksOfStore(work).filter(item => valueOf(item, 'Via') === 'form' && isBoardCallPopup(item))
+  return asksOfStore(work).filter(item => valueOf(item, 'Via') === 'form' && isBoardWorkCallPopup(item))
     .map(item => ({ at: askFiledMs(item), ms: BOARD_CALL_POPUP_MS, popup: valueOf(item, 'Id') }))
     .filter(one => Number.isFinite(one.at))
 }
