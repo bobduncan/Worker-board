@@ -2745,7 +2745,10 @@ async function main(args) {
   // B736 (X73, X87, X89): when the board heard no chat at all, and the work calls it answered after the chat's mod gave up.
   const hearing = bridgeKey === null ? null : hearingLog({ startedAt, quietMs: unknownAfterMs() })
   // B1891 (chat 1's review): the held calls of the last 10 minutes from the call trace, so a popup ask for one stays its chat's after a new start.
-  if (hearing !== null && traceFile !== null) await readFile(traceFile, 'utf8').then(text => seedHeldCalls(hearing, text, clock()), () => 0)
+  if (hearing !== null && traceFile !== null) await readFile(traceFile, 'utf8').then(text => seedHeldCalls(hearing, text, clock()), error => {
+    // No trace yet is a first start: nothing to seed. Any other failure is said, and the board starts without the held calls.
+    if (error?.code !== 'ENOENT') console.error(`The call trace could not be read for the held calls: ${error?.message ?? error}`)
+  })
   /**
    * Redesign Part 2 (2026-10-25): the reconciler at once, for a chat whose report just turned idle: the board gives it a
    * ready task the moment it is free (principle 1). Set below on a board that writes the store; nothing elsewhere.
