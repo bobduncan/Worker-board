@@ -68,12 +68,15 @@ test('the head counts each test status only when there is one, and all of them a
     assert.ok(head.some(text => /^2 ?running tests$/.test(text)), head.join(' | '))
     assert.ok(head.some(text => /^2 ?waiting for a test slot$/.test(text)), head.join(' | '))
     assert.match(page.text('#simple-workers'), /5 of 6 busy/)
+    // The proof's mutant 9b: the simple view's chip counts the busy statuses as the head does, not Working alone.
+    assert.ok(page.all('.simple-chip').some(one => /5 of 6 workers busy/.test(one.textContent)), page.all('.simple-chip').map(one => one.textContent).join(' | '))
   } finally { await page.close() }
   const none = await openPage({ state: stateOf([worker('Plain'), worker('Idle', { state: 'free', status: STATUSES.FREE, held: null })]), now: NOW })
   try {
     const head = none.all('#counts .count-pill').map(one => one.textContent.toLowerCase())
     assert.ok(!head.some(text => text.includes('running tests') || text.includes('test slot')), head.join(' | '))
     assert.match(none.text('#simple-workers'), /1 of 2 busy/)
+    assert.ok(none.all('.simple-chip').some(one => /1 of 2 workers busy/.test(one.textContent)), none.all('.simple-chip').map(one => one.textContent).join(' | '))
   } finally { await none.close() }
 })
 
