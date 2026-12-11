@@ -1149,7 +1149,7 @@ $('code-jobs-task').addEventListener('click', () => {
  * "Finish its step, then remove", as its row's buttons do. Closed unused it changes nothing but the limit; the line "N more than your
  * limit" opens it again. A worker that already leaves counts as gone.
  */
-let overLimit = { open: false, ticked: null }
+let overLimit = { open: false, ticked: null, touched: false }
 const workerNumber = name => Number(String(name).match(/(\d+)\s*$/)?.[1] ?? 0)
 
 /** The workers that could be taken off for the limit, each `{ name, isFree }`; those leaving already are left out. */
@@ -1168,11 +1168,12 @@ function drawOverLimit(state, limit) {
   box.hidden = extra <= 0
   box.replaceChildren()
   if (extra <= 0) {
-    overLimit = { open: false, ticked: null }
+    overLimit = { open: false, ticked: null, touched: false }
     return
   }
   const names = new Set(workers.map(one => one.name))
-  const ticked = new Set((overLimit.ticked ?? suggestedOf(workers, extra)).filter(name => names.has(name)))
+  // The suggestion follows every click of the limit until the person ticks a worker themselves.
+  const ticked = new Set((overLimit.touched && overLimit.ticked !== null ? overLimit.ticked : suggestedOf(workers, extra)).filter(name => names.has(name)))
   overLimit.ticked = [...ticked]
   const head = el('button', 'over-limit-line', `${extra} more than your limit${overLimit.open ? '' : ': choose which go'}`)
   head.type = 'button'
@@ -1212,6 +1213,7 @@ $('over-limit').addEventListener('click', async event => {
     if (tick.checked) ticked.add(tick.dataset.overLimitTick)
     else ticked.delete(tick.dataset.overLimitTick)
     overLimit.ticked = [...ticked]
+    overLimit.touched = true
     return drawBoardSettings(board)
   }
   if (event.target.closest('[data-over-limit-go]') === null || sending.has('over-limit')) return
@@ -1233,7 +1235,7 @@ $('over-limit').addEventListener('click', async event => {
   }
   sending.delete('over-limit')
   if (failed.length > 0) problems.set('over-limit', failed.join('; '))
-  overLimit = { open: failed.length > 0, ticked: null }
+  overLimit = { open: failed.length > 0, ticked: null, touched: false }
   await read()
 })
 // over-limit:end
@@ -2639,6 +2641,7 @@ function fillSimpleColumns(steps, workers) {
     if (row.task !== null && askLink !== null) end.append(askLink)
     const chip = drawRunChip(row.run ?? null)
     if (chip !== null) end.append(chip)
+    if (typeof row.leaving === 'string') middle.append(el('small', 'simple-leaving muted', `leaves after ${row.leaving}`))
     line.append(el('b', 'simple-name', row.name), middle, end)
     return line
   }
@@ -3687,7 +3690,8 @@ function simpleIdle(lane, now = Date.now()) {
 function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [], chatOf = () => null) {
   const all = chatsCounted(counts)
   // F9's review: a row that waits because its chat asks there carries where "Open its chat" leads (`chatOf`: askChatHref).
-  const rowOf = lane => ({ ...plainRowOf(lane), ...(chatOf(lane) === null ? {} : { chat: chatOf(lane) }) })
+  // B1619: a worker that leaves after its last step says so, quietly, under its row.
+  const rowOf = lane => ({ ...plainRowOf(lane), ...(chatOf(lane) === null ? {} : { chat: chatOf(lane) }), ...(typeof lane.leaving?.lastStep === 'string' ? { leaving: lane.leaving.lastStep } : {}) })
   const plainRowOf = lane => {
     // Signals change 7: a worker's row is its held step: id and title, the bar of its size used, the time left of it.
     if (isHeldRow(lane)) {

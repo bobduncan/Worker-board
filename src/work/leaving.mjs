@@ -20,7 +20,7 @@ export const REFILE_MS = 15 * 60_000
 export const START_HOLD_MS = 2 * 60_000
 
 const MARK_FIELDS = ['chat', 'lastStep', 'at', 'by', 'origin', 'appSession']
-const isStepId = value => typeof value === 'string' && /^B\d+$/.test(value)
+const isStepId = value => typeof value === 'string' && /^(?:B\d+|L-[0-9a-f]{8})$/.test(value)
 const stateOf = item => valueOf(item, 'State')
 const OPEN_STATES = item => !['done', 'dropped'].includes(stateOf(item))
 
@@ -222,5 +222,7 @@ export function fileDue(mark, lane, { items, sent = [], now, startedAt = -Infini
 export function rowOf(mark, items, prefix = '', now = null) {
   if (mark === null || mark === undefined) return null
   const due = leaveDue(mark, items, { prefix, now })
-  return { chat: mark.chat, lastStep: mark.lastStep, at: mark.at, origin: mark.origin, filed: mark.filed, due: due.due, waits: due.why }
+  // The row names the step already ("Last step: B1601"): its words go on without it ("in progress", "waits for its check").
+  const waits = mark.lastStep === null ? due.why : due.why.replace(new RegExp(`^${mark.lastStep} (?:is )?`), '')
+  return { chat: mark.chat, lastStep: mark.lastStep, at: mark.at, origin: mark.origin, filed: mark.filed, due: due.due, waits }
 }

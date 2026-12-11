@@ -1302,6 +1302,7 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .over-limit-list small { color: var(--muted); }
 .over-limit-go { justify-self: start; padding: 5px 14px; border: 1px solid #3a4a63; border-radius: 8px; background: var(--inset); font-weight: 700; cursor: pointer; }
 .over-limit-go:disabled { opacity: 0.5; cursor: default; }
+.simple-leaving { display: block; font-size: 12px; }
 .remove-line { font-size: 13px; margin-top: 6px; }
 .remove-line.is-asked { color: var(--working); font-weight: 600; }
 .remove-line.is-note { color: var(--muted); }
