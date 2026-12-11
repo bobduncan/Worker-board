@@ -65,12 +65,13 @@ const asksOfStore = work => itemsOf(work).filter(item => valueOf(item, 'Kind') =
 export const BOARD_CALL_POPUP_MS = 60_000
 /**
  * 2026-11-13 (Q742, Q744): the work tool's popup asks (B1893: never the chat tool's), open or withdrawn, as the late work calls they stand for:
- * `[{ at, ms, popup }]`, `at` the time the ask was filed, `ms` how long the call had waited, `popup` the ask's id. The Supervisor's rule
+ * `[{ at, ms, popup, chat }]`, `at` the time the ask was filed, `ms` how long the call had waited, `popup` the ask's id, `chat` the chat that
+ * filed it (its Owner; B1891: a held call of that chat takes it away). The Supervisor's rule
  * board-slow counts them with the calls the board answered after the mod gave up.
  */
 export function boardCallPopups(work) {
   return asksOfStore(work).filter(item => valueOf(item, 'Via') === 'form' && isBoardWorkCallPopup(item))
-    .map(item => ({ at: askFiledMs(item), ms: BOARD_CALL_POPUP_MS, popup: valueOf(item, 'Id') }))
+    .map(item => ({ at: askFiledMs(item), ms: BOARD_CALL_POPUP_MS, popup: valueOf(item, 'Id'), chat: valueOf(item, 'Owner') ?? null }))
     .filter(one => Number.isFinite(one.at))
 }
 

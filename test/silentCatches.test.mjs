@@ -114,7 +114,8 @@ test('B446: the goal guard after a chat\'s checked runs as a loop', () => {
   const action = part('const workAction = async (body, as, trace = null, { kept = false } = {}) => {', 'if (done.ok && done.result.changed !== false)')
   // T9.1.1: no loop asks the Advisor for a result check any more: the work API makes the task.
   assert.doesNotMatch(action, /result-check|askResultCheck/)
-  assert.match(action, /loops\.run\('guard', async \(\) => guardNow\(await goalOfChecked\(body\.id\)\)\)/)
+  assert.match(action, /guardAfter\(`the check of \$\{body\.id\}`, body\.id\)/)
+  assert.match(part('const guardAfter = (what, id) => {', '/** B359: the goal a checked item counts for'), /goalOf: goalOfChecked, guard: guardNow[\s\S]*afterAnswer\(\(\) => loops\.run\('guard', guarded\.run\)/)
   // A store the guard cannot read fails its loop, instead of counting no attempt as a success.
   const guard = part('const guardNow = async id => {', 'const toPartner = async')
   const goal = part('const goalOfChecked = async id => {', 'const openOverturnedGoal')

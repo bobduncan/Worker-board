@@ -112,6 +112,15 @@ test('Restarting: the last answer said the board is leaving, then the asks fail:
   } finally { await page.close() }
 })
 
+test('a restart that waits 30 s (B1726): while the board still answers, though it says leaving, the line stays the normal one', async () => {
+  const page = await openPage({ state: stateAt(BOARD_NOW, { restart: { state: 'leaving', at: BOARD_NOW, why: 'new-version' } }), now: PAGE_CLOCK })
+  try {
+    await advanceBy(page, 30_000)
+    assert.equal(banner(page), `Running · updated ${hhmmss(BOARD_NOW)}`)
+    assert.equal(isStale(page), false)
+  } finally { await page.close() }
+})
+
 test('Restarting: the click on "Click to start it" of this page also makes failing asks a restart', async () => {
   let isUp = true
   const newer = { commit: 'abc1234', since: BOARD_NOW, isServerNewer: true, canRestart: true, page: 'test', selfUpdate: null }

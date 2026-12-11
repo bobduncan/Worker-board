@@ -303,3 +303,49 @@ export async function settleWithin(pending, ms, sleep = wait => new Promise(done
   const all = Promise.allSettled(pending.filter(Boolean)).then(() => true)
   return Promise.race([all, sleep(ms).then(() => false)])
 }
+
+/**
+ * B1726: waits until `pending()` (the names of what still runs or is not on file) is empty and `notBefore` ms have passed
+ * since `from`, `limitMs` after `from` at the latest (`notBefore` when that is longer). It asks anew each time, because the
+ * end of a call can start a run, and a run can keep a word. Adds what it saw open to `waited` (a Set); answers `{ ms, cut }`:
+ * how long something was open, and what is still open at the end.
+ */
+export async function restWork({ pending, from, notBefore, limitMs, now, waited = new Set(), pollMs = 100, sleep = wait => new Promise(done => setTimeout(done, wait)) }) {
+  const end = from + Math.max(limitMs, notBefore)
+  let emptyAt = null
+  for (;;) {
+    const open = pending()
+    for (const name of open) waited.add(name)
+    const at = now()
+    if (open.length > 0) emptyAt = null
+    else emptyAt ??= at
+    if ((open.length === 0 && at - from >= notBefore) || at >= end) return { ms: (emptyAt ?? at) - from, cut: open }
+    await sleep(Math.min(pollMs, end - at))
+  }
+}
+
+/**
+ * B1726: the end of a planned restart or a shutdown, up to the exit: waits for the open work (`restWork`), then `flush()`es
+ * what the work changed, and waits again when something started during that and time is left. `before()` (a shutdown ends
+ * Away) is started at once, as the board decides to leave, runs once and has ended before the first flush. Answers `{ ms, waited, cut }`.
+ * The caller ends the process right after, without another wait, so nothing starts between the last look and the end.
+ */
+export async function restBeforeEnd({ pending, flush, before = null, from, notBefore, limitMs, now, sleep, pollMs }) {
+  const started = before?.()
+  let isStartedAwaited = false
+  const waited = new Set()
+  let ms = 0
+  for (;;) {
+    const rest = await restWork({ pending, from, notBefore, limitMs, now, sleep, pollMs, waited })
+    // What was open for the longest: a look that finds nothing open keeps the time of the one before.
+    ms = Math.max(ms, rest.ms)
+    if (!isStartedAwaited) {
+      isStartedAwaited = true
+      await started
+    }
+    await flush()
+    const open = pending()
+    for (const name of open) waited.add(name)
+    if (open.length === 0 || now() - from >= Math.max(limitMs, notBefore)) return { ms: open.length === 0 ? ms : now() - from, waited: [...waited], cut: [...new Set(open)] }
+  }
+}
