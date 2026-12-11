@@ -1227,6 +1227,12 @@ function Write-LimitLine([double]$Minutes) {
 # (GOLIVE_EVENTS; Save-Stopped has them read after a stop). $HoldDir is the folder the hand-off place starts in: the gate worktree, also when the command runs below it. -BelowNormal starts the command below normal when
 # this script is above that: a program inherits it, and the test queue's fence still sets its own level.
 $script:gateUsed = [double]0
+# B1768: the time a run is stopped (the PC's clock, ms), beside its reporter's lines: tools/test.mjs --stopped measures the age of its last look
+# up to this, not up to when it reads (a slow teardown or a sleep of the PC would make a fresh look old).
+function Write-StopTime([string]$Events) {
+  if ($Events -ne '') { try { [System.IO.File]::WriteAllText("$Events.stopat", [string][DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()) } catch { $null = $_ } }
+}
+
 function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output, [long]$CameAt = 0, [switch]$HoldPlace, [double]$Minutes = $gateMinutes, [string]$Limit = '', [string]$Events = '', [string]$HoldDir = $WorkDir, [switch]$BelowNormal, [switch]$LevelLimit, [double]$Spent = 0, [string]$Note = '', [switch]$LevelAsked) {
   $script:gateUsed = [double]0
   if ($LevelLimit -and -not $LevelAsked) { Update-GateLevel }
@@ -1239,6 +1245,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
   # and after a few sleeps the queue's cap would come first).
   $awakeMs = if ($LevelLimit -and $null -ne $script:levelBeatMs) { $script:levelBeatMs } else { $pollMs }
   $line = "/s /c `"$Command >> `"$Output`" 2>&1`""
+  if ($Events -ne '') { Remove-Item -LiteralPath "$Events.stopat" -ErrorAction SilentlyContinue }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = 'cmd.exe'
   $psi.Arguments = $line
@@ -1314,6 +1321,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
     if ($null -ne $clockFrom) { $script:gateUsed = (($now - $clockFrom).TotalMilliseconds - $sleptMs + $sleptBefore) / 60000 }
     $limitNow = if ($LevelLimit) { $Minutes * $script:gateFactor - $Spent } else { $Minutes }
     if ($script:gateUsed -gt $limitNow) {
+      Write-StopTime $Events
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
       if ($LevelLimit) { Write-LevelWhy; $Limit = Get-LimitWords $Minutes $Note }
@@ -1321,6 +1329,7 @@ function Invoke-GateCommand([string]$Command, [string]$WorkDir, [string]$Output,
       return -1
     }
     if ($null -eq $clockFrom -and (($now - $launched).TotalMilliseconds - $sleptMs) / 60000 -gt $gateQueueMinutes) {
+      Write-StopTime $Events
       Stop-GateTree $process
       Write-SleptNote $stretches $sleptMs
       Add-Words $Output "`r`nthe gate waited longer than $(Span-Words $gateQueueMinutes) for the one-at-a-time slot and was stopped`r`n"

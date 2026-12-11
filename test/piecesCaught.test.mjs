@@ -28,6 +28,7 @@ const FILES = {
   'test/skipped.test.mjs': `${HEAD}test('skipped one', { skip: true }, () => {})\ntest('todo one', { todo: true }, () => {})\n`,
   // A suite and a test with subtests whose only cases are skipped, and a failing todo beside a case that throws a plain Error.
   'test/suite.test.mjs': `${HEAD}import { describe, it } from 'node:test'\ndescribe('a suite', () => { it('only skipped', { skip: true }, () => {}) })\ntest('a parent', async t => { await t.test('only skipped child', { skip: true }, () => {}) })\n`,
+  'test/empty.test.mjs': `${HEAD}import { describe, it } from 'node:test'\ndescribe('an empty one', () => {})\nit.skip('s', () => {})\nit.todo('t')\n`,
   'test/todo.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('todo that asserts', { todo: 'later' }, () => { assert.equal(value, 1) })\ntest('plain case', () => { if (value !== 1) throw new Error('plain') })\ntest('another passing case', () => {})\n`,
   'test/slow.test.mjs': `${HEAD}import { value } from '../src/value.mjs'\ntest('waits for the value', { timeout: 300 }, async () => { if (value !== 1) await new Promise(() => {}) })\n`,
 }
@@ -125,12 +126,8 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
   it('a case that throws a plain Error is not caught: no assertion failed', async () => {
     for (const start of ['tools/test.mjs', 'node --test', 'node --test, tap']) {
       const got = await play({ start, change: CAUGHT, args: ['test/plain.test.mjs'] })
-      // In tap the board's own rule gives no answer for this failure: still no proof.
-      if (start === 'node --test, tap') assert.equal(got.state, 'no answer', start) // the only failing case is the last one listed: src/landing.mjs gives no answer
-      else {
-        assert.equal(got.state, 'not caught', start)
-        assert.match(got.piece.text, /no case failed by an assertion/, start)
-      }
+      assert.equal(got.state, 'not caught', start)
+      assert.match(got.piece.text, /no case failed by an assertion/, start)
     }
   })
 
@@ -164,8 +161,7 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     const file = ['test/path.test.mjs']
     for (const start of Object.keys(START)) {
       const hit = await play({ start, change: CAUGHT, args: file })
-      if (start === 'node --test, tap') assert.notEqual(hit.state, 'caught')
-      else assert.match(hit.piece.text, /failed assertion in "reads the value of src\/value\.mjs"/, start)
+      assert.match(hit.piece.text, /failed assertion in "reads the value of src\/value\.mjs"/, start)
       assert.equal((await play({ start, change: HARMLESS, args: file })).state, 'not caught', start)
     }
   })
@@ -192,6 +188,32 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     const got = await play({ start: 'tools/test.mjs', change: EMPTY, args: ['test/list.test.mjs'] })
     assert.equal(got.state, 'not caught')
     assert.match(got.piece.text, /a test file failed whole: .*list\.test\.mjs \(.+\)/)
+  })
+
+  it('B1768: a failing case whose name holds ") # " is caught; a failing todo with a reason is not', () => {
+    const run = text => caught(answerOf({ status: 1, stdout: text, stderr: '' }))
+    const failing = (mark, name) => `✖ failing tests:\n\ntest at test\\a.test.mjs:1:1\n${mark} ${name} (0.5ms)\n  AssertionError [ERR_ASSERTION]: no\n  { code: 'ERR_ASSERTION' }\n`
+    const summary = '✖ reads f(x) # twice (0.5ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n'
+    assert.equal(run(summary + failing('✖', 'reads f(x) # twice')).ok, true)
+    assert.equal(run(summary + failing('⚠', 'later one (todo) # reason')).ok, false)
+  })
+
+  it('B1768: tap: the last case is caught by its assertion, nested too; a time limit in its block stays no answer', () => {
+    const fail = (indent, n, name, text = '') => `${indent}not ok ${n} - ${name}\n${indent}  ---\n${indent}  error: 'no'\n${indent}  code: 'ERR_ASSERTION'\n${text}${indent}  ...`
+    const tail = '1..1\n# tests 1\n# pass 0\n# fail 1\n# cancelled 0\n'
+    const run = body => caught(answerOf({ status: 1, stdout: `TAP version 13\n${body}\n${tail}`, stderr: '' }))
+    assert.match(run(fail('', 1, 'one')).text, /failed assertion in "one"/)
+    assert.match(run(`# Subtest: s\n${fail('    ', 1, 'inner')}\n    1..1\nnot ok 1 - s\n  ---\n  type: 'suite'\n  ...`).text, /failed assertion in "inner"/)
+    assert.equal(run(fail('', 1, 'one', '  # cancelled by the test\n')).answer, false)
+  })
+
+  it('B1768: an empty describe() beside only a skipped and a todo case is "no case ran", in every reporter', async () => {
+    for (const start of Object.keys(START)) {
+      const got = await play({ start, change: HARMLESS, args: ['test/empty.test.mjs'], control: FILE })
+      assert.equal(got.state, 'no answer', start)
+      assert.match(got.piece.text, /no case ran/, start)
+      assert.equal((await play({ start, change: HARMLESS, args: ['test/empty.test.mjs', 'test/value.test.mjs'], control: FILE })).state, 'not caught', start)
+    }
   })
 
   it('caught() refuses a promise, and what is no whole answer stays a whole no-answer', async () => {

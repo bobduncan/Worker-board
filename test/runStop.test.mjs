@@ -650,3 +650,29 @@ test('the real script: its limits are 20, 20, 10 and 20 minutes and 120 for the 
   const ran = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', harness], { encoding: 'utf8', windowsHide: true })
   assert.deepEqual(ran.stdout.trim().split(/\r?\n/), ['20 20 10 20 120', '1 20 2 20 120'], ran.stdout + ran.stderr)
 }))
+
+test('B1768: the last look\'s age is measured at the stop, not at the read; without a stop time it is measured at the read and said', () => inFolder((dir) => {
+  const file = join(dir, 'events.jsonl')
+  writeFileSync(file, eventLine(dir, 'start', 'a.mjs'))
+  writeFileSync(`${file}.quiet`, '300000')
+  writeOpen(file, readFileSync(file), { stopping: false, everyMs: 30_000, at: 1_000_000 })
+  const read = (stopAt, now = 1_150_000) => {
+    if (stopAt === null) rmSync(`${file}.stopat`, { force: true })
+    else writeFileSync(`${file}.stopat`, String(stopAt))
+    const { quietMs, lookMs, oldLook } = stoppedRun(file, dir, now)
+    return [quietMs, lookMs, oldLook]
+  }
+  assert.deepEqual(read(1_030_000), [300_000, 30_000, undefined], 'a look 30 s before the stop, read 2 minutes after it')
+  assert.deepEqual(read(1_090_001, 9_000_000), [null, 90_001, undefined], 'a look over 90 s before the stop is old')
+  assert.deepEqual(read(999_000), [300_000, 0, undefined], 'a look written while the run was being stopped')
+  assert.deepEqual(read(900_000), [null, -100_000, undefined], 'a stop long before the look is not of this run')
+  assert.deepEqual(read(null), [null, 150_000, 'read'], 'no stop time: the age at the read, as before')
+  assert.deepEqual(read(null, 1_030_000), [300_000, 30_000, undefined])
+}))
+
+test('B1768: stopKind says in its words when the age was measured at the read', () => {
+  const given = { main: true, by: 'limit', open: ['test/a.test.mjs'], changed: ['test/a.test.mjs'], quietMs: null }
+  assert.match(stopKind({ ...given, oldLook: 'read' }).why, /measured when it was read, as no time of the stop was given$/)
+  assert.doesNotMatch(stopKind(given).why, /measured when/)
+  assert.equal(stopKind({ ...given, quietMs: 6 * 60_000 }).kind, 'own-gate')
+})

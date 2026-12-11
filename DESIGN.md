@@ -11317,7 +11317,9 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   - **`--stopped` reads it:** one of the run's own stop (`stopping`) as it is. One of a look (land.ps1's limit stopped the run) with every file
     that started after it. So no open file is missing, though one that ended since may be named. That can only make the stop `could-not-check`, as
     `own-gate` needs every open file to be the change's. So a record of one or two looks ago changes nothing.
-  - **Older than three looks** (`lookMs`, by the PC's clock at the moment it is read): the looks had stopped, as the PC slept or the tool was held up. Then how long
+  - **Older than three looks** (`lookMs`, tools/test.mjs `lookAge`, B1768: the PC's clock at the stop, which land.ps1 writes to `<lines>.stopat`
+    before it ends a gate, not at the read, so a slow teardown or a sleep before the read does not age a look; without that file, at the read, marked
+    `oldLook: 'read'` and said in the refusal): the looks had stopped, as the PC slept or the tool was held up. Then how long
     nothing had ended is not known either (`quietMs` null), so a stop at the limit is never `own-gate`. The run's own stop does not need that time.
   - **Ask `--stopped` only of a run that was stopped:** the last look of one that ended by itself may say that a file was open. So the
     daily run's `open` is empty unless it was stopped, and a rerun's only counts after a stall.
@@ -12788,6 +12790,9 @@ ended are kept. Its header is the manual (a whole job, what counts, what it does
 - **Whole or nothing:** each file is written as a new one, flushed and moved into place. **Two starts at once:** a named pipe per worktree
   and per results folder, which Windows frees when its process ends; so no lock file that a kill leaves.
 - **A time limit** counts as an answer only for tests the job names, when the run ended by itself and nothing else failed ("caught by a time limit").
+- **B1768:** a tap block of `failuresOf` also ends at a plan line or a column-0 `# ` line, so the last case is not read with the summary; a case's
+  `todo` mark in spec is `⚠` alone; a green run whose summary counts no passed or failed case (an empty `describe()`) is "no case ran". A name
+  equal to a file in the tests' folder reads as a file, so such a run has no answer (safe).
 - **Known limits:** a run in which every failure has words like "cancelled" or "timed out" is no answer (F132, `unsure`); a change of node, the packages or the PC is not seen (use a new results folder); a piece that hangs needs a limit
   of its own that ends its whole process tree, as what is left could change the worktree during the next piece (spawnSync's timeout and
   maxBuffer end only the first process, TEST_TIMEOUT_MS only fails a test; TEST_STALL_MS ends the whole tree of tools/test.mjs); what a piece itself writes stays; only the bytes of files that pieces change are compared, for the rest git's word counts.

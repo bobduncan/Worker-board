@@ -357,7 +357,7 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
   change of node or the packages: after such an update use a new results folder.
   A piece for a mutant uses `caught(tests())` (also exported; with an async tests(): `caught(await tests())`, a promise is refused), never `ok: !got.ok`: it counts a mutant only when a case failed by an assertion
-  (or by its own named limit) and names that case; a typing error or a run in which no case ran is no proof (B1741).
+  (or by its own named limit) and names that case; a typing error or a run in which no case ran (also one whose only "case" is an empty describe()) is no proof (B1741, B1768).
 - Tests bite (B527): when your change touches a test file, make the mutant before you report: in a mutant copy (a git repository, its tests green first: the queue lines above)
   (never on your branch), undo the fix, run the new tests, see which assertion fails, then delete the copy. Your
   report's result then holds one line `Tests bite: <what was undone in a copy> → <the assertion that
