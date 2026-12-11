@@ -103,7 +103,12 @@ test('waiting: only once its turn ended; in its turn it stays Working', () => {
 })
 
 test('a run that waits for an idle PC changes nothing', () => {
-  assert.equal(show(working(), fresh(waiting(folder('B1'), 5, 9, { idle: true }), null)), null)
+  const idle = waiting(folder('B1'), 5, 9, { idle: true })
+  assert.equal(show(working(), fresh(idle, null)), null)
+  assert.equal(placeOf(idle, [running(folder('B2'), 1), idle]), null, 'it has no place in the line')
+  // and it takes no place from the runs of the line
+  const line = waiting(folder('B3'), 1, 2)
+  assert.equal(placeOf(line, [running(folder('B2'), 1), { ...idle, ahead: 0 }, line]), 1)
 })
 
 test('a worker that waits on chat 1: its own Paused wait shows the test status, its words beside it', () => {
@@ -240,12 +245,15 @@ test('a read that fails keeps nothing (no row guesses), says so once, and is tim
   const said = []
   const blocks = []
   let fails = true
-  const keeper = testQueueKeeper({ read: () => { if (fails) throw new Error('busy file'); return [] }, now: () => NOW, clock: () => 0, block: (part, ms) => blocks.push(part), log: line => said.push(line) })
+  let first = true
+  const keeper = testQueueKeeper({ read: () => { if (first) { first = false; return [running(folder('B1'), 2)] } if (fails) throw new Error('busy file'); return [] }, now: () => NOW, clock: () => 0, block: (part, ms) => blocks.push(part), log: line => said.push(line) })
+  assert.equal(keeper.look().runs.length, 1)
   keeper.look()
+  assert.equal(keeper.view(), null, 'the read before is not kept over a failed one')
   keeper.look()
   assert.equal(keeper.view(), null)
   assert.equal(said.length, 1)
-  assert.deepEqual(blocks, ['read', 'read'])
+  assert.deepEqual(blocks, ['read', 'read', 'read'])
   fails = false
   assert.deepEqual(keeper.look(), { runs: [], at: NOW })
 })
