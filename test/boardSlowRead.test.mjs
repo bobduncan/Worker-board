@@ -187,8 +187,10 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
 
   // Two work calls answered after their mods gave up (sent 15 s and 20 s before): the board counts both, and board-slow
   // finds them as one.
-  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-1`)
-  await work('Lead', { action: 'next' }, `lead-id-${Date.now() - 20_000}-2`)
+  // B1767: both from Digger. A late call from Lead would be held in its own chat (callTrace heldInChat): Digger's note, another
+  // chat's call, came quickly meanwhile, so the board was free and the wait was Lead's own.
+  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-10`)
+  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 20_000}-11`)
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   let state = null
   await until(async () => {
