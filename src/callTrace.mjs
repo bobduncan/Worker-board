@@ -8,7 +8,8 @@
 //             begin (the handler's clock starts here: callStall), fresh (checkFresh), ctx (the call's context), action (the
 //             store's answer), decide and handout (turn-ended's hand-over), answered (the answer sent); B1598: `decideWhy`, how
 //             the hand-over's decision read the state (kept, or why it read anew: keptDecide.mjs `keptDecideWhy`)
-//   with the action, the chat, the status, whether it was a repeat, the rebuilds that started during it, the calls in flight at
+//   with the action, the chat, the status, whether it was a repeat, the rebuilds that started during it (B1767: and `stateBuilds`, those
+//   begun before its context was there), whether it was held in its chat's own process (`held`, B1767), the calls in flight at
 //   its arrival, and from its send to its answer the jobs that ran and two probes: the event loop's delay and the file system's (a tiny `stat` timed
 //   every PROBE_MS, which waits in libuv's threadpool behind every other file read: a full threadpool keeps a call waiting while
 //   the loop itself runs free, which the stall log cannot see), and the PC's CPU share.
@@ -329,6 +330,12 @@ export function countOf(request) {
   return found === null ? null : Number(found[1])
 }
 
+/** B1767 (chat 1's condition a): the chat session of a request id (`<session>-<ms>-<count>`), or null. */
+export function sessionOf(request) {
+  const found = /^(.+)-\d{12,14}-\d+$/.exec(typeof request === 'string' ? request : '')
+  return found === null ? null : found[1]
+}
+
 /** B1767: the board took another call this soon after its send meanwhile: it was taking calls. */
 export const QUICK_TAKE_MS = 100
 /** B1767: the loop held under this meanwhile: it was free. */
@@ -340,27 +347,30 @@ export const HELD_OWN_MS = 1000
  * B1767 (X93 after Resume all, 2026-12-05: Worker 5's first `next` waited 27 s, all of it before the board took it, while the board took
  * Main's calls within 11 ms and its loop held at most 0.2 s; Worker 6's 5.5 s alike): whether a work call was held in the chat's own
  * process, never by the board. Held when all its time was before the board took it (`beforeBoard` over its own part, and its own part, from
- * `arrived` to `answered`, at most HELD_OWN_MS), while the board took another call within QUICK_TAKE_MS of that call's send
- * (`arrivals`: `[{ arrived, beforeBoard }]` of the other calls; one that arrived between this call's send and its arrival) and the loop
+ * `arrived` to `answered`, at most HELD_OWN_MS), while the board took another chat's call within QUICK_TAKE_MS of that call's send
+ * (`arrivals`: `[{ arrived, beforeBoard, request }]` of the calls; one that arrived between this call's send and its arrival, from another
+ * session than `request`'s: chat 1's condition, a chat's own next call proves nothing of the board) and the loop
  * held under FREE_LOOP_MS (`loopMax` over that time). A blocked loop, or a held call with no quick arrival meanwhile (the board took
  * nothing: its process gone or hung), is the board's. 'first' when it was the chat's first call after its start (`count` 1), 'chat'
  * otherwise, null when the board held it. The one test of board-slow (server.mjs: a held call is no late call), slowCause and its words. PURE.
  */
-export function heldInChat({ sent, arrived, answered, count = null, loopMax = null, arrivals = [] }) {
-  if (!finite(sent) || !finite(arrived) || !finite(answered) || arrived < sent) return null
+export function heldInChat({ request = null, sent, arrived, answered, loopMax = null, arrivals = [] }) {
+  const session = sessionOf(request)
+  const count = countOf(request)
+  if (session === null || !finite(sent) || !finite(arrived) || !finite(answered) || arrived < sent) return null
   const before = arrived - sent
   const own = answered - arrived
   if (own > HELD_OWN_MS || before <= own) return null
   if (!finite(loopMax) || loopMax >= FREE_LOOP_MS) return null
-  const isQuick = one => finite(one?.arrived) && finite(one?.beforeBoard) && one.arrived > sent && one.arrived < arrived && one.beforeBoard <= QUICK_TAKE_MS
+  const isQuick = one => sessionOf(one?.request) !== null && sessionOf(one.request) !== session && finite(one?.arrived) && finite(one?.beforeBoard) && one.arrived > sent && one.arrived < arrived && one.beforeBoard <= QUICK_TAKE_MS
   if (!(Array.isArray(arrivals) ? arrivals : []).some(isQuick)) return null
   return count === 1 ? 'first' : 'chat'
 }
 
 /** B1767: `heldInChat` of a trace line among the lines of its time (its `loopMax` spans its whole call: a hold after its arrival counts too). PURE. */
 export const heldOfLine = (line, lines) => heldInChat({
-  sent: line?.sent, arrived: line?.arrived, answered: finite(line?.total) && finite(line?.sent) ? line.sent + line.total : null,
-  count: countOf(line?.request), loopMax: line?.loopMax, arrivals: (Array.isArray(lines) ? lines : []).filter(one => one !== line && one?.request !== line?.request),
+  request: line?.request, sent: line?.sent, arrived: line?.arrived, answered: finite(line?.total) && finite(line?.sent) ? line.sent + line.total : null,
+  loopMax: line?.loopMax, arrivals: Array.isArray(lines) ? lines : [],
 })
 
 /** B1767: the words of a held call, the one place board-slow and the cause name it with. */
@@ -583,7 +593,7 @@ export function callTracer({
     const sentAt = sentOf(id)
     push(taken, { arrived, beforeBoard: sentAt !== null && sentAt <= arrived ? arrived - sentAt : null, request: id })
     /** B1767: whether this call was held in its chat's own process, answered at `at` (heldInChat, its loop probes from its send to its arrival). */
-    const heldAt = at => (sentAt === null || sentAt > arrived ? null : heldInChat({ sent: sentAt, arrived, answered: at, count: countOf(id), loopMax: probeMax(loop, sentAt, arrived), arrivals: taken.filter(one => one.request !== id) }))
+    const heldAt = at => (sentAt === null || sentAt > arrived ? null : heldInChat({ request: id, sent: sentAt, arrived, answered: at, loopMax: probeMax(loop, sentAt, arrived), arrivals: taken }))
     let isEnded = false
     // B1718: what the call's action and decide waited for (the head of this file).
     const waits = waitsRecorder({
@@ -599,6 +609,9 @@ export function callTracer({
       mark(name) {
         if (isEnded || marks[name] !== undefined) return
         marks[name] = now() - arrived
+        // B1767 (chat 1's condition): `stateBuilds`, the state builds begun from its arrival to its context (the ones it could have waited
+        // for), beside `rebuilds` as B1631 defined it (to its handler's end, which counts builds others begin during its action too).
+        if (name === 'ctx' && rebuildsBefore !== null) fields.stateBuilds = rebuildsNow() - rebuildsBefore
         // B1718: `action` is timed from the call's context on, `decide` from the store's answer on, up to the decision.
         if (name === 'ctx') waits.open('action')
         else if (name === 'action') waits.open('decide')

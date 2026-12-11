@@ -9398,11 +9398,15 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   context). But only the main chat's answer reads lanes, its resume list while resuming (work/pause.mjs `pauseAnswer`); a hold,
   `mustStop` and the state come from the store. So only the main chat's pause-state while resuming, or while `pause.json` can't be
   read, reads fresh after a write (keptState.mjs `pauseReadsLanes`, the one rule); every other chat's, and main's while running or
-  pausing, answers from the kept state. Main's waits for at most one build begun after it arrived, also when a write lands during it
-  (folders.mjs `cached` hands a build's answer to every caller that waited for it); a build under way that a write made stale before
-  it arrived is waited out first. Pinned by `test/resumePauseStateBoard.test.mjs` (a board copy, six workers and main polling while
-  writes land: the workers kept and quick, main dirty with one build begun while it waited, its resume list naming the worker that
-  started meanwhile) and `test/fastAnswer.test.mjs`.
+  pausing, answers from the kept state (chat 1's condition: the pause itself is read from `pause.json` at every call, so main's very next
+  pause-state after Pause all says pausing). Main's waits for at most one build begun after it arrived, also when a write lands during
+  it (folders.mjs `cached` hands a build's answer to every caller that waited for it; no change to it); a build under way that a write
+  made stale before it arrived is waited out first. Its trace's `rebuilds 2` counted the builds others began during its action too
+  (B1631's measure, kept as it is); the trace now says `stateBuilds` beside it, the builds begun from the call's arrival to its context.
+  Pinned by `test/resumePauseStateBoard.test.mjs` (a board copy: main's pause-state right after Pause all says pausing from the kept
+  state; then six workers and main polling during a resume while writes land: the workers kept and quick, main dirty with one build
+  begun while it waited, `stateBuilds` 1, its resume list naming the worker that started meanwhile), `test/cachedOneBuild.test.mjs` and
+  `test/fastAnswer.test.mjs`.
 - **next answers from the kept state, also after a write** (B1749, X93's eighth return, 2026-12-02): the call trace of 2 December
   showed 49 of the day's 73 slow work calls were a `next` whose context waited 3 to 9 s for a whole rebuild (`stateWhy` dirty); 96 of
   the day's 128 `next` calls came after a write somewhere. `next` is now kept-safe (keptState.mjs `KEPT_SAFE_ACTIONS`). What its answer
@@ -9676,12 +9680,12 @@ the decision.
   27 s and Worker 6's 5.5 s, all of it before the board took them, while the board took Main's calls within 11 ms and its loop held at
   most 0.2 s: the chats' own processes held them as they started (each its mod's first call), and board-slow counted them as the
   board's (62% "before the board took it" in X93's cause). One test, callTrace.mjs `heldInChat`: held when its own part (from the
-  board taking it to its answer) is at most 1 s and under its time before the board, while the board took another call within 100 ms
-  of that call's send and the loop held under 1 s meanwhile (`QUICK_TAKE_MS`, `FREE_LOOP_MS`, `HELD_OWN_MS`); at count 1 in its
+  board taking it to its answer) is at most 1 s and under its time before the board, while the board took another chat's call (chat 1's
+  condition: never the same chat's, by the session in the request id) within 100 ms of that call's send and the loop held under 1 s meanwhile (`QUICK_TAKE_MS`, `FREE_LOOP_MS`, `HELD_OWN_MS`); at count 1 in its
   request id it is the chat's first call after its start. A blocked loop, or no quick arrival meanwhile (the board took nothing), is
   still the board's. Its readers: server.mjs hands a held call to no hearing log (`trace.held()`, so board-slow never counts it late);
   the trace line says `held` (first or chat); `slowCause` counts held calls apart (`held: { calls, first }`, out of the calls, parts and
-  shares), and board-slow's cause names them ("2 more slow calls held in the chat's own process (2 its first call after its start),
+  shares: never dropped, listed apart with counts), and board-slow's cause names them ("2 more slow calls held in the chat's own process (2 its first call after its start),
   not the board's"; callTrace.mjs `heldCallWords`). A stall of the stall log is timed from the handler's begin, so a held call is
   never one. On the saved lines: 5 December's three slow calls leave Main's pause-state; 3 December's eight have none held. Failing
   would look like a held first call that sounds board-slow, or a blocked loop that doesn't. Pinned by `test/heldInChat.test.mjs`.

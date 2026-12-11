@@ -138,6 +138,20 @@ test('a resume with six workers and main polling pause-state while writes land: 
     assert.equal(taken.status, 200, `${name}: ${JSON.stringify(taken.body)}`)
   }
   for (const name of WORKERS) assert.equal((await report(name, 'idle')).status, 200)
+  // Chat 1's condition: main's pause-state while pausing answers from the kept state (it reads no lane then), yet its very next one after
+  // Pause all says pausing: the pause is read from pause.json at the call, never from a kept answer.
+  await pageRead()
+  const before = await work('Lead', { action: 'pause-state' })
+  assert.equal(before.body.state, 'running', JSON.stringify(before.body))
+  await writeFile(join(workDir, 'pause.json'), JSON.stringify({ state: 'pausing', since: Date.now(), by: 'person' }))
+  assert.equal((await note('a write after Pause all')).status, 200)
+  const pausingRequest = `${NAMES.Lead}-${Date.now()}-5`
+  const pausing = await timed(() => work('Lead', { action: 'pause-state' }, pausingRequest))
+  assert.equal(pausing.answered.body.state, 'pausing', JSON.stringify(pausing.answered.body))
+  assert.equal(pausing.answered.body.forChat.mustStop, true)
+  assert.ok(pausing.ms < QUICK_MS, `main's pause-state while pausing waited ${pausing.ms} ms`)
+  const pausingLine = await until(async () => (await trace()).find(one => one.request === pausingRequest), 'the pausing pause-state\'s trace line')
+  assert.equal(pausingLine.stateWhy, 'kept', JSON.stringify(pausingLine))
   // The person's Resume all, as pause.json keeps it: every holder is to start.
   const since = Date.now()
   await writeFile(join(workDir, 'pause.json'), JSON.stringify({ state: 'resuming', since, by: 'person', pausedSince: since - 10 * MIN }))
@@ -182,12 +196,14 @@ test('a resume with six workers and main polling pause-state while writes land: 
   // The traces: no worker's pause-state read the state fresh; main's did, and waited for one build begun after it arrived.
   const lines = await until(async () => {
     const all = await trace()
-    return ['Lead', ...WORKERS].every(name => all.some(one => one.action === 'pause-state' && one.chat === name)) ? all : null
+    return WORKERS.every(name => all.some(one => one.action === 'pause-state' && one.chat === name)) && all.some(one => one.request === mainRequest) ? all : null
   }, 'every pause-state\'s trace line')
-  const ofChat = name => lines.find(one => one.action === 'pause-state' && one.chat === name)
-  for (const name of WORKERS) assert.equal(ofChat(name).stateWhy, 'kept', `${name}: ${JSON.stringify(ofChat(name))}`)
-  const mainLine = ofChat('Lead')
+  const ofChat = name => lines.findLast(one => one.action === 'pause-state' && one.chat === name)
+  for (const name of WORKERS) assert.deepEqual([ofChat(name).stateWhy, ofChat(name).stateBuilds], ['kept', 0], `${name}: ${JSON.stringify(ofChat(name))}`)
+  const mainLine = lines.find(one => one.request === mainRequest)
   assert.equal(mainLine.stateWhy, 'dirty', JSON.stringify(mainLine))
   const waited = (await reads()).filter(at => at >= mainLine.arrived && at <= mainLine.arrived + mainLine.marks.ctx)
   assert.equal(waited.length, 1, `builds begun while main waited for its state: ${waited.length} (${JSON.stringify(mainLine)})`)
+  // The trace says the same (chat 1's condition: `stateBuilds` beside `rebuilds`, which B1631 counts to the handler's end).
+  assert.equal(mainLine.stateBuilds, 1, JSON.stringify(mainLine))
 })

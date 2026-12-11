@@ -11,7 +11,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { FREE_LOOP_MS, HELD_OWN_MS, QUICK_TAKE_MS, callTracer, countOf, heldInChat, heldOfLine, slowCalls, slowCause } from '../src/callTrace.mjs'
+import { FREE_LOOP_MS, HELD_OWN_MS, QUICK_TAKE_MS, callTracer, countOf, heldInChat, heldOfLine, sessionOf, slowCalls, slowCause } from '../src/callTrace.mjs'
 import { WATCH_RULES as RULES } from '../src/supervisor/rules/watch.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -42,25 +42,34 @@ test('the saved Resume all of 3 December: no call was held in its chat; every sl
   assert.equal(cause.calls, slowCalls(lines).length)
 })
 
-test('heldInChat: held only with all its time before the board took it, a quick arrival meanwhile and a free loop', () => {
-  const quick = [{ arrived: 10_000, beforeBoard: 2 }]
-  const base = { sent: 0, arrived: 27_000, answered: 27_090, count: 1, loopMax: 61, arrivals: quick }
+test('heldInChat: held only with all its time before the board took it, another chat\'s quick arrival meanwhile and a free loop', () => {
+  const SENT = 1_796_463_843_386
+  const own = count => `Worker_5-${SENT}-${count}`
+  const other = (arrived, beforeBoard, chat = 'Main') => ({ arrived, beforeBoard, request: `${chat}-${arrived - beforeBoard}-57` })
+  const quick = [other(SENT + 10_000, 2)]
+  const base = { request: own(1), sent: SENT, arrived: SENT + 27_000, answered: SENT + 27_090, loopMax: 61, arrivals: quick }
   assert.equal(heldInChat(base), 'first')
-  assert.equal(heldInChat({ ...base, count: 4 }), 'chat')
+  assert.equal(heldInChat({ ...base, request: own(4) }), 'chat')
   // A blocked loop meanwhile: the board's.
   assert.equal(heldInChat({ ...base, loopMax: FREE_LOOP_MS }), null)
   assert.equal(heldInChat({ ...base, loopMax: FREE_LOOP_MS - 1 }), 'first')
   assert.equal(heldInChat({ ...base, loopMax: null }), null, 'no loop reading: not known free')
   // No quick arrival meanwhile (the board took nothing, or only slowly): the board's.
   assert.equal(heldInChat({ ...base, arrivals: [] }), null)
-  assert.equal(heldInChat({ ...base, arrivals: [{ arrived: 10_000, beforeBoard: QUICK_TAKE_MS + 1 }] }), null)
-  assert.equal(heldInChat({ ...base, arrivals: [{ arrived: 10_000, beforeBoard: QUICK_TAKE_MS }] }), 'first')
+  assert.equal(heldInChat({ ...base, arrivals: [other(SENT + 10_000, QUICK_TAKE_MS + 1)] }), null)
+  assert.equal(heldInChat({ ...base, arrivals: [other(SENT + 10_000, QUICK_TAKE_MS)] }), 'first')
+  // Chat 1's condition (a): the same chat's quick call proves nothing of the board (its own next call right after it, or a repeat).
+  assert.equal(heldInChat({ ...base, arrivals: [other(SENT + 10_000, 2, 'Worker_5')] }), null)
+  assert.equal(heldInChat({ ...base, arrivals: [{ arrived: SENT + 10_000, beforeBoard: 2, request: null }] }), null, 'a call of no known chat proves nothing')
   // A quick arrival before its send or after its arrival says nothing of that time.
-  assert.equal(heldInChat({ ...base, arrivals: [{ arrived: -5, beforeBoard: 1 }, { arrived: 27_001, beforeBoard: 1 }] }), null)
+  assert.equal(heldInChat({ ...base, arrivals: [other(SENT - 5, 1), other(SENT + 27_001, 1)] }), null)
   // Its own part over HELD_OWN_MS, or not under its time before the board: the board's.
   assert.equal(heldInChat({ ...base, answered: base.arrived + HELD_OWN_MS + 1 }), null)
-  assert.equal(heldInChat({ ...base, arrived: 500, answered: 1000, arrivals: [{ arrived: 200, beforeBoard: 1 }] }), null)
-  assert.equal(countOf('Worker_5-1796463843386-1'), 1)
+  assert.equal(heldInChat({ ...base, arrived: SENT + 500, answered: SENT + 1000, arrivals: [other(SENT + 200, 1)] }), null)
+  // No request id: no session, no send time to judge by.
+  assert.equal(heldInChat({ ...base, request: null }), null)
+  assert.equal(countOf(own(1)), 1)
+  assert.equal(sessionOf(own(1)), 'Worker_5')
   assert.equal(countOf('no id'), null)
 })
 
