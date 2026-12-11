@@ -1290,6 +1290,18 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 .remove-keep { padding: 7px 16px; border: 1px solid #3a4a63; border-radius: 8px; background: var(--inset); font-weight: 600; cursor: pointer; }
 .remove-sure:hover, .remove-keep:hover { filter: brightness(1.15); }
 .remove-actions small { color: var(--muted); font-size: 12px; }
+/* B1619: "Finish its step, then remove", the line under a leaving worker and the limit box: plain colours (amber is for attention). */
+.remove-finish { padding: 7px 16px; border: 1px solid #3a4a63; border-radius: 8px; background: var(--inset); font-weight: 700; cursor: pointer; }
+.remove-finish:hover, .leaving-undo:hover, .over-limit-line:hover, .over-limit-go:hover { filter: brightness(1.15); }
+.leaving-line { border-top: 1px solid #2a3547; padding: 8px 20px; font-size: 13px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.leaving-undo { padding: 3px 12px; border: 1px solid #3a4a63; border-radius: 6px; background: var(--inset); font-weight: 600; cursor: pointer; }
+.leaving-problem { color: var(--muted); font-style: italic; }
+.over-limit { flex-basis: 100%; display: grid; gap: 6px; margin-top: 6px; }
+.over-limit-line { justify-self: start; padding: 3px 10px; border: 1px solid #3a4a63; border-radius: 6px; background: var(--inset); color: inherit; cursor: pointer; }
+.over-limit-list { display: grid; gap: 2px; padding-left: 0; list-style: none; }
+.over-limit-list small { color: var(--muted); }
+.over-limit-go { justify-self: start; padding: 5px 14px; border: 1px solid #3a4a63; border-radius: 8px; background: var(--inset); font-weight: 700; cursor: pointer; }
+.over-limit-go:disabled { opacity: 0.5; cursor: default; }
 .remove-line { font-size: 13px; margin-top: 6px; }
 .remove-line.is-asked { color: var(--working); font-weight: 600; }
 .remove-line.is-note { color: var(--muted); }
