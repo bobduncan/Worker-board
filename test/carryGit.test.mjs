@@ -21,6 +21,13 @@ const LONG = { timeout: 240_000 }
 const BIG = { timeout: 600_000 }
 const LOAD = 3
 const MANY = 5200
+/**
+ * F166 (chat 1, 2026-12-11: the case took 103 s of a gate, 48 s alone): real git stages 1,300 files, whose paths (69 KB) are twice
+ * Windows' 32 KB command line: a save that passed them path by path still fails here. The live set's size and the product's limits for
+ * it (5,201 paths) are F141's case below, with a runner that only records.
+ */
+const REAL = 1300
+const COMMAND_LINE = 32_768
 
 async function world(root) {
   const home = join(root, 'home')
@@ -36,32 +43,29 @@ async function world(root) {
   return { git, remote }
 }
 
-test('a set of 5,200 files (about 160 KB of paths) is staged, committed and pushed in one save, and its removal too: by the roots, never path by path on the command line', BIG, async t => {
+test('a set of 1,300 files (69 KB of paths, over twice a Windows command line) is staged, committed and pushed in one save, and its removal too: by the roots, never path by path on the command line', BIG, async t => {
   const root = await mkdtemp(join(tmpdir(), 'carry-git-'))
   t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
   const { git, remote } = await world(root)
   const dir = join(root, 'data')
   const made = await ensureDataClone({ git, dir, remote, branch: DATA_BRANCH })
   assert.equal(made.made, 'init')
-  const paths = []
-  for (let n = 0; n < MANY; n++) {
-    const to = `home/.claude/work/B${1000 + n}-a-step-with-a-longer-name.md`
-    paths.push(to)
-    await mkdir(join(dir, 'home', '.claude', 'work'), { recursive: true })
-    await writeFile(join(dir, ...to.split('/')), `Id: B${1000 + n}\n`)
-  }
+  const paths = Array.from({ length: REAL }, (_, n) => `home/.claude/work/B${1000 + n}-a-step-with-a-longer-name.md`)
+  await mkdir(join(dir, 'home', '.claude', 'work'), { recursive: true })
+  // F166: written 100 at a time (one by one took most of the case's own time).
+  for (let n = 0; n < REAL; n += 100) await Promise.all(paths.slice(n, n + 100).map((to, k) => writeFile(join(dir, ...to.split('/')), `Id: B${1000 + n + k}\n`)))
   paths.push('home/.claude/settings.local.json')
   await writeFile(join(dir, 'home', '.claude', 'settings.local.json'), '{}\n')
-  assert.ok(paths.join(' ').length > 150_000, 'path by path this is far past a Windows command line')
+  assert.ok(paths.join(' ').length > 2 * COMMAND_LINE, 'path by path this is over twice a Windows command line')
   assert.deepEqual(rootsOfPaths([...paths, 'saved.json', 'settings/config.json', 'board/data/finished.json']), ['board', 'home', 'saved.json', 'settings'])
   const pushed = await commitAndPush({ git, dir, branch: DATA_BRANCH, paths, message: 'Board data: save', bytes: 60_000 })
-  assert.deepEqual([pushed.committed, pushed.pushed, pushed.staged.length], [true, true, MANY + 1])
+  assert.deepEqual([pushed.committed, pushed.pushed, pushed.staged.length], [true, true, REAL + 1])
   assert.ok(pushed.staged.includes('home/.claude/settings.local.json'), 'the user\'s global ignore does not thin the set')
   assert.equal(lines(await git(dir, ['status', '--porcelain'])).length, 0, 'nothing left unstaged')
-  assert.equal(lines(await git(dir, ['ls-files', '--', 'home'])).length, MANY + 1)
+  assert.equal(lines(await git(dir, ['ls-files', '--', 'home'])).length, REAL + 1)
   assert.equal(line(await git(dir, ['ls-remote', '--heads', remote, DATA_BRANCH])).slice(0, 40), pushed.commit, 'origin holds the commit')
-  // Every file leaves the set: removed from disk, then `rm --cached` over stdin.
-  for (const to of paths) await rm(join(dir, ...to.split('/')))
+  // Every file leaves the set: removed from disk (F166: the folder at once), then staged by its root.
+  await rm(join(dir, 'home'), { recursive: true })
   const gone = await commitAndPush({ git, dir, branch: DATA_BRANCH, paths: [], removed: paths, message: 'Board data: save' })
   assert.deepEqual([gone.committed, gone.pushed], [true, true])
   assert.equal(lines(await git(dir, ['ls-files', '--', 'home'])).length, 0)

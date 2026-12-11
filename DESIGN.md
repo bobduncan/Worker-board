@@ -6783,6 +6783,10 @@ timers. Now each chat says it (principle 3, know don't guess).
   other character PowerShell reads) and the UUID; PowerShell starts detached with nothing redirected, so the program
   gets a console of its own (it refuses `--desktop` with redirected output). The server runs the check on its own timer
   (once a minute, once 10 s after its start, at once after Resume all; while a chat's hands claim, nothing is read),
+  F166 (2026-12-11): those times (`OPEN_FIRST_MS` 10 s, `OPEN_CHECK_MS` a minute) and the hands' 60 s (`HANDS_GONE_MS`) can be
+  shortened by a board copy's env only (WORKER_BOARD_OPEN_FIRST_MS, WORKER_BOARD_OPEN_CHECK_MS, WORKER_BOARD_HANDS_GONE_MS, as
+  WORKER_BOARD_TICK_MS the look's), for test/wakeCarryBoard.test.mjs; no config or land.ps1 sets them, so a real board keeps
+  the defaults (test/opener.test.mjs pins each).
   only on the board that delivers and runs the loops, on Windows; each open goes into board.log, the last ten in
   memory. The page says it where the restart banner is: "Opened <chat> at HH:MM to wake the chats." in a quiet line
   for 15 min; after two failed opens (point 3: a login whose guard keeps the mod from loading) the board opens nothing

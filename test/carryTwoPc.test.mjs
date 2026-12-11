@@ -222,7 +222,17 @@ function sideOf(side, { remote, dataDir, picturesFolder, keepSetFile = null, sta
   return { roots, deps, options, logs, journal }
 }
 
-describe('two PCs: save on A (the data branch, the step branch, the pictures, the record), load on B (same blobs, times, pause carried), change on B, save on B, load on A; the guards and backups along the way', () => {
+/**
+ * F166 (chat 1, 2026-12-11: the file took 62 s alone, its cases one after the other): each case has a temp root, PCs, a remote and git
+ * env of its own (nothing in process.env), so they run side by side, collected here and started at the file's end (sideBySide). The
+ * two-PC case keeps its steps in order on its one world.
+ */
+const cases = []
+const later = kind => (...args) => { cases.push([kind, args]) }
+const laterDescribe = later(describe)
+const laterTest = later(test)
+
+laterDescribe('two PCs: save on A (the data branch, the step branch, the pictures, the record), load on B (same blobs, times, pause carried), change on B, save on B, load on A; the guards and backups along the way', { concurrency: 1 }, () => {
   // F88 (2026-11-28): one case of 27 saves and loads took 54-480 s in go-lives and sat at its cap under load (479.7 s of 480 s in
   // P4's): its steps, in order, on one world, each with its own bound. A step after a failed one is skipped, naming it.
   let root, a, b, remote, wt, keepSet, drive, state, dataA, A, dataB, stateB, B
@@ -490,7 +500,7 @@ describe('two PCs: save on A (the data branch, the step branch, the pictures, th
   })
 })
 
-test('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): B1149\'s local-only branch is pushed, the review step only warns, Branch: none is skipped, the board step is listed, pause.json travels as pausing, the held word is kept, the key never travels', LONG, async t => {
+laterTest('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): B1149\'s local-only branch is pushed, the review step only warns, Branch: none is skipped, the board step is listed, pause.json travels as pausing, the held word is kept, the key never travels', LONG, async t => {
   const root = await mkdtemp(join(tmpdir(), 'carry-real-'))
   t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
   const a = await pc(root, 'R')
@@ -575,7 +585,7 @@ test('the real case (chat 2\'s fixture, B2\'s set and B3\'s pictures for real): 
   assert.ok(logsB.some(one => /^Pictures \d\d:\d\d: 0 pictures copied/.test(one)), logsB.join('\n'))
 })
 
-test('a load whose branch origin lacks (no save of that kind yet) touches nothing: no data folder, no local branch, a plain line', LONG, async t => {
+laterTest('a load whose branch origin lacks (no save of that kind yet) touches nothing: no data folder, no local branch, a plain line', LONG, async t => {
   const root = await mkdtemp(join(tmpdir(), 'carry-empty-'))
   t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
   const e = await pc(root, 'E')
@@ -597,7 +607,7 @@ test('a load whose branch origin lacks (no save of that kind yet) touches nothin
   assert.ok(p.logs.some(one => /origin has no workerboard-practice yet \(no practice save/.test(one)))
 })
 
-test('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data home that is not the carry folder: its store travels as data/ and lands in B\'s data home; board-settings.json travels without PC keys and lands where B\'s own `data` says before the file exists; a secret in it refuses the save; B\'s raw config.json keys stay', LONG, async t => {
+laterTest('T5.2 A8, the switched-on layout for real (chat 1\'s review 1-4): a data home that is not the carry folder: its store travels as data/ and lands in B\'s data home; board-settings.json travels without PC keys and lands where B\'s own `data` says before the file exists; a secret in it refuses the save; B\'s raw config.json keys stay', LONG, async t => {
   const root = await mkdtemp(join(tmpdir(), 'carry-a8-on-'))
   t.after(() => rm(root, { recursive: true, force: true }).catch(() => {}))
   const a = await pc(root, 'A')
@@ -726,4 +736,9 @@ test('F88: the test\'s git runner gives every call LOAD_ROOM times the bound the
   await run('there', ['push', '-q', 'origin', 'main'], { timeoutMs: 61_000, input: 'paths' })
   assert.deepEqual(asked, [['here', ['status'], { timeoutMs: LOCAL_MS * LOAD_ROOM }], ['there', ['push', '-q', 'origin', 'main'], { timeoutMs: 61_000 * LOAD_ROOM, input: 'paths' }]])
   assert.equal(LOAD_ROOM, 3)
+})
+
+// No word of a case's name in the group's own, so a name pattern picks its cases, not the whole group.
+describe('the carry cases side by side', { concurrency: 4 }, () => {
+  for (const [kind, args] of cases) kind(...args)
 })

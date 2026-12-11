@@ -7,6 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { execFile } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
@@ -213,3 +214,26 @@ test('the server: the wake\'s minute on its own timer, at the start and after Re
   assert.doesNotMatch(server, /'started' : done\.why/)
   assert.match(server, /rows: \[\.\.\.view\.rows, wakeRowNow\(\)\]/)
 })
+
+/**
+ * F166 (chat 1, 2026-12-11): the three times a board copy under test may shorten by its env. A real board sets none of them, so each keeps
+ * its default; a value that is no whole number of ms over 0 counts as none. Read in a fresh node, as a board reads them at its start.
+ */
+const TIMES = ['WORKER_BOARD_HANDS_GONE_MS', 'WORKER_BOARD_OPEN_CHECK_MS', 'WORKER_BOARD_OPEN_FIRST_MS']
+const timesWith = values => new Promise((done, fail) => {
+  const env = { ...process.env }
+  for (const [n, name] of TIMES.entries()) {
+    if (values === null) delete env[name]
+    else env[name] = values[n]
+  }
+  const read = "import('./src/opener.mjs').then(m => console.log(JSON.stringify([m.HANDS_GONE_MS, m.OPEN_CHECK_MS, m.OPEN_FIRST_MS])))"
+  execFile(process.execPath, ['-e', read], { cwd: new URL('..', import.meta.url), env, windowsHide: true }, (error, out) => (error ? fail(error) : done(JSON.parse(out))))
+})
+const unset = timesWith(null)
+const unfit = timesWith(['0', 'abc', '-5'])
+for (const [n, [name, ms]] of [['HANDS_GONE_MS', 60_000], ['OPEN_CHECK_MS', 60_000], ['OPEN_FIRST_MS', 10_000]].entries()) {
+  test(`F166: ${name} is ${ms / 1000} s on a real board (no env), and an env value that is no time over 0 leaves it so`, async () => {
+    assert.equal((await unset)[n], ms)
+    assert.equal((await unfit)[n], ms)
+  })
+}
