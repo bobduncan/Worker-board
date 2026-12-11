@@ -13206,6 +13206,9 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   shootPage's default runner is one name, CLEAN_RUN (runHere); the command's lines come from savedLines (the retried line among them).
   The tests' probes read node's own exit state (alive), never a bare pid; a process a test starts beside the stand-in carries a mark of
   that run alone, matched by WMI, and is ended in t.after.
+  Point 11 (B1880's gate, 2026-12-11): the real-browser start-retry test keeps the shot's own 60 s (a real page overran 12 s under load
+  and F160's second try made a third start); the page's budget starting at the connection is pinned on the stand-in (10 s lost, a 5 s
+  page, a 14 s budget, no second try).
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the

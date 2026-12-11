@@ -254,7 +254,7 @@ const marked = async (mark, stop = false) => {
   return answer.error === null ? Number(answer.stdout.trim().split(/\s+/).at(-1)) : null
 }
 
-test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended, and the page\'s budget starts at the connection', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
+test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
   const temp = await tempDir(t, 'f149b-start-')
   tempFor(t, temp)
   const profiles = []
@@ -267,10 +267,11 @@ test('F149b (chat 4\'s finding): a start that fails is tried once more in a fres
     return first
   }
   const out = join(temp, 'shot.png')
-  // 8 s lost on the first start, then a page that takes 5 s: a budget of 12 s from the start would end the page (8 s, the second start, 5 s);
-  // one from the connection leaves it 7 s to spare.
-  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 5000))', out, timeoutMs: 12_000, launch, startTries: 32 })
+  // The page keeps the shot's own 60 s: under a gate's load (B1880's, 2026-12-11 09:14) a real browser's page overran a 12 s budget, and
+  // F160's second try made a third start. The budget's start is pinned on the stand-in (F163, 11).
+  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: '({ width: 200, height: 100 })', out, launch, startTries: 32 })
   assert.deepEqual(shot.layout, { width: 200, height: 100 })
+  assert.equal(shot.retried, undefined)
   assert.equal(profiles.length, 2)
   assert.notEqual(dirname(profiles[0]), dirname(profiles[1]), 'a fresh folder')
   assert.equal(alive(first), false, 'the first start was ended')
@@ -661,4 +662,28 @@ test('F163 (small 10): the command\'s lines say where the picture is, and that a
   const done = { out: 'C:/x/shot.png', layout: { width: 20, height: 10 } }
   assert.deepEqual(savedLines(done), ['saved C:/x/shot.png (20x10)'])
   assert.deepEqual(savedLines({ ...done, retried: 'a second try ran after the first: Page.load took too long' }), ['saved C:/x/shot.png (20x10)', 'a second try ran after the first: Page.load took too long'])
+})
+
+test('F163 (11, F149b): the page\'s budget starts at the DevTools connection: a start that lost 10 s leaves a 5 s page its whole 14 s', { timeout: 90_000 }, async t => {
+  const temp = await tempDir(t, 'f163-budget-')
+  tempFor(t, temp)
+  // The stand-in's page takes its 5 s and little else (a real browser's overran 12 s under a gate's load, B1880): only a budget that
+  // started before the connection (10 s lost, then 5 s) runs out.
+  const settled = answers(() => picture)
+  const stand = await standIn(t, (launch, method) => (method === 'Runtime.evaluate'
+    ? new Promise(done => setTimeout(() => done({ result: { value: { width: 2, height: 2 } } }), 5000))
+    : settled(launch, method)))
+  // The first start never comes up (a process that writes no DevToolsActivePort); the second is the stand-in browser.
+  let first = null
+  t.after(() => { if (first !== null && alive(first)) spawnSync('taskkill', ['/F', '/T', '/PID', String(first.pid)], { stdio: 'ignore', windowsHide: true }) })
+  const launch = (program, args, options) => {
+    if (first !== null) return stand.launch(program, args, options)
+    first = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
+    return first
+  }
+  const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch, timeoutMs: 14_000, startTries: 40 })
+  assert.equal(shot.retried, undefined, 'no second try: the page had its whole budget')
+  assert.equal(stand.profiles.length, 1, 'two starts in all: the one that failed and the stand-in')
+  assert.equal(alive(first), false, 'the first start was ended')
+  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [])
 })
