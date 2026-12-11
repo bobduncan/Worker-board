@@ -11,7 +11,8 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { KEPT_STATE_MS, keptStateWhy } from '../src/keptState.mjs'
+import { KEPT_STATE_MS, buildsResumeList, keptStateWhy, pauseReadsLanes } from '../src/keptState.mjs'
+import { pauseAnswer } from '../src/work/pause.mjs'
 import { keptRows } from '../src/sources.mjs'
 import { buildState } from '../src/state.mjs'
 import { healthSummary } from '../src/supervisor/health.mjs'
@@ -75,13 +76,30 @@ test('workCtx answers from the kept state: no rebuild of its own, but for an unk
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 9', action: 'next', dirty: true, roleOf }), 'unknown')
   // take carries the recap rows' words of the step (the verifier of 2026-11-11): a verdict just written must reach it.
   for (const action of ['take', 'ask', 'new', 'refine', 'refined', 'answer', 'resumed', 'withdraw', 'words', 'checked', 'drop', 'close', null]) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action, dirty: true, roleOf }), 'dirty', String(action))
-  // B1139 (X93, chat 1's condition): pause-state answers from the kept state while the store's pause is running or none (the mods'
-  // running-state polls, 56 of the week's 200 slow calls); Pause all just written (pausing) or a resume reads fresh, so the very next
-  // pause-state answers pausing with lanes no older than the last write, and a resume's not-started list is never older than it.
+  // B1139, B1767: pause-state reads the pause from pause.json at the call and from the state only the lanes of the main chat's resume
+  // list. So it answers from the kept state after a write in every pause state, but for the main chat while resuming (or while pause.json
+  // can't be read): its resume list is never older than the last write.
   for (const pause of [null, 'running']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: true, roleOf, pause }), 'kept', String(pause))
-  for (const pause of ['pausing', 'resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: true, roleOf, pause }), 'dirty', pause)
+  // B1767 (X93 after Resume all, 2026-12-05): only the main chat's answer reads lanes (its resume list, while resuming): a worker's, the
+  // partner's, the person's and the server's pause-state answer from the kept state in every pause state, also after a write.
+  const roles = (state, chat) => ({ Main: 'main', 'Worker 5': 'worker', Advisor: 'advisor', Supervisor: 'supervisor' })[chat] ?? null
+  for (const chat of ['Worker 5', 'Advisor', 'Supervisor', null]) {
+    for (const pause of [null, 'running', 'pausing', 'resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat, action: 'pause-state', dirty: true, roleOf: roles, pause }), 'kept', `${chat} ${pause}`)
+  }
+  // The main chat reads fresh after a write while resuming, or while pause.json can't be read (it may be resuming); never otherwise.
+  for (const pause of ['resuming', 'unreadable']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: true, roleOf: roles, pause }), 'dirty', pause)
+  for (const pause of [null, 'running', 'pausing']) assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: true, roleOf: roles, pause }), 'kept', String(pause))
   // Without a write since the last read the kept state serves a pause-state in every pause state.
-  assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'pause-state', dirty: false, roleOf, pause: 'resuming' }), 'kept')
+  assert.equal(keptStateWhy({ last, now: 2000, chat: 'Main', action: 'pause-state', dirty: false, roleOf: roles, pause: 'resuming' }), 'kept')
+  // One rule, one place: the only reader of lanes in pause-state's answer is the resume list, built for main while resuming alone.
+  for (const role of ['main', 'worker', null]) for (const pause of [null, 'running', 'pausing', 'resuming', 'unreadable']) assert.equal(pauseReadsLanes(pause, role), role === 'main' && ['resuming', 'unreadable'].includes(pause), `${role} ${pause}`)
+  // Chat 1's review, finding 3: the one rule of who gets a resume list (buildsResumeList), which pauseAnswer builds it by.
+  const items = new Map([['B11', { head: new Map([['Id', 'B11'], ['Kind', 'step'], ['Title', 'Tend'], ['State', 'in progress'], ['Owner', 'Ash']]), sections: new Map() }]])
+  for (const role of ['main', 'worker', null]) for (const state of ['running', 'pausing', 'resuming']) {
+    assert.equal(buildsResumeList(state, role), role === 'main' && state === 'resuming', `${role} ${state}`)
+    const answer = pauseAnswer({ pause: { state, since: 1000 }, items, lanes: [{ name: 'Ash', state: 'free' }], chat: 'Lead', role })
+    assert.equal(answer.resumeList.length, buildsResumeList(state, role) ? 1 : 0, `${role} ${state}: ${JSON.stringify(answer.resumeList)}`)
+  }
   // A turn-ended with a For you block files asks (the goal map, the recaps, the card's step): it waits for a fresh state too.
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'turn-ended', forYou: true, dirty: true, roleOf }), 'dirty')
   assert.equal(keptStateWhy({ last, now: 2000, chat: 'Worker 5', action: 'turn-ended', forYou: true, dirty: false, roleOf }), 'kept')
