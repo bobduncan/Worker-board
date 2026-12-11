@@ -1108,7 +1108,7 @@ async function main(args) {
    * B1726: `what` names the run for the restart's line: it counts as open from here until it really ends, also past the 2
    * minutes after which the queue goes on (`onLate` says so then). A restart that comes first waits for it, REST_LIMIT_MS at most.
    */
-  const afterAnswer = (what, run, onLate = () => {}) => {
+  const afterAnswer = (run, what, onLate = () => {}) => {
     const ended = restOpen.begin(what)
     const timedRun = () => new Promise(settle => {
       const late = setTimeout(() => { onLate(); settle(loops.failed('after-answer', new Error(`a run after an answer did not settle within ${AFTER_ANSWER_MS / 60_000} min; the queue went on`))) }, AFTER_ANSWER_MS)
@@ -2287,7 +2287,7 @@ async function main(args) {
   /** B1726: the goal guard after a check or an answer (`what`), run after the answer (boardSelf.mjs `guardedRun`: its log lines). */
   const guardAfter = (what, id) => {
     const guarded = guardedRun({ what, id, goalOf: goalOfChecked, guard: guardNow, log: line => console.log(line), afterMs: AFTER_ANSWER_MS })
-    afterAnswer(`the guard after ${what}`, () => loops.run('guard', guarded.run), guarded.late)
+    afterAnswer(() => loops.run('guard', guarded.run), `the guard after ${what}`, guarded.late)
   }
   /** B359: the goal a checked item counts for: the goal itself (G<n>), or the step's Goal in the store. */
   const goalOfChecked = async id => {
@@ -4077,14 +4077,14 @@ async function main(args) {
     // B760: by the state the board has, as the check of the call: work health's answer never waits for a whole read.
     if (supervisor !== null && ['health', 'incident', 'turn-ended'].includes(body?.action) && done.ok && laneRole(readState.last() ?? await readState(), checked.chat) === 'supervisor') {
       // Workers mod 0.32.0, point 5: `word`, the outbox id of the word the turn ran on, so the judge word that ended is the named one.
-      afterAnswer('the supervisor\'s record of a chat\'s action', () => loops.run('supervisor-heard', () => supervisor.heard({ action: body.action, ok: true, session: typeof body.session === 'string' ? body.session : null, since: body.since ?? null, word: typeof body.word === 'string' ? body.word : null })))
+      afterAnswer(() => loops.run('supervisor-heard', () => supervisor.heard({ action: body.action, ok: true, session: typeof body.session === 'string' ? body.session : null, since: body.since ?? null, word: typeof body.word === 'string' ? body.word : null })), 'the supervisor\'s record of a chat\'s action')
     }
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
     // B1726: its name: the action and, when the call names one, the item's id.
     const itemId = /^[BQGIX]\d+$/.test(body?.id ?? '') ? ` of ${body.id}` : ''
-    if (WAKES_AFTER.has(body?.action)) afterAnswer(`the wake after ${body.action}${itemId}`, () => loops.run('wake-after-answer', () => sendWakes(done)))
+    if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)), `the wake after ${body.action}${itemId}`)
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
@@ -4113,14 +4113,14 @@ async function main(args) {
     if (workerNames(readState.last() ?? await readState()).has(checked.chat)) return { ok: true, result: body?.action === 'pull' ? none : { ...done.result, pull: none } }
     // board-fast-answer (chat 1's review): the main chat's line goes into the outbox after the answer (`pullFor`, with the state read
     // anew then), and the main chat takes it at its next take, within about 5 s; the answer carries no text and waits for no rebuild.
-    afterAnswer('the main chat\'s line', () => loops.run('pull-after-answer', async () => {
+    afterAnswer(() => loops.run('pull-after-answer', async () => {
       readState.reset()
       const answered = await pullFor({
         dir: workDir, result: pulled, state: await readState(), outbox: store, now: clock(), maxChars: config.maxMessageChars,
         newId: () => randomBytes(8).toString('hex'), keep,
       })
       if (answered.text !== '') readState.reset()
-    }))
+    }), 'the main chat\'s line')
     return { ok: true, result: body?.action === 'pull' ? none : { ...done.result, pull: none } }
   }
   // B142: started anew on the person's click, once the version its folder holds loads. B454: also by the board itself,
@@ -4152,7 +4152,7 @@ async function main(args) {
   /** B1726: what a restart or a shutdown still waits for, by name (boardSelf.mjs `waitedWork`). */
   const pendingWork = waitedWork({
     isReconciling: () => reconciling !== null, checks: () => [...runningChecks.keys()], open: restOpen, now: clock,
-    keptCount: () => store?.keptCount?.() ?? 0, writeKept: () => void loops.run('kept-words', () => store.writeKept()),
+    keptCount: () => store?.keptCount?.() ?? 0, writeKept: () => runLater('kept-words', () => store.writeKept()),
   })
   /**
    * B1726: from deciding to leave to the exit: waits for the open work and the page's notice (Gap 2 of the live proof: the

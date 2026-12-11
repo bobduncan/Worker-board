@@ -1,6 +1,7 @@
 // B1726: the wait before a planned restart or a shutdown, played with made-up time: each kind of open work alone and all
 // together, the 30 s, the page's notice, the flushes and the log lines.
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import { REST_LIMIT_MS, guardLine, guardedRun, leavingNoticeMs, nameList, openWork, restLine, waitedWork } from '../src/boardSelf.mjs'
@@ -26,6 +27,7 @@ function world() {
         timers.sort((a, b) => a.at - b.at)
         const next = timers.shift()
         now = next.at
+        assert.ok(now < 200_000, 'the wait ends in time')
         next.work()
       }
     },
@@ -187,4 +189,12 @@ test('a guard run that fails or is not done writes its line, with the check or a
     'The goal guard after the check of B12 (goal G3) is not done after 2 min',
   ])
   assert.equal(guardLine({ what: 'the answer to Q3', goal: null, why: 'failed: x' }), 'The goal guard after the answer to Q3 failed: x')
+})
+
+test('the server hands each kind of open work to the wait: the pass, the checks, the calls and the runs', async () => {
+  const server = (await readFile(new URL('../server.mjs', import.meta.url), 'utf8')).replaceAll('\r\n', '\n')
+  assert.match(server, /isReconciling: \(\) => reconciling !== null, checks: \(\) => \[\.\.\.runningChecks\.keys\(\)\], open: restOpen, now: clock,\n/)
+  assert.match(server, /keptCount: \(\) => store\?\.keptCount\?\.\(\) \?\? 0, writeKept: \(\) => runLater\('kept-words', \(\) => store\.writeKept\(\)\),/)
+  assert.match(server, /openCall: name => restOpen\.begin\(name\),/)
+  assert.match(server, /const ended = restOpen\.begin\(what\)/)
 })

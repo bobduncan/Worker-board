@@ -184,6 +184,7 @@ test('a call that writes is counted until its handler ends, also when its page i
   let isIn = false
   const board = await counted(t, { say: async () => { isIn = true; await held; return { ok: true, message: {} } } })
   assert.equal(await board.call('GET', '/api/state', board.post()), 200)
+  assert.equal(await board.call('GET', '/api/providers', board.post()), 200)
   assert.equal(await board.call('POST', '/api/restart', board.post(), '{}'), 404)
   assert.deepEqual(board.opened, [])
   const page = request({ host: '127.0.0.1', port: board.port, method: 'POST', path: '/api/say', headers: board.post() })
