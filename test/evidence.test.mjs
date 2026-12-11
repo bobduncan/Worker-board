@@ -69,6 +69,24 @@ const perTry = (options, [first, second = first]) => {
   let tries = 0
   return Object.defineProperty({ ...options }, 'timeoutMs', { enumerable: true, get: () => (tries++ === 0 ? first : second) })
 }
+/**
+ * Chat 1, 2026-12-11 (the evidence-low gate, the PC on Low): a stand-in shot's start bound (startTries x 250 ms, for the port, /json and
+ * the DevTools handshake each) is room only: a stand-in answers within milliseconds, and 8 tries' 2 s ran out under the gate's load ("No
+ * DevTools connection." after 7.8 s). The shot's own deadline (STALL_MS, LOAD_SAFE_MS) is what a case times; a case that times the start
+ * itself names its own count.
+ */
+const START_TRIES = 40
+/**
+ * Chat 1, 2026-12-11 (the same gate): a case's shots side by side, each waited for to its end also when one fails, and only then the
+ * first failure in the list's order: with Promise.all the case ended at the first, its after() removed its folder, and a shot still
+ * running made its picture's folder there again (shootPage makes it) and left one temp entry.
+ */
+const allEnded = async promises => {
+  const ended = await Promise.allSettled(promises)
+  const failed = ended.find(one => one.status === 'rejected')
+  if (failed !== undefined) throw failed.reason
+  return ended.map(one => one.value)
+}
 /** The shot folders of these profiles (each profile lies in its shot's folder), and whether they are gone. */
 const foldersGone = profiles => profiles.every(profile => !existsSync(dirname(profile)))
 
@@ -484,7 +502,7 @@ together('F160: a shot whose screenshot gets no answer within its own limit star
   // The stalled try has the short deadline; the second, which must succeed, a load-safe one (F163b).
   const stand = await standIn(t, answers(launch => (launch === 1 ? 'hang' : picture)))
   const out = join(temp, 'shot.png')
-  const shot = await shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out, launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
+  const shot = await shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out, launch: stand.launch, startTries: START_TRIES }, [STALL_MS, LOAD_SAFE_MS]))
   assert.deepEqual(shot.layout, { width: 2, height: 2 })
   assert.equal(shot.retried, 'a second try ran after the first: No picture: Page.captureScreenshot took too long: no answer within the shot\'s 1.5 s.', 'the first stall stays in the answer (F160 review, 3)')
   assert.equal(stand.profiles.length, 2, 'one more shot')
@@ -496,7 +514,7 @@ together('F160: a shot whose screenshot gets no answer within its own limit star
 
 together('F160: a second stall names the call that got no answer; a page that cannot be laid out, or a browser that closes the connection, is not tried again', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-named-')
-  const shoot = (stand, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'x.png'), launch: stand.launch, startTries: 8 }, deadlines))
+  const shoot = (stand, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'x.png'), launch: stand.launch, startTries: START_TRIES }, deadlines))
   let resizes = 0
   const [twice, broken, closing, between, slowPage] = await Promise.all([
     standIn(t, answers(() => 'hang')),
@@ -507,12 +525,12 @@ together('F160: a second stall names the call that got no answer; a page that ca
     // A layout that gets no answer within the limit is a stall too: tried once more.
     standIn(t, (launch, method) => (method === 'Runtime.evaluate' && launch === 1 ? 'hang' : answers(() => picture)(launch, method))),
   ])
-  await Promise.all([
+  await allEnded([
     assert.rejects(shoot(twice, [STALL_MS]), /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\. \(a second try ran after the first: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\.\)$/m),
     assert.rejects(shoot(broken, [LOAD_SAFE_MS]), /The page could not be laid out: boom/),
     assert.rejects(shoot(closing, [LOAD_SAFE_MS]), /No picture: The browser closed the connection while Page\.captureScreenshot waited\./),
     assert.rejects(shoot(between, [LOAD_SAFE_MS]), /No picture: The browser closed the connection while Emulation\.setDeviceMetricsOverride waited\./),
-    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'slow', 'y.png'), launch: slowPage.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS])),
+    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'slow', 'y.png'), launch: slowPage.launch, startTries: START_TRIES }, [STALL_MS, LOAD_SAFE_MS])),
   ])
   assert.equal(twice.profiles.length, 2, 'a stall is tried once more, and only once')
   assert.equal(broken.profiles.length, 1, 'a page that fails is not tried again')
@@ -524,10 +542,10 @@ together('F160: a second stall names the call that got no answer; a page that ca
 
 together('F160 review, 2: a page whose load never comes is a stall too: tried once more, and named Page.load', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-load-')
-  const shoot = (stand, name, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, startTries: 8 }, deadlines))
+  const shoot = (stand, name, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, startTries: START_TRIES }, deadlines))
   const withhold = when => (launch, method) => (method === 'Page.navigate' && when(launch) ? 'no load' : answers(() => picture)(launch, method))
   const [once, never] = await Promise.all([standIn(t, withhold(launch => launch === 1)), standIn(t, withhold(() => true))])
-  const [shot] = await Promise.all([
+  const [shot] = await allEnded([
     shoot(once, 'once.png', [STALL_MS, LOAD_SAFE_MS]),
     assert.rejects(shoot(never, 'never.png', [STALL_MS]), /^Error: Page\.load took too long: no answer within the shot's 1\.5 s\. \(a second try ran after the first: Page\.load took too long: no answer within the shot's 1\.5 s\.\)$/m),
   ])
@@ -573,7 +591,7 @@ together('F160 delta check (chat 1): a stall or a failed start whose clean-up di
   const temp = await tempDir(t, 'f160-left-')
   const cutRun = async () => ({ code: null, stdout: '', stderr: '', error: 'timeout' })
   const busy = async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }
-  const shoot = (stand, name, more) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: STALL_MS, startTries: 8, ...more })
+  const shoot = (stand, name, more) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: STALL_MS, startTries: START_TRIES, ...more })
   const [cut, locked] = await Promise.all([standIn(t, answers(() => 'hang')), standIn(t, answers(() => 'hang'))])
   // A start that never comes up, its taskkill cut by the limit.
   const notUp = []
@@ -588,7 +606,7 @@ together('F160 delta check (chat 1): a stall or a failed start whose clean-up di
     return child
   }
   const stalled = /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\. /
-  await Promise.all([
+  await allEnded([
     assert.rejects(shoot(cut, 'cut.png', { run: cutRun }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: taskkill got no answer within 20 s; no second try ran)')),
     assert.rejects(shoot(locked, 'locked.png', { remove: busy }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: its folder is still there (EBUSY); no second try ran)')),
     assert.rejects(shootPage({ browser: 'no-browser', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch: silent, startTries: 2, run: cutRun }), /^Error: The browser did not start, and its clean-up did not finish \(taskkill got no answer within 20 s\): no second start ran\.$/m),
@@ -603,7 +621,7 @@ together('F163 (F160 review, small 2): the shot\'s deadline settles the shot its
   // Node's WebSocket waits for the peer's close frame for as long as the connection lasts (probed, 2026-12-10: still CLOSING after 12 s), so a
   // frozen browser's connection ends only with the browser: closeLeft. The stand-in's sockets end with its process, as a browser's do.
   const stand = await standIn(t, answers(launch => (launch === 1 ? 'hang' : picture)), { ignoreClose: true })
-  const shooting = shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
+  const shooting = shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, startTries: START_TRIES }, [STALL_MS, LOAD_SAFE_MS]))
   // F163b: the test's own bound (within): a deadline that only closed the connection would wait on the frozen browser for good, and an end by
   // node's timeout is no answer for a mutant (F163b's round, p2).
   assert.equal(await within(shooting, 30_000), null, 'the shot ended within 30 s, with a picture')
@@ -618,13 +636,13 @@ together('F163 (F160 review, small 2): the shot\'s deadline settles the shot its
 
 together('F163 (small 3): a DevTools error answer or a screenshot with no data ends the shot with why, and is not tried again', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f163-answers-')
-  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: LOAD_SAFE_MS, startTries: 8 })
+  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: LOAD_SAFE_MS, startTries: START_TRIES })
   const [refused, empty, unlaid] = await Promise.all([
     standIn(t, answers(() => ({ devtoolsError: { code: -32000, message: 'Unable to capture screenshot' } }))),
     standIn(t, answers(() => ({}))),
     standIn(t, answers(() => picture, { devtoolsError: { code: -32000, message: 'Execution context was destroyed.' } })),
   ])
-  await Promise.all([
+  await allEnded([
     assert.rejects(shoot(refused, 'a.png'), /^Error: No picture: Unable to capture screenshot$/m),
     assert.rejects(shoot(empty, 'b.png'), /^Error: No picture: the browser sent none$/m),
     assert.rejects(shoot(unlaid, 'c.png'), /^Error: The page could not be laid out: Execution context was destroyed\.$/m),
@@ -641,7 +659,7 @@ together('F163 (small 4): the browser\'s whole tree is ended, also a child of it
   // The screenshot is answered once the browser's child runs, so the shot ends with that child alive. F163b: the browser does not end on
   // Browser.close (a close that hangs), so after its 2 s the shot ends it, and its whole tree with it (a browser that closes ends its own).
   const stand = await standIn(t, answers(async () => (await until(async () => existsSync(ranFile) || null, 80)) && picture), { grandchild: { mark, ranFile }, exitAfterClose: null })
-  await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, timeoutMs: 25_000, startTries: 8 })
+  await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, timeoutMs: 25_000, startTries: START_TRIES })
   assert.ok(existsSync(ranFile), 'the stand-in browser\'s child ran')
   assert.equal(stand.profiles.length, 1)
   assert.equal(await marked(mark), 0, 'the browser\'s child is gone with it')
@@ -788,9 +806,9 @@ together('F163b (chat 1): a browser asked to close is given time to end by itsel
     // It ends 300 ms after Browser.close, well inside the 2 s the shot gives it.
     standIn(t, answers(() => picture), { exitAfterClose: 300 }),
   ])
-  await Promise.all([
-    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'a.png'), launch: stalled.launch, startTries: 8, run: stalls.run }, [STALL_MS, LOAD_SAFE_MS])),
-    shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'b.png'), launch: closer.launch, timeoutMs: LOAD_SAFE_MS, startTries: 8, run: closes.run }),
+  await allEnded([
+    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'a.png'), launch: stalled.launch, startTries: START_TRIES, run: stalls.run }, [STALL_MS, LOAD_SAFE_MS])),
+    shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'b.png'), launch: closer.launch, timeoutMs: LOAD_SAFE_MS, startTries: START_TRIES, run: closes.run }),
   ])
   // The stall's deadline runs out STALL_MS after the connection, a moment before its screenshot was asked; nothing asked that browser to
   // close, so its taskkill follows at once (a wait for it to end by itself would add 2 s).
