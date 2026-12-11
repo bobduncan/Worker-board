@@ -586,7 +586,11 @@ together('F163 (F160 review, small 2): the shot\'s deadline settles the shot its
   // Node's WebSocket waits for the peer's close frame for as long as the connection lasts (probed, 2026-12-10: still CLOSING after 12 s), so a
   // frozen browser's connection ends only with the browser: closeLeft. The stand-in's sockets end with its process, as a browser's do.
   const stand = await standIn(t, answers(launch => (launch === 1 ? 'hang' : picture)), { ignoreClose: true })
-  const shot = await shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
+  const shooting = shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
+  // F163b: the test's own bound (within): a deadline that only closed the connection would wait on the frozen browser for good, and an end by
+  // node's timeout is no answer for a mutant (F163b's round, p2).
+  assert.equal(await within(shooting, 30_000), null, 'the shot ended within 30 s, with a picture')
+  const shot = await shooting
   assert.match(shot.retried, /^a second try ran after the first: No picture: Page\.captureScreenshot took too long/)
   assert.equal(stand.profiles.length, 2)
   assert.deepEqual(stand.atLaunch, [{ ran: false, folder: false }], 'the first browser ended and its folder gone before the second started')
