@@ -11628,7 +11628,7 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
   - From the third time in a row its lines (the give-way line and every waiting line) add "gave way to a gate N times in a row, not
     finished since HH:MM"; its ticket carries `gaveWay` and `gaveWaySince`, which the board's queue view reads (src/testQueue.mjs:
     waiting since it first came, "gave way to a gate N times"). Its next turn with no gate in the line is its own ("keeps this turn"):
-    a gate that comes then waits for it, so a gate can never starve it (core review 4).
+    a gate that comes then waits for it, so a gate can never starve it (core review 4). B1901: not unbounded, see below.
   - A caller's own mark (HEAVY_RUN_MARK) ends the helper's "runs now" and "gives way" lines, so a caller can tell them from the same
     words quoted by a failing test (core review 5; the full run that used it went on 2026-11-30).
 - **Known limit (F123, measured 2026-12-01):** a first-class run that sees a free slot but cannot start yet, because an older ticket cannot be read at
@@ -12219,8 +12219,13 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   measurement). A yield run held back only by measurements of this copy may take a free slot as a backfill, beside a run that is no
   backfill and with no gate in the line, and gives way once only backfills hold a slot; the measurement still runs alone, after the
   backfill's whole tree, and the backfill keeps its place right behind it. A backfill's give-way to a gate counts toward no turn of
-  its own (B1806's kept turn), and a backfill in a kept turn still gives way to the run that must be alone. The rule and its conditions: the F165 paragraph at the top of
+  its own (B1806's kept turn; its bound for a command that is no pieces job: B1901), and a backfill in a kept turn still gives way to the run that must be alone. The rule and its conditions: the F165 paragraph at the top of
   tools/one-at-a-time.mjs (`mayBackfill`, `aloneWaits`); test/queueBackfill.test.mjs.
+- **A kept turn has a bound (B1901, 2026-12-11).** B1864's go-live gate waited 21 min (12:32-12:53) behind yield:f163-round, whose
+  kept turn (B1806) was no pieces job, so nothing bounded the wait. Now a command that took no pieces signal gives way once a gate has
+  waited `KEPT_WAIT_MS` (5 min) for it, and its next kept turn is whole, so it still ends. A pieces job is unchanged (it gives way
+  between pieces). Worst wait of a gate: about 5 min behind a first kept turn; behind the whole turn the rest of the run, up to the
+  120-minute cap, once per two kept turns. Tests: test/oneAtATime.test.mjs (B1901).
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
   for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the

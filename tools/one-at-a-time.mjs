@@ -79,8 +79,10 @@
 //   "gives way" lines, so a caller tells them from a test's output that quotes such words.
 // - B1806 (6 Dec: a go-live's gate would have waited an hour behind a pieces job in such a turn): only give-ways in which the run's pieces
 //   job kept no piece count towards a turn of its own, and in such a turn a pieces job is asked to give way between its pieces. The
-//   signal and what a gate waits for then: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`". Any other command keeps that turn
-//   whole, as before.
+//   signal and what a gate waits for then: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`".
+// - B1901 (11 Dec: B1864's go-live gate waited 21 min behind yield:f163-round, a kept turn with no pieces job): any other command in
+//   such a turn gives way too, once a gate has waited KEPT_WAIT_MS (about 5 min) for it. So that it still ends, its next kept turn is
+//   whole: a gate that comes in that one waits for the whole run (at worst up to the 120-minute cap).
 // - Ticket order (2026-11-30, chat 1; B1582's refused go-live: a run that came later went before one that settles). A run that moves
 //   between the queue and the settle room makes its new ticket first, then removes the old one; a ticket is written beside its folder
 //   (`<lock>.new`) and renamed into place, so it appears whole; and one reader (ticketsIn, also the board's view) reads queue, room,
@@ -319,6 +321,8 @@ export const GAVE_WAY_SAID = 3
  * makes `<file>.give-way` while a gate waits; it removes both when the turn ends.
  */
 export const piecesFileOf = (file, turn, pid = process.pid) => `${file}.pieces-${pid}-${turn}`
+/** B1901: how long a gate waits behind a kept turn of a run that is no pieces job before that run gives way (HEAVY_RUN_KEPT_MS: tests). */
+export const KEPT_WAIT_MS = 5 * 60 * 1000
 /** B1806: the exit code of a pieces job that gave way as asked (tools/pieces.mjs's GAVE_WAY_CODE; a test says that both agree). */
 export const PIECES_GAVE_WAY_CODE = 75
 /** B1806: what the job said in its signal file: whether it took it, how many results it kept in this turn, and whether it gave way itself. */
@@ -1383,6 +1387,8 @@ export async function runOneAtATime({
   const mayGiveWay = givesWay(label, env)
   // B1806: `bare`, the give-ways in a row in which its job kept no piece (piecesOf): only they count towards a turn of its own.
   const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0 }
+  // B1901: set by a give-way at the bound; the next turn the run keeps is whole.
+  let owedWhole = false
   let givingWay = false
   // F165: to whom this hold gives way ('gate', or 'alone': a backfill to a run that must be alone), the processes its stop named, and
   // whether the turn awaited next follows a backfill's give-way.
@@ -1444,7 +1450,11 @@ export async function runOneAtATime({
       const keepsTurn = mayGiveWay && gaveWay.bare >= GAVE_WAY_SAID && !gateInLine(lockPath(env), slotsOf(env))
       // F165: a backfill keeps its turn against gates only; it still gives way to the run that must be alone before it.
       const fillsIn = giveLockBack?.backfill === true
-      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces)${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
+      const whole = keepsTurn && owedWhole
+      if (whole) owedWhole = false
+      let atBound = false
+      const keptMs = positive(env.HEAVY_RUN_KEPT_MS, KEPT_WAIT_MS)
+      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces; ${whole ? 'any other run keeps this one whole, as it gave way at the bound last time' : `any other run gives way once a gate waited ${Math.round(keptMs / 60000)} min`})${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
       pieces = mayGiveWay ? piecesFileOf(lockPath(env), (turns += 1)) : null
       dropPieces()
       asked = false
@@ -1492,17 +1502,21 @@ export async function runOneAtATime({
         // F165: a backfill also gives way, through the same path, once only backfills hold a slot and a run that must be alone waits
         // (aloneWaits). In a kept turn it gives way to that run only: a gate that comes then waits for it, as for any kept turn.
         const backfilled = fillsIn
+        // P4: stops the whole tree; the hold ends as "gave way" once the command has ended.
+        const giveWayTo = (to) => {
+          givingWay = true
+          gaveTo = to
+          stoppedPids = stopTreeWith(child, 'SIGTERM')
+          setTimeout(() => resolve(NOT_STOPPED), GIVE_WAY_STOP_MS).unref()
+        }
         if (mayGiveWay && (!keepsTurn || backfilled)) {
           const file = lockPath(env)
           const look = setInterval(() => {
             if (givingWay || capped || signalled) return
             const to = !keepsTurn && gateWaits(file, slotsOf(env)) ? 'gate' : backfilled && aloneWaits(file, slotsOf(env)) ? 'alone' : null
             if (to === null) return
-            givingWay = true
-            gaveTo = to
             clearInterval(look)
-            stoppedPids = stopTreeWith(child, 'SIGTERM')
-            setTimeout(() => resolve(NOT_STOPPED), GIVE_WAY_STOP_MS).unref()
+            giveWayTo(to)
           }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
           look.unref()
           const unlook = () => clearInterval(look)
@@ -1510,15 +1524,27 @@ export async function runOneAtATime({
           child.on('error', unlook)
         }
         // B1806: in a turn it keeps, a pieces job that took this turn's signal is asked to give way while a gate waits. A command that took
-        // none (no pieces job, or one not yet that far) is not asked, and keeps its turn until it takes it.
+        // none (no pieces job, or one not yet that far) is not asked.
+        // B1901: such a command gives way once a gate waited keptMs for it, unless this turn is whole.
         if (mayGiveWay && keepsTurn) {
           const file = lockPath(env)
           let saidUntaken = false
+          let gateSince = null
           const look = setInterval(() => {
-            if (asked || capped || signalled || !gateWaits(file, slotsOf(env))) return
+            if (asked || givingWay || capped || signalled) return
+            if (!gateWaits(file, slotsOf(env))) {
+              gateSince = null
+              return
+            }
             if (!piecesOf(pieces).taken) {
               if (!saidUntaken) say(`one-at-a-time: ${label} keeps its turn while a gate waits: its command took no pieces signal (it is no pieces job, or not one that far)`)
               saidUntaken = true
+              gateSince ??= now()
+              if (whole || now() - gateSince < keptMs) return
+              atBound = true
+              clearInterval(look)
+              say(`one-at-a-time: ${label} ends its kept turn: a gate waited ${Math.round(keptMs / 60000)} min and its command is no pieces job (its next kept turn is whole)`)
+              giveWayTo('gate')
               return
             }
             asked = true
@@ -1584,6 +1610,8 @@ export async function runOneAtATime({
       // F165: a backfill's give-way to a run that must be alone counts nowhere (gaveWay and its turn of its own are against gates); its
       // next turn keeps the moment it first came, so it waits right behind that run and before every run that came after it.
       refilled = gaveTo === 'alone'
+      // B1901: a whole turn lost to a run that must be alone is still owed.
+      if (atBound || (whole && refilled)) owedWhole = true
       if (refilled) {
         say(`one-at-a-time: ${label} gives way to a run that must be alone (it took a free slot ahead of it; its command starts over at its next turn)${mark}`)
         logGaveWay(kept, 'a run that must be alone')
