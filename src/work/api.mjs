@@ -507,7 +507,7 @@ function steady(body, w, chat) {
   // B1619: a leaving worker is told so first.
   const leaving = markOf(w.store.leaving, chat, w.prefix)
   const leaves = leaving === null ? '' : `You ${leavesWords(leaving).replace(/^leaves/, 'leave')} (the person's "Finish its step, then remove"): take nothing new; the board removes you once it is done.\n\n`
-  if (all.length === 0) return { ok: true, result: { text: `Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
+  if (all.length === 0) return { ok: true, result: { text: `${leaves}Nothing is yours, ${chat}: no instruction is open and no step is taken, in progress or queued for you.`, items: [], open, changed: false } }
   const text = `${leaves}Yours, ${chat}:\n${all.map(item => oneLine(item, w.store.items, w.readyHeld ?? null, w.now, w.recaps ?? null)).join('\n')}\n\n${recordOf(all[0])}${qaWords(all[0], w.store.items, w)}${rowWordsBlock(all[0], w)}`
   return { ok: true, result: { text, items: all.map(item => valueOf(item, 'Id')), id: valueOf(all[0], 'Id'), open, changed: false } }
 }

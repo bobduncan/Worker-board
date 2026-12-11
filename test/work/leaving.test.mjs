@@ -202,3 +202,24 @@ test('countsOf: a leaving worker is not counted free', () => {
   assert.equal(counts.free, 1)
   assert.equal(counts.leaving, 1)
 })
+
+test('decide: a step kept for a leaving worker (its returned step) is not given to another free worker while it can be woken', () => {
+  const items = mapOf([step('B1601', 'refined', { Owner: 'Worker 9', Returned: 'refused: the gate fails' })])
+  const worker = lane('Worker 1', { mod: '0.40.0' })
+  const w9 = lane('Worker 9', { report: { state: 'busy', since: NOW - MIN, at: NOW - 2000 } })
+  const facts = { worker, items, prefix: '', now: NOW, event: { kind: 'turn-ended', since: NOW - MIN }, leaving: leaving(mark('Worker 9', 'B1601')), lanes: [worker, w9], ready: [entry('B1601', { rank: -2 })] }
+  assert.equal(decide(facts).give, null)
+  assert.equal(decide({ ...facts, unwakeable: new Set(['Worker 9']) }).give, 'B1601', 'one it can\'t wake: the next worker takes it')
+})
+
+test('reconcile: a broken leaving.json holds the hand-out; a leaving worker off is started for its own kept step at the limit', async () => {
+  const { reconcile } = await import('../../src/work/reconcile.mjs')
+  const { DEFAULT_FLOW } = await import('../../src/work/flow.mjs')
+  const items = mapOf([step('B1601', 'refined', { Owner: 'Worker 9', Returned: 'refused: the gate fails', Activity: 'Board' })])
+  const lanes = [lane('Worker 1', { report: { state: 'busy', since: NOW - MIN, at: NOW - 2000 } }), lane('Worker 9', { state: 'off', isRunning: false })]
+  const base = { store: { items, problems: [], pause: null, flow: DEFAULT_FLOW }, lanes, now: NOW, settings: { maxWorkers: 2 } }
+  assert.equal(reconcile({ ...base, store: { ...base.store, leaving: { marks: [], broken: 'leaving.json is no JSON' } } }).handOutHeld, true)
+  const marked = reconcile({ ...base, store: { ...base.store, leaving: leaving(mark('Worker 9', 'B1601')) } })
+  assert.equal(marked.handOutHeld, false)
+  assert.deepEqual(marked.start, { start: 'Worker 9', pinned: 'B1601' })
+})

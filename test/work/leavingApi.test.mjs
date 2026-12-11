@@ -56,6 +56,8 @@ test('leave-after: the mark first, a given step back on the list, its pins lifte
     assert.equal((await one.person({ action: 'pin', id: 'B1701', for: 'Worker 9' })).status, 409)
     // Another worker is given B1701.
     assert.equal((await one.server({ action: 'advance', id: 'B1701', to: 'queued', for: 'Worker 1' })).ok, true)
+    // Its work next says it leaves.
+    assert.match((await one.as('Worker 9')({ action: 'next' })).result.text, /^You leave after B1601/)
     // A second mark changes nothing.
     assert.equal((await one.person({ action: 'leave-after', chat: 'Worker 9' })).result.changed, false)
   } finally {
