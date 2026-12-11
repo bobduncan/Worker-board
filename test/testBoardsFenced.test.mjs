@@ -19,12 +19,26 @@ import { fileURLToPath } from 'node:url'
 
 import { keeperCommandLine, keeperFence, parseCreated, powershell, startKeeper, wmiCreateScript } from '../src/keeperStart.mjs'
 
-/** B1866: ends `pid` and everything it started, and waits (up to 20 s) until `pid` is gone: a process alive holds its working folder. */
+/** `pid` and every process under it now. Only a living `pid` has a tree: taskkill /T answers 'not found' for a dead one. */
+async function treeOf(pid) {
+  if (process.platform !== 'win32') return [pid]
+  const rows = (await powershell('Get-CimInstance Win32_Process | ForEach-Object { "$($_.ProcessId) $($_.ParentProcessId)" }'))
+    .split(/\r?\n/).map(line => line.trim().split(' ').map(Number))
+  const tree = new Set([pid])
+  for (let size = 0; size < tree.size;) {
+    size = tree.size
+    for (const [id, parent] of rows) if (tree.has(parent)) tree.add(id)
+  }
+  return [...tree]
+}
+
+/** B1866/B1880: ends the living `pid` and everything it started, and waits (up to 20 s) until they are gone: a process alive holds its working folder. */
 async function killTree(pid) {
   if (pid === null || pid === undefined) return
+  const tree = await treeOf(pid)
   spawnSync('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true })
-  const alive = () => { try { process.kill(pid, 0); return true } catch (error) { return error.code === 'EPERM' } }
-  for (const until = Date.now() + 20_000; alive() && Date.now() < until;) await new Promise(done => setTimeout(done, 100))
+  const alive = id => { try { process.kill(id, 0); return true } catch (error) { return error.code === 'EPERM' } }
+  for (const until = Date.now() + 20_000; tree.some(alive) && Date.now() < until;) await new Promise(done => setTimeout(done, 100))
 }
 
 /** B1866: removes a case's folder; a process that was just ended may hold a file a moment longer than tempDir.mjs's 5 tries of 100 ms. */
@@ -174,10 +188,9 @@ function startBoard(board, port, cpu, token, home) {
 async function stop(child) {
   if (child.exitCode !== null || child.signalCode !== null) return
   const gone = new Promise(done => child.once('exit', done))
-  const pid = child.pid
-  child.kill('SIGKILL')
+  await killTree(child.pid) // while the board lives: what it started (its limiter's PowerShell) goes too, and is gone before the folder is removed
+  child.kill('SIGKILL') // where there is no taskkill
   await gone
-  await killTree(pid) // what the board started (its limiter's PowerShell) goes too, and is gone before the folder is removed
 }
 
 test('S6, the real case: a test board with WORKER_BOARD_CPU=off runs no CPU limiter (its /api/cpu says so); with on it runs one', { timeout: 300_000 }, async t => {

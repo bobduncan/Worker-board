@@ -2,6 +2,7 @@
 // text and classes only. One lane per status is handed to it; every view must draw that status and no other state status.
 // Made-up names only.
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
 import { STATUSES, STATUS_FACTS, STATUS_LIST, countsOf } from '../src/chatStatus.mjs'
@@ -166,4 +167,35 @@ test('an Asleep lane shows its ban why in the lane, its row and its time column;
     assert.equal(plain.querySelectorAll('.status-why').length, 0, 'no empty tag without a why')
     assert.ok(!row('Plain sleeper').textContent.includes('·  ') && !/Asleep · since \d\d:\d\d ·/.test(row('Plain sleeper').textContent), 'no empty why in its row')
   } finally { await page.close() }
+})
+
+test('B1720: a late restart (Restarting, flagged attention) is amber on the lane pill and the simple view\'s row; a plain Restarting stays quiet', async () => {
+  const late = lane(STATUSES.RESTARTING, { name: 'Late one', why: 'its restart did not happen', attention: true })
+  const quiet = { ...lane(STATUSES.RESTARTING, { name: 'Quiet one', why: 'the new Workers mod' }), attention: false }
+  const page = await openPage({ state: stateOf([late, quiet]), now: NOW })
+  try {
+    const rows = page.all('#simple-workers .simple-worker')
+    const row = name => rows.find(found => found.querySelector('.simple-name')?.textContent === name)
+    assert.ok(laneNamed(page, 'Late one').querySelector('.pill').classList.contains('is-late'), 'the lane pill')
+    assert.ok(row('Late one').classList.contains('is-late'), 'the simple row')
+    assert.ok(!laneNamed(page, 'Quiet one').querySelector('.pill').classList.contains('is-late'))
+    assert.ok(!row('Quiet one').classList.contains('is-late'))
+    // The one rule: the amber has its style (the pill and the row's words).
+    const style = await readFile(new URL('../public/board.css', import.meta.url), 'utf8')
+    assert.match(style, /\.pill\.is-restarting\.is-late/)
+    assert.match(style, /\.workers-panel \.pill\.is-restarting\.is-late/)
+    assert.match(style, /\.simple-worker\.is-late \.simple-left/)
+  } finally { await page.close() }
+})
+
+test('B1720: the Advisor card\'s pill is amber for a late restart as the lane\'s is (one rule, isLateStatus), and quiet for a plain Restarting', async () => {
+  const card = (more = {}) => ({ ...lane(STATUSES.RESTARTING, { name: 'Advisor', ...more }), isMain: false })
+  for (const [attention, isLate] of [[true, true], [false, false]]) {
+    const page = await openPage({ state: { ...stateOf([]), advisor: card({ attention, why: 'its restart did not happen' }) }, now: NOW })
+    try {
+      const pill = page.all('.lane.is-advisor .pill')[0]
+      assert.ok(pill !== undefined, 'the Advisor card has a pill')
+      assert.equal(pill.classList.contains('is-late'), isLate, `attention ${attention}`)
+    } finally { await page.close() }
+  }
 })

@@ -35,7 +35,7 @@ export const HANDOVER_MODES = ['timers', 'sequence']
  * worker's next event is the retry, never the clock.
  */
 export const NET_MS = 10 * MIN
-/** A restart envelope whose worker has not called on the installed mod this long after it: unknown, "restart did not happen". */
+/** A restart envelope whose worker has not called on the installed mod this long after it (the board's running time): late, "restart did not happen" (B1720: Restarting while it reports, else Unknown). */
 export const RESTART_NET_MS = 15 * MIN
 
 /** The worker's states (the spec's table). */
@@ -446,7 +446,10 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  * 3. its newest report's check failed and it did not report again: WORKING, with the "back to you" words once per failed check
  *    (`backKey`), none while that check runs again;
  * 4. its newest report's check is pending: CHECKING;
- * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once (UNKNOWN after RESTART_NET_MS);
+ * 5. its mod is older than the installed one: RESTARTING, the envelope `restart` once; past RESTART_NET_MS still RESTARTING, why
+ *    RESTART_LATE_WHY while the worker reports and its chat runs (B1720: it is no UNKNOWN then: its restart did not happen, and only the
+ *    person's restart of the chat ends it, so the pill asks for a look UNKNOWN_ATTENTION_MS after it went late, `lateMs`, the status table
+ *    rule 8); a worker that stops reporting is UNKNOWN again, one whose chat does not run is Not running, as before;
  *    HELD (a failed envelope not yet released by a turn end or its report) and UNKNOWN (after the net) come here;
  * 6. otherwise the clear when one is owed, and the ready list's first task this worker may take with its `set` and `line`:
  *    HANDING; none: FREE, nothing sent (the lazy clear: the clear stays owed for the next task's envelope).
@@ -671,7 +674,15 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   // 5. An older mod than the installed one: one restart, which stands in for the clear; its line follows on the new mod (M).
   if (typeof installed === 'string' && typeof worker.mod === 'string' && !modAtLeast(worker.mod, installed)) {
     const asked = envelopes.findLast(one => one.restart === true && one.version === installed)
-    if (asked !== undefined) return runningMs(asked.at) >= RESTART_NET_MS ? result(STATES.UNKNOWN, RESTART_LATE_WHY, { takeBack: takenBack }) : result(STATES.RESTARTING, null, { takeBack: takenBack })
+    if (asked !== undefined) {
+      // B1720: past the net it still reads RESTARTING, but only while the worker reports and its chat runs (its lane is not unknown or
+      // off): else it is UNKNOWN as before, and the status says Unknown or Not running. `lateMs`: the running time since it went late
+      // (the net counts the board's running time, so the board's downtime never makes it late at once).
+      const lateMs = runningMs(asked.at) - RESTART_NET_MS
+      if (lateMs < 0) return result(STATES.RESTARTING, null, { takeBack: takenBack })
+      const reports = report !== null && isThere && worker.state !== 'unknown' && worker.state !== 'off'
+      return result(reports ? STATES.RESTARTING : STATES.UNKNOWN, RESTART_LATE_WHY, { takeBack: takenBack, ...(reports ? { lateMs } : {}) })
+    }
     if (!mayHand) return { ...wait(), takeBack: takenBack }
     return result(STATES.RESTARTING, null, { takeBack: takenBack, envelope: { kind: 'restart', step: null, clear: null, restart: true, set: null, line: null, back: null, version: installed } })
   }
@@ -880,9 +891,9 @@ export function laneWords(decision) {
     case STATES.HANDING: return step !== null ? `handing over ${step}` : decision.kind === 'back' ? 'handing over its words' : decision.kind === 'clear' ? 'handing over: its clear' : 'handing over'
     case STATES.OFFERED: return `offered ${step}, not taken yet`
     case STATES.HELD: return `held: ${decision.why ?? 'no reason given'}`
-    case STATES.UNKNOWN: return decision.why === null ? 'unknown' : decision.why.startsWith(UNANSWERED_WHY) || decision.why === RESTART_LATE_WHY ? decision.why : null
+    case STATES.UNKNOWN: return decision.why === null ? 'unknown' : decision.why.startsWith(UNANSWERED_WHY) ? decision.why : null
     case STATES.FREE: return typeof decision.why === 'string' && (decision.why.includes(BAN_WHY_MARK) || decision.why.includes(REFUSED_MARK)) ? decision.why : null
-    case STATES.RESTARTING: return 'restarting for the new Workers mod'
+    case STATES.RESTARTING: return decision.why === RESTART_LATE_WHY ? RESTART_LATE_WHY : 'restarting for the new Workers mod'
     case STATES.CHECKING: return step === null ? null : `${step}: the board checks its report`
     default: return null
   }

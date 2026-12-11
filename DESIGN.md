@@ -6853,7 +6853,7 @@ decides on, **status** is what the pill shows.
   check runs), 4 **Handing** / **Offered** (the step), 5 **Held** (its why; attention), 6 **Did not answer** (the step;
   attention). 7 **Paused**: the app's stop line, a standing pause note, a parked step (`until B..`), the hand-over's SUSPENDED
   (the person's pause, a full limit), or the person's pause once the chat has stopped (one cut off with no checkpoint since
-  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING, a Workers-mod rollout asked of the
+  the pause is unexpected and stays Stopped). 8 **Restarting**: the hand-over's RESTARTING (past its 15 minutes: see "Small remarks, batch 6 (B1720)", 5), a Workers-mod rollout asked of the
   chat (the main chat, the partner, the supervisor, the Product owner), or a new conversation (a clear) that has not reported
   yet, for two minutes from the moved card's `cleared.at`. 6b **Compacting** (B1653, F103 part 2; since HH:MM): an idle chat
   whose fresh report carries `compacting`, the time its compaction began (the Workers mod 0.43.0 says it from the start of the
@@ -7203,8 +7203,8 @@ this order, the first that holds wins:
    second (History has minute precision only).
    Known window: a word the mod already took is typed even if a check is pending by then.
 4. Its newest report's check has not ended: **checking**; its end decides again.
-5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; **unknown** "its restart did
-   not happen" 15 minutes after it. Here too: **held** (its last envelope failed; released by a turn end after it, or by
+5. Its mod is older than the installed one: **restarting**, the envelope `restart` once; 15 minutes after it still
+   **restarting** or unknown, by the rule in "Small remarks, batch 6 (B1720)", 5. Here too: **held** (its last envelope failed; released by a turn end after it, or by
    its report saying idle with nothing in the background when the background work or the set was what failed: B930, the
    lane's count, the one the clear's refusal reads; or, once per step, by its next idle report when its clear failed on the
    board's own time-out) and
@@ -9688,7 +9688,7 @@ leftover worktrees' listing and their last-used looks) and one PowerShell listin
   ends answers its children as failed (git or PowerShell not answering: the rules wait); after MOST_FAILURES ends in a row, or when no
   thread starts, the children start on the loop as before and each start is a block of the marks ("sync's process start on the loop").
   **One runner** (chat 1's condition, one rule in one place): `runChild` is the one way `gitRunner`, `powershell` and the carry
-  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; git's stdin is no pipe any more, so a git that would ask fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
+  commands' git (src/carry/git.mjs `gitRunner`, in-process through `runHere`, F156) start git and PowerShell (always windowsHide, pinned by a test; a child's stdin is no pipe unless its job has input (`input`, as the carry's git may have), and then a pipe that is ended right after that input (F156), so a git that would ask reads the end and fails at once), in the children's thread for sync and in-process (`runHere`, the default of `gitRunner()` and
   `powershell`) for the state thread's git reads (already off the loop in the state thread) and the board's other looks. Each stream's
   output is counted in bytes on its own (execFile's maxBuffer; PowerShell's answer is never cut, 256 MB); a child killed for its time or
   output answers at its exit or 2 s after the kill (a launcher's grandchild may hold its pipes); a pipe's EPIPE never throws.
@@ -10708,12 +10708,22 @@ src/carry/pictures.mjs) moves the pictures. The brief: `.claude/plans/2026-11-16
   output, or not started, answers code null or 127, never 0. F156: the output readers `line()`/`lines()` throw for any code but 0, naming
   the call, so a cut `ls-files` or `diff --cached` stops the load or save instead of reading as an empty set; the callers for whom a
   code has a meaning of its own read it first (`commitOf`: `rev-parse --verify --quiet` code 1 is "not there"; `git config <key>` code 1
-  is "not set"; `@{u}` code 128 is "no upstream"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's
-  `config --get remote.origin.url` code 1 is "no origin", in any language; a `rev-list --count` counts 0 only when its base is not
-  there). The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here"); "deleted" is readIfThere's one
-  rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load reads the carried config before any write, and a failed identity look
-  after a finished load is a warning. The anonymous-read check fails closed: code 0 public, 128 private, anything else
-  stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
+  is "not set"; `symbolic-ref -q HEAD` code 1 is "on no branch"; the board's `config --get remote.origin.url` code 1 is "no origin",
+  in any language; `merge-base --is-ancestor` code 1 is "not a fast-forward"). Commits not on origin: whether an upstream is set is
+  asked first (`config --get branch.<b>.merge`); with one, `@{u}` must answer (a broken tracking ref stops the save); with none, or on a
+  detached HEAD, HEAD counts against origin/main (a gone upstream, set but pruned, stops the save with words naming the branch, its upstream and `git branch --unset-upstream`
+  or `git branch -u origin/<branch>`). A count (`rev-list --count base..branch`) whose base is not there (no origin/main) counts the
+  branch's commits that no remote has (`--not --remotes`), so a step branch with unpushed commits is pushed, never skipped as "nothing
+  to push"; its rule says "on no remote (no origin/main)". With no remote at all (one check, `config --get-regexp ^remote\..*\.url$`,
+  code 1 = none) nothing counts: no unpushed main, no step-branch push planned, as there is nowhere to push to. A cut call is named by its subcommand, past the `-c` pairs. The data clone's own `core.autocrlf` and
+  `core.excludesFile` are checked. The worktree listing skips a prunable or deleted worktree (the step is "in no worktree here");
+  "deleted" is readIfThere's one rule (`isAbsent`: ENOENT, ENOTDIR), and any other stat error (EPERM, EBUSY) stops the save. Load does
+  every read (the carried config, this PC's config.json, the user settings, the files it backs up) before the backup folder is made or
+  anything is written, and reads the user settings again just before writing them (a change made in between is merged again from the
+  new text, never written over); the backed-up user settings are in backup.json, so --undo puts them back; config.json is backed up whenever it is written; a failed identity look after a finished load is a warning.
+  Save writes its record as soon as the data push is confirmed, before the step branches' pushes. The anonymous-read check fails
+  closed: code 0 public, 128 "private, or not reachable from here" (git gives the same code for a login asked and for no network, in the
+  PC's language: a remote this PC cannot reach takes no push either), anything else stops the save; the data clone is `clone -c core.autocrlf=false --single-branch --branch`, or an orphan init whose
   first commit is `.gitattributes` with `* -text` (this PC has autocrlf=true, another may not; the test's side B runs with it on); the
   one default folder switches branch when the other kind of save lives there (to origin's copy, else to the local branch of that
   kind, else a fresh orphan: the plan's order, a final dry run, a practice save, then the final save, never makes a branch twice). A
@@ -13174,6 +13184,29 @@ its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real s
 against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
 test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.
 
+## Small remarks, batch 6 (B1720)
+
+Five small remarks from core reviews, each done or crossed out here:
+1. **B1691's refine-back case waits for a control step, not the clock** (test/refineBackBoard.test.mjs). After each of the two calls that
+   write a round, a control step (B6, B7: after B5 in the list, on the ready list with an older open round and a return after it) gets its
+   word only if the gate passed B5, which comes first; a word for B5 says it did not. The control is done after, so its word holds the
+   gate no more. Skipped in the one hour a year that repeats when summer time ends (a round reads an hour old: the rule is off).
+   The mutant without the wait (`isJustWritten` false) fails at the first control; after the second call B5 is ready, so no rule is
+   needed there and the control only shows that the gate looked.
+2. **The Advisor card for a ready step whose round was left open** (public/board.js `advisorRefine`): the status's own words ("B9: held:
+   its refine is not ready"); "answers in" only for a step with no status. Test: stepStatus.test.mjs 14e, with the real `buildState`.
+3. **freedAsksOf with a look put under another step** (test/askHoldsRefined.test.mjs): counts, with the minute of its routed line; one
+   put under this step never held it. No real call makes the first: `routeAsk` puts an ask under the step it names only when it was under
+   none, and then its `Of` is that step. So the case is made up.
+4. **endHandover's partial line against a kept write** (test/reloadRule.test.mjs): crossed out, solved by B1717. Each line carries its
+   process's `w`, and the fold puts one process's lines in the order they were made, so the closing line wins whichever landed first. The
+   test holds both writes and lands them in both orders: a restart reads the envelope closed and a take hands out nothing.
+5. **A late restart reads Restarting** (src/work/handover.mjs rule 5, src/chatStatus.mjs rule 8): a worker on an older mod whose restart
+   was asked over RESTART_NET_MS of the board's running time ago and that still reports, with its chat running, reads Restarting, why "its
+   restart did not happen" (the spec of 2026-10-31 said Unknown for it: that stands there, the rule here replaces it). `decide` gives
+   `lateMs`, the running time since it went late; past UNKNOWN_ATTENTION_MS the status carries `attention`, and one rule (board.js
+   `isLateStatus`, from laneStatus's tone) draws it amber on the lane pill, the simple view's row and the Workers panel; the Workers pane's
+   tone follows the flag. A worker that stops reporting reads Unknown, one whose chat does not run reads Not running, as before.
 ## F160: a picture shot that gets no answer starts over once (2026-12-10, chat 2; chat 1's go on the cause and the plan)
 
 The gates of 2026-12-10 11:31 (B1811) and 16:03 (F154 part 2) were refused by test/evidence.test.mjs, "it renders" (409 gate runs:

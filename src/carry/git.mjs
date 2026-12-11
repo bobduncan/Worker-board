@@ -55,6 +55,13 @@ export const CARRY_MAX_BUFFER = 64 * 1024 * 1024
  * runs on the board's one child runner, which answers at 'close'. A call cut for its time or its output, or one that did not
  * start, never answers code 0: code null ("took longer than", "wrote more than") or 127 (not started), never read as "nothing".
  */
+/** F156 clean-up (C4): the git subcommand of a call's args, past the `-c key=value` pairs (`-c credential.helper= ls-remote ...`: ls-remote). */
+export const subcommandOf = args => {
+  let at = 0
+  while (args[at] === '-c') at += 2
+  return args[at] ?? '(a call)'
+}
+
 export function gitRunner({ env = process.env, run = runHere, program = 'git' } = {}) {
   const base = { ...env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_ASKPASS: env.GIT_ASKPASS ?? '' }
   return async (cwd, args, { timeoutMs = LOCAL_MS, input = undefined, extraEnv = {} } = {}) => {
@@ -64,8 +71,8 @@ export function gitRunner({ env = process.env, run = runHere, program = 'git' } 
     const out = done.stdout ?? ''
     const err = done.stderr ?? ''
     if (done.error === null) return { code: done.code ?? 1, out, err, args }
-    if (done.error === 'timeout') return { code: null, out, err: `git ${args[0]} took longer than ${timeoutMs / 1000} s`, args }
-    if (done.error === 'maxBuffer') return { code: null, out, err: `git ${args[0]} wrote more than ${CARRY_MAX_BUFFER / 1024 / 1024} MB`, args }
+    if (done.error === 'timeout') return { code: null, out, err: `git ${subcommandOf(args)} took longer than ${timeoutMs / 1000} s`, args }
+    if (done.error === 'maxBuffer') return { code: null, out, err: `git ${subcommandOf(args)} wrote more than ${CARRY_MAX_BUFFER / 1024 / 1024} MB`, args }
     return { code: 127, out, err: String(done.error), args }
   }
 }
@@ -78,7 +85,7 @@ export function gitRunner({ env = process.env, run = runHere, program = 'git' } 
 const outOf = result => {
   if (result?.code === 0) return String(result.out ?? '')
   const words = String(result?.err ?? '').trim()
-  throw new Error(`git ${result?.args?.[0] ?? '(a call)'} failed: ${words || `code ${result?.code}`}`)
+  throw new Error(`git ${subcommandOf(result?.args ?? [])} failed: ${words || `code ${result?.code}`}`)
 }
 /** One line of a call's output, trimmed; '' for none. Throws when the call did not answer code 0 (outOf). */
 export const line = result => outOf(result).trim().split(/\r?\n/)[0] ?? ''
@@ -120,11 +127,17 @@ export async function remoteBranch(git, cwd, remote, branch) {
  * F156 (chat 1's review): it fails closed. Code 0 is public, git's own refusal (128) is private; a cut call (null), one that did not
  * start (127) or any other answer is "unknown", and throws: the save stops rather than send the data to a remote it could not check.
  */
+export const PUBLIC = 'public'
+export const NOT_PUBLIC = 'private, or not reachable from here'
+export const LOCAL_PATH = 'a local path (taken as private)'
 export async function isAnonymouslyReadable(git, cwd, remote) {
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) && !/^[\w.-]+@[\w.-]+:/.test(remote)) return false
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(remote) && !/^[\w.-]+@[\w.-]+:/.test(remote)) return LOCAL_PATH
   const asked = await git(cwd, ['-c', 'credential.helper=', 'ls-remote', '--heads', remote], { timeoutMs: REMOTE_MS, extraEnv: { GIT_CONFIG_PARAMETERS: "'credential.helper='" } })
-  if (asked.code === 0) return true
-  if (asked.code === 128) return false
+  if (asked.code === 0) return PUBLIC
+  // F156 clean-up (C1, chat 1): git's own refusal (128) is the same code for "asks for a login" and "cannot reach it" (no network, a
+  // wrong host), and its words are in the PC's language: there is no language-free way to split them. Both are kept as "not public"
+  // and named honestly: a remote this PC cannot reach takes no push either, so the save stops at the push then, not here.
+  if (asked.code === 128) return NOT_PUBLIC
   throw new Error(`could not tell whether ${remote} answers an anonymous read: ${String(asked.err ?? '').trim() || `code ${asked.code}`}`)
 }
 
@@ -206,8 +219,8 @@ export async function peekDataClone({ git, dir, branch, fs = { access } }) {
 async function ownExcludesOnly(git, dir, fs) {
   const own = join(dir, '.git', 'info', 'exclude')
   if (!await fs.access(own).then(() => true, () => false)) { await fs.mkdir(join(dir, '.git', 'info'), { recursive: true }); await fs.writeFile(own, '') }
-  await git(dir, ['config', 'core.autocrlf', 'false'])
-  await git(dir, ['config', 'core.excludesFile', own])
+  // F156 clean-up (C11): both settings are checked; a cut or failed one throws (line), so `git add -A` never runs under the global ignore.
+  for (const args of [['config', 'core.autocrlf', 'false'], ['config', 'core.excludesFile', own]]) line(await git(dir, args))
 }
 
 /** The orphan branch's first commit: `.gitattributes` with `* -text` and the README. */
@@ -305,20 +318,34 @@ export async function localBranches(git, repo) {
   return out
 }
 
-/** How many commits `branch` has that `base` has not (0 when none, or when `base` is not there); a cut or failed count throws. */
+/** How many commits `branch` has that `base` has not (with no `base`: that no remote has); a cut or failed count throws. */
 export async function aheadOf(git, repo, branch, base) {
   const counted = await git(repo, ['rev-list', '--count', `${base}..${branch}`])
   if (counted.code === 0) return Number(line(counted)) || 0
-  // F156 (delta review): only a base that is not there counts 0; a cut or failed count throws (line), never "nothing to push".
-  if (await commitOf(git, repo, base) === null) return 0
-  return Number(line(counted)) || 0
+  // F156 (delta review): a cut or failed count throws (line), never "nothing to push". F156 clean-up (C6, chat 1): a base that is not
+  // there (no origin/main: default branch master, a pruned ref) counts the branch's commits that no remote has; with no remote at all
+  // (review round 2) there is nothing to push to, so nothing counts (the save plans no push it cannot make).
+  if (await commitOf(git, repo, base) !== null) return Number(line(counted)) || 0
+  if (!await hasRemote(git, repo)) return 0
+  return Number(line(await git(repo, ['rev-list', '--count', branch, '--not', '--remotes']))) || 0
+}
+
+/** Whether `repo` has any remote (`config --get-regexp ^remote\..*\.url$`: code 1 none, 0 some); a cut or failed call throws (line). */
+export async function hasRemote(git, repo) {
+  const asked = await git(repo, ['config', '--get-regexp', '^remote\\..*\\.url$'])
+  if (asked.code === 1) return false
+  line(asked)
+  return true
 }
 
 /** Whether a push of `branch` to origin would be a fast-forward: origin's copy is absent or an ancestor of the local commit. */
 export async function pushIsFastForward(git, repo, branch, upstream) {
   if (upstream === null) return true
   const asked = await git(repo, ['merge-base', '--is-ancestor', upstream, branch])
-  return asked.code === 0
+  // F156 clean-up (C10): 0 is yes, 1 is no; a cut, unstarted or failed call throws (line), never "not a fast-forward".
+  if (asked.code === 1) return false
+  line(asked)
+  return true
 }
 
 /** Pushes `branch` to origin, never forced. */
@@ -336,11 +363,23 @@ export async function trackedChanges(git, repo) {
   return String(status.out).split(/\r?\n/).filter(one => one.length > 3).map(one => one.slice(3).trim())
 }
 
-/** The commits of `repo`'s HEAD that origin's main does not have (its own HEAD when origin/main is unknown). */
+/**
+ * The commits of `repo`'s HEAD that its upstream does not have. F156 clean-up (C2): whether an upstream is set is asked first
+ * (`config --get branch.<b>.merge`, code 1: none). With one set, `@{u}` must answer: a gone upstream (the ref pruned) stops the save
+ * with words that name the branch, its upstream and the fix; any other failure throws too, never "0 ahead". With none, or on a
+ * detached HEAD, HEAD is counted against origin/main (aheadOf: with no origin/main, what no remote has; with no remote at all, 0).
+ */
 export async function commitsNotOnOrigin(git, repo) {
-  // No upstream (or no branch) is git's own refusal, code 128; a cut or failed call throws (line).
+  const branch = await branchOf(git, repo)
+  const merge = branch === 'HEAD' ? { code: 1 } : await git(repo, ['config', '--get', `branch.${branch}.merge`])
+  if (merge.code === 1) return { upstream: null, count: await aheadOf(git, repo, 'HEAD', 'origin/main') }
+  const mergeRef = line(merge)
   const asked = await git(repo, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'])
-  const upstream = asked.code === 128 ? '' : line(asked)
-  if (upstream === '') return { upstream: null, count: 0 }
+  if (asked.code === 128) {
+    const remote = await git(repo, ['config', '--get', `branch.${branch}.remote`])
+    const tracked = `${remote.code === 1 ? '(no remote)' : line(remote)}/${mergeRef.replace(/^refs\/heads\//, '')}`
+    throw new Error(`${repo}: branch ${branch} tracks ${tracked}, which is gone (${String(asked.err).trim()}): run \`git -C "${repo}" branch --unset-upstream\`, or set a new one with \`git -C "${repo}" branch -u origin/<branch>\``)
+  }
+  const upstream = line(asked)
   return { upstream, count: await aheadOf(git, repo, 'HEAD', upstream) }
 }

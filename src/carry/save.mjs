@@ -10,7 +10,7 @@ import { readStore } from '../work/store.mjs'
 import { assetsOf, dataOf, picturesOf } from '../projectPaths.mjs'
 import { parsePause, checkpointOf } from '../work/pause.mjs'
 import { valueOf } from '../work/item.mjs'
-import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAbsent, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
+import { aheadOf, blobOf, commitAndPush, commitOf, ensureDataClone, isAbsent, isAnonymouslyReadable, line, lines, localBranches, peekDataClone, PUBLIC, pushBranch, pushIsFastForward, readIfThere, remoteBranch, trackedChanges, commitsNotOnOrigin } from './git.mjs'
 import { FILE_WITHIN_MS } from '../say.mjs'
 import { boardStepsOf, heldStepsOf, heldWordsOf, pendingInstructionsOf, reviewStepsOf, saveGuards, secretsIn, TEXT_MOST_BYTES } from './guards.mjs'
 import { timesOf } from './times.mjs'
@@ -157,7 +157,7 @@ export async function save(roots, options = {}, deps) {
     pause, boardAnswers: await deps.boardAnswers(), keepers: await deps.keepers(), lockAgeMs: await deps.lockAgeMs(),
     dirtySteps, notFastForward, mainsDirty, originAhead, lastLoadWasPractice: record.last?.command === 'load' && record.last.kind === 'practice',
     secrets: secretsIn([...files, ...Object.entries(settings).map(([to, text]) => ({ to, text }))], secrets),
-    oversized, remotePublic: await isAnonymouslyReadable(git, roots.boardDir, roots.remote), driveShort: null,
+    oversized, remotePublic: await isAnonymouslyReadable(git, roots.boardDir, roots.remote) === PUBLIC, driveShort: null,
     reviewSteps: reviewStepsOf(items),
     pendingInstructions: pendingInstructionsOf(await fs.readFile(join(roots.boardDir, 'data', 'outbox.jsonl'), 'utf8').catch(() => ''), items, now, FILE_WITHIN_MS),
     noCheckpointSince: held.filter(step => pause?.state === 'pausing' && !(Number.isFinite(checkpointOf(items.get(step.id))?.at) && checkpointOf(items.get(step.id)).at >= pause.since)).map(step => ({ id: step.id, chat: step.chat })),
@@ -271,6 +271,17 @@ export async function save(roots, options = {}, deps) {
   const pushed = dryRun ? { committed: false, pushed: false, commit: clone.head, staged: [...written, ...Object.keys(own)], dryRun: true }
     : await commitAndPush({ git, dir: roots.dataDir, branch, paths, removed, message: messageFor(practice), bytes })
 
+  // ---- the record, as soon as the data push is confirmed. F156 clean-up (C3): a later step that throws (a step branch's push) no
+  // longer leaves origin past this PC's record, which made the next save refuse "load first" over this PC's own data.
+  if (!dryRun) {
+    await writeRecord(deps.recordFile, {
+      picturesHome: roots.picturesFolder ?? record.picturesHome, keepSet: roots.keepSetFile ?? record.keepSet,
+      synced: { ...record.synced, ...(pushed.commit ? { [branch]: pushed.commit } : {}) },
+      last: { kind: practice ? 'practice' : 'final', command: 'save', at: now, branch, commit: pushed.commit, blobs: keptBlobs },
+    }, fs)
+    journal(deps.recordFile)
+  }
+
   // ---- the step branches (final only)
   const branchesPushed = []
   for (const one of toPush) {
@@ -280,16 +291,6 @@ export async function save(roots, options = {}, deps) {
     log(`Pushed ${one.branch} (${basename(one.repo)}): ${one.rule}${one.step ? `, step ${one.step}` : ''}`)
   }
   for (const one of pushes.filter(one => one.rule === 'already there')) log(`${one.branch} (${basename(one.repo)}): already on origin at this commit`)
-
-  // ---- the record
-  if (!dryRun) {
-    await writeRecord(deps.recordFile, {
-      picturesHome: roots.picturesFolder ?? record.picturesHome, keepSet: roots.keepSetFile ?? record.keepSet,
-      synced: { ...record.synced, ...(pushed.commit ? { [branch]: pushed.commit } : {}) },
-      last: { kind: practice ? 'practice' : 'final', command: 'save', at: now, branch, commit: pushed.commit, blobs: keptBlobs },
-    }, fs)
-    journal(deps.recordFile)
-  }
   log(`${dryRun ? 'Dry run' : 'Saved'} ${clockOf(now)}: ${files.length} files (${written.length} new or changed, ${removed.length} gone), ${list.length} pictures (${copied.copied} copied, ${copied.same} the same, ${copied.missing?.length ?? 0} missing), ${heldWords.length} held words, ${boardSteps.length} board steps${pushed.pushed ? `, data at ${String(pushed.commit).slice(0, 7)}` : pushed.committed === false && !dryRun ? ', nothing new to commit' : ''}`)
   tell()
   return { ok: true, refusals: [], warnings, files: files.length, written, removed, pictures: copied, heldWords, boardSteps, branchesPushed, pushes, commit: pushed.commit, dryRun, saved }
@@ -303,6 +304,8 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
   const out = []
   const stepOf = branch => [...items.values()].find(item => valueOf(item, 'Kind') === 'step' && valueOf(item, 'Branch') === branch)
   const open = item => item !== undefined && !['done', 'dropped'].includes(valueOf(item, 'State'))
+  // Review round 2 (point 1): the rule names what was counted: origin/main, or (with none) the commits no remote has.
+  let counted = null
   for (const one of await localBranches(git, roots.gameRepo)) {
     if (['main', 'master'].includes(one.branch)) continue
     const ahead = await aheadOf(git, roots.gameRepo, one.branch, 'origin/main')
@@ -310,7 +313,8 @@ export async function branchPushes({ git, roots, items, boardBranches, warnings 
     if (ahead === 0) { if (open(item)) warnings.push(`${valueOf(item, 'Id')}: its branch ${one.branch} has no commit beyond origin/main (merged, or not begun); nothing to push`); continue }
     if (one.upstream === one.commit) { out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: 'already there', fastForward: true }); continue }
     const fastForward = await pushIsFastForward(git, roots.gameRepo, one.branch, one.upstream)
-    out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) not on origin/main${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
+    counted ??= await commitOf(git, roots.gameRepo, 'origin/main') !== null ? 'not on origin/main' : 'on no remote (no origin/main)'
+    out.push({ repo: roots.gameRepo, branch: one.branch, commit: one.commit, step: item ? valueOf(item, 'Id') : null, rule: `${ahead} commit(s) ${counted}${one.upstream === null ? ', not on origin' : ', origin behind'}`, fastForward })
   }
   // The board repo's origin (public, board code only); a board checkout without one pushes no board-step branch, with a warning.
   // F156 round 3: `git config --get remote.origin.url` answers code 1 for a key that is not set (no origin), whatever git's language;

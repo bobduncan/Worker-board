@@ -51,9 +51,9 @@ async function until(what, look, ms = 60_000) {
   throw new Error(`not seen in ${ms / 1000} s: ${what}`)
 }
 
-const step = (state, refined = `  Refined (round 2, by Advisor, ${stamp(NOW - 2 * HOUR)}):`) => [
-  'Id: B5', 'Kind: step', 'Title: Light the pond', `State: ${state}`, ...(state === 'refined' ? [] : ['Owner: Digger']), 'Activity: Lamps',
-  `Since: ${stamp(NOW - HOUR)}`, 'Branch: b5-pond', 'Refined: open', '', '## Refined', refined, '  Summary: A lamp at the pond.', '  Size: about 1 h', '',
+const step = (state, refined = `  Refined (round 2, by Advisor, ${stamp(NOW - 2 * HOUR)}):`, id = 'B5') => [
+  `Id: ${id}`, 'Kind: step', 'Title: Light the pond', `State: ${state}`, ...(state === 'refined' ? [] : ['Owner: Digger']), 'Activity: Lamps',
+  `Since: ${stamp(NOW - HOUR)}`, `Branch: ${id.toLowerCase()}-pond`, 'Refined: open', '', '## Refined', refined, '  Summary: A lamp at the pond.', '  Size: about 1 h', '',
   '## History', `- ${stamp(NOW - 3 * HOUR)} Advisor: new → refined`, `- ${stamp(NOW - 2 * HOUR)} Advisor: refined, round 2`,
   ...(state === 'refined' ? [`- ${stamp(NOW - HOUR)} server: in line → refined (returned by the go-live line: the gate failed)`] : []), '',
 ].join('\n')
@@ -95,8 +95,10 @@ async function garden(t, { state = 'refined' } = {}) {
     await put(join(transcripts, `${id}.jsonl`), `${typed(NOW - 9 * MIN, 'Status?')}\n${answer(NOW - 8 * MIN, 'All fine.')}\n`)
   }
   const work = join(project, '.claude', 'work')
-  await writeStore(work, migrateBacklog('## Lamps\n- [ ] B5 Light the pond\n', { now: NOW - DAY }), undefined, { now: NOW - DAY })
+  await writeStore(work, migrateBacklog('## Lamps\n- [ ] B5 Light the pond\n- [ ] B6 Light the pond\n- [ ] B7 Light the pond\n', { now: NOW - DAY }), undefined, { now: NOW - DAY })
   await put(join(work, 'B5.md'), step(state))
+  // B1720: the controls (`g.control`), after B5 in the list, are done until one is needed.
+  for (const id of ['B6', 'B7']) await put(join(work, `${id}.md`), step('done', undefined, id))
   // The board began to refine by itself long after this step was made.
   await put(join(board, 'data', 'refine-gate.json'), JSON.stringify({ since: 293, queuedBefore: [], waiting: [] }))
   const port = await freePort()
@@ -154,21 +156,34 @@ async function garden(t, { state = 'refined' } = {}) {
       return fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(async reply => (reply.ok ? reply.json() : null))
     },
     /** The refine words about the step in the outbox's file, each with its newest line's fields. */
-    words: async () => {
+    words: async (about = 'B5') => {
       const byId = new Map()
       for (const line of (await readFile(outboxFile, 'utf8').catch(() => '')).split('\n').filter(Boolean)) {
         const one = JSON.parse(line)
         byId.set(one.id, { ...byId.get(one.id), ...one })
       }
-      return [...byId.values()].filter(one => one.command === 'refine' && one.about === 'B5')
+      return [...byId.values()].filter(one => one.command === 'refine' && one.about === about)
+    },
+    /**
+     * B1720: proof that the gate looked after the call just made, with no wait by the clock: a control step (B6, B7: after B5 in
+     * the list, on the ready list with an older open round and a return after it) gets its word only if the gate passed B5, which
+     * comes first. A word for B5 instead says it did not pass it. The control is done after, so its word holds the gate no more.
+     */
+    control: async id => {
+      await g.put(join(work, `${id}.md`), step('refined', undefined, id))
+      await g.call()
+      await until(`a look of the gate (the word for ${id}, or for B5)`, async () => (await g.words(id)).length > 0 || (await g.words()).length > 0)
+      assert.deepEqual(await g.words(), [], `the gate passed B5 and asked about ${id}`)
+      await g.put(join(work, `${id}.md`), step('done', undefined, id))
+      await g.call()
     },
     /** Whether a look of the board could not write the outbox (its error log says so). */
     writeFailed: async () => /^\S+ look: .*outbox\.jsonl/m.test(await readFile(join(project, '.claude', 'board-errors.log'), 'utf8').catch(() => '')),
     /** What the partner's Workers mod is handed to type now: the texts of the refine words. */
-    take: async () => {
+    take: async (about = 'B5') => {
       const reply = await bridge('take', { chat: 'Advisor', session: 'advisor-id' })
       assert.equal(reply.status, 200)
-      return (await reply.json()).messages.map(one => one.text).filter(one => one.startsWith('refine step'))
+      return (await reply.json()).messages.map(one => one.text).filter(one => one.startsWith('refine step') && one.includes(`\nStep: ${about} `))
     },
     first: () => until('the word', async () => (await g.words())[0]),
     /** Time for several looks of the board, each on a new state. */
@@ -206,7 +221,11 @@ describe('back with its round open: the word comes later, and exactly once', { c
     assert.deepEqual(await g.take(), [])
   })
 
-  test('B1691: looks between the two calls that write a round, and after them, send no word', { timeout: 300_000 }, async t => {
+  // B1720: the wait by the clock (`looks`) could pass with no look of the gate in it, on a busy PC: a control step (`g.control`) shows
+  // that the gate did look. In the one hour a year that repeats when summer time ends, a round reads as an hour old and the rule
+  // is off (src/refineGate.mjs `isJustWritten`): a word can come between the two calls then, so the case is skipped.
+  const repeatedHour = Date.parse(stamp(Date.now()).replace(' ', 'T')) < Date.now() - 2 * MIN
+  test('B1691: looks between the two calls that write a round, and after them, send no word', { timeout: 300_000, skip: repeatedHour ? 'the hour that summer time repeats: the rule is off for it' : false }, async t => {
     const g = await garden(t)
     const ready = step('refined', `  Refined (round 2, by Advisor, ${stamp(NOW - 2 * HOUR)}; ready):`).replace('\nRefined: open\n', '\nRefined: ready\n')
     assert.match(ready, /\nRefined: ready\n/)
@@ -215,12 +234,12 @@ describe('back with its round open: the word comes later, and exactly once', { c
     await g.looks()
     assert.deepEqual(await g.words(), [], 'ready')
     await g.partner({ action: 'refine', summary: 'A lamp at the pond and one at the gate.', size: '1 h' })
-    await g.looks()
+    await g.control('B6')
     const shown = (await g.state()).backlog.flatMap(activity => activity.steps).find(one => one.id === 'B5')
     assert.deepEqual([shown.refined.round, shown.refined.ready], [3, false], 'the board saw the round open')
     assert.deepEqual(await g.words(), [], 'between the two calls')
     await g.partner({ action: 'refined', what: ['a lamp at the pond', 'a lamp at the gate'], standard: 'none (no look)' })
-    await g.looks()
+    await g.control('B7')
     assert.deepEqual([await g.words(), await g.take()], [[], []], 'after them')
     // The gate does look: the step with an open round that was not just written gets its word.
     await g.comesBack()

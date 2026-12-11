@@ -215,3 +215,25 @@ test('F156 (review): a Codex that ends just before its time limit, its streams c
   assert.equal((await readFile(to)).subarray(1, 4).toString('latin1'), 'PNG')
   assert.equal(given.windowsHide, true)
 })
+
+// F156 (clean-up E1): a grandchild may keep Codex's error stream open after it ended, so 'close' never comes: 2 s after 'exit' it answers.
+test('F156: a Codex that exits and never closes its streams still answers, about 2 s after its exit', { timeout: 10_000 }, async t => {
+  const out = await folder(t)
+  const { EventEmitter } = await import('node:events')
+  const { PassThrough } = await import('node:stream')
+  const child = Object.assign(new EventEmitter(), { pid: 1, kill() {}, stdin: new PassThrough(), stderr: new PassThrough() })
+  const spawnChild = () => {
+    setImmediate(() => {
+      child.stderr.write('I could not make that.\n')
+      setImmediate(() => child.emit('exit', 3))
+    })
+    return child
+  }
+  const began = Date.now()
+  const deadline = new Promise(resolve => { setTimeout(() => resolve('no answer'), 6000).unref() })
+  const made = await Promise.race([makePicture({ command: ['codex'], prompt: 'x', images: [], to: join(out, 'v1.png'), seconds: 20, spawnChild }), deadline])
+  assert.notEqual(made, 'no answer')
+  assert.ok(Date.now() - began < 4000, `answered after ${Date.now() - began} ms`)
+  assert.equal(made.ok, false)
+  assert.match(made.why, /made no picture \(it ended with code 3\)\. It said: I could not make that\./)
+})
