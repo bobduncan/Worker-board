@@ -707,6 +707,8 @@ async function take(body, w) {
   // B1619 (chat 1's review, finding 90): a leaving worker takes nothing new, before the claim branch: only its last step and the fix rounds
   // of it (leaving.mjs `mayGet`); its own step under way (F143's late branch) is its own already.
   const isOwnUnderWay = ['taken', 'in progress'].includes(state) && owner !== null && isOwner(item, w.who, w.prefix)
+  // While leaving.json can't be read, a claim (a step nobody owns) is refused; a step already queued for or held by this chat goes on.
+  if ((w.store.leaving?.broken ?? null) !== null && !isOwnUnderWay && !(owner !== null && isOwner(item, w.who, w.prefix))) return refuse(409, `${id}: its leave marks can't be read (${w.store.leaving.broken}): mend leaving.json first.`)
   const leaves = isOwnUnderWay ? null : leavingRefusal(w.who, item, w)
   if (leaves !== null) return refuse(409, `${id}: ${leaves}.`)
   if (HELD.includes(state) && owner !== null && !isOwner(item, w.who, w.prefix)) return refuse(409, `${id}: ${owner} holds it (${state}).`)
@@ -879,8 +881,9 @@ const NO_PUT_DOWN = { done: false, words: '' }
 async function putDownWaiting(item, w) {
   const id = valueOf(item, 'Id')
   if (!TIMED_STATES.includes(stateOf(item)) || valueOf(item, 'Owner') === null || !isOwner(item, w.who, w.prefix)) return NO_PUT_DOWN
-  // B1619: a leaving worker's waiting step stays with it (no put-down): it would only get new work it may not take.
-  if (markOf(w.store.leaving, w.who, w.prefix) !== null) return NO_PUT_DOWN
+  // B1619: a leaving worker's waiting step stays with it (no put-down): it would only get new work it may not take; nor while the marks
+  // can't be read (the hand-out holds then anyway).
+  if (markOf(w.store.leaving, w.who, w.prefix) !== null || (w.store.leaving?.broken ?? null) !== null) return NO_PUT_DOWN
   // The one judgement (parked.mjs `putDownCheck`): the record, its writer (the holder's own), the go-live words, the landing lock, a fresh checkpoint.
   // The landing lock unreadable: not known whether a landing runs: no put-down this time (chat 1's re-check: catch its errors).
   let landing = null
@@ -987,22 +990,40 @@ async function leaveAfter(body, w) {
   if (!written.ok) return refuse(/could not be written/.test(written.why) ? 500 : 409, `${written.why}; try again.`)
   const back = []
   const unpinned = []
-  for (const item of [...w.store.items.values()].filter(one => kindOf(one) === 'step' && valueOf(one, 'Id') !== lastStep)) {
-    const id = valueOf(item, 'Id')
+  const failed = []
+  const isPinnedTo = item => valueOf(item, 'Pinned') !== null && plain(valueOf(item, 'Pinned'), w.prefix) === plain(chat, w.prefix)
+  // Only the steps given or pinned to it are loaded (rename's openNaming pattern); each is checked again on its loaded text.
+  const given = item => kindOf(item) === 'step' && valueOf(item, 'Id') !== lastStep && ((stateOf(item) === 'queued' && isOwner(item, chat, w.prefix)) || (['new', 'refined'].includes(stateOf(item)) && isPinnedTo(item)))
+  for (const id of [...w.store.items.values()].filter(given).map(item => valueOf(item, 'Id'))) {
     const found = await load(id, w, { kind: ['step'] })
-    if (!found.ok) continue
+    if (!found.ok) {
+      failed.push(id)
+      continue
+    }
     if (stateOf(found.item) === 'queued' && isOwner(found.item, chat, w.prefix)) {
       const moved = move(found.item, 'refined', 'server', w, flowCtx(w, [found.item]), ` (back on the list: ${chat} leaves after ${lastStep})`)
-      if (!moved.ok) continue
-      const done = await save(ordered(put(put(moved.item, 'Owner', null), 'Waits on', null)), found.text, w)
-      if (done.ok) back.push(id)
-    } else if (['new', 'refined'].includes(stateOf(found.item)) && valueOf(found.item, 'Pinned') !== null && plain(valueOf(found.item, 'Pinned'), w.prefix) === plain(chat, w.prefix)) {
+      if (!moved.ok) {
+        failed.push(id)
+        continue
+      }
+      // Chat 1's review, finding 4: a step given to it that was pinned to it goes back unpinned, or nobody would get it.
+      const wasPinned = isPinnedTo(found.item)
+      let next = put(put(moved.item, 'Owner', null), 'Waits on', null)
+      if (wasPinned) next = said(put(next, 'Pinned', null), w, `unpinned from ${chat}: it leaves after ${lastStep}`)
+      const done = await save(ordered(next), found.text, w)
+      if (!done.ok) failed.push(id)
+      else {
+        back.push(id)
+        if (wasPinned) unpinned.push(id)
+      }
+    } else if (['new', 'refined'].includes(stateOf(found.item)) && isPinnedTo(found.item)) {
       const done = await save(ordered(said(put(copy(found.item), 'Pinned', null), w, `unpinned from ${chat}: it leaves after ${lastStep}`)), found.text, w)
       if (done.ok) unpinned.push(id)
+      else failed.push(id)
     }
   }
-  const more = [back.length === 0 ? '' : ` Back on the list: ${back.join(', ')}.`, unpinned.length === 0 ? '' : ` Unpinned: ${unpinned.join(', ')}.`].join('')
-  return { ok: true, result: { text: `${chat} ${leavesWords(mark)}: it gets nothing new.${more}`, mark, back, unpinned, changed: true } }
+  const more = [back.length === 0 ? '' : ` Back on the list: ${back.join(', ')}.`, unpinned.length === 0 ? '' : ` Unpinned: ${unpinned.join(', ')}.`, failed.length === 0 ? '' : ` Not moved: ${failed.join(', ')}: try again.`].join('')
+  return { ok: true, result: { text: `${chat} ${leavesWords(mark)}: it gets nothing new.${more}`, mark, back, unpinned, failed, changed: true } }
 }
 
 /**
@@ -4605,7 +4626,8 @@ async function pin(body, w) {
   const role = w.roleOf?.(chat) ?? null
   if (role === 'helper') return refuse(409, helperNoTask(chat))
   if (role !== 'worker') return refuse(409, `${chat} is no worker of the list: a task is pinned to a worker.`)
-  // B1619: never to a worker that leaves after its last step.
+  // B1619: never to a worker that leaves after its last step; nor while the marks can't be read.
+  if ((w.store.leaving?.broken ?? null) !== null) return refuse(409, `${w.store.leaving.broken}: mend it first; nothing was pinned.`)
   const leaving = markOf(w.store.leaving, chat, w.prefix)
   if (leaving !== null) return refuse(409, `${chat} ${leavesWords(leaving)}: no task is pinned to it.`)
   // T9.1.1: a Quality Assurance task is never pinned to a chat that built the step it checks (or a fix of it): the give would refuse it.
@@ -6148,7 +6170,9 @@ async function rename(body, w) {
   // B1619 (chat 1's review, findings 76 and 88): a leaving worker's mark follows its name, in the same queue turn.
   const leavingFile = await readLeavingFile(w.dir, w.fs)
   const leavingMark = leavingFile.record.broken === null ? markOf(leavingFile.record, from, w.prefix) : null
-  if (leavingMark !== null && markOf(leavingFile.record, to, w.prefix) === null) {
+  if (leavingFile.record.broken !== null && leavingFile.text !== null) failed.push(`its leave mark: ${leavingFile.record.broken}`)
+  else if (leavingMark !== null && markOf(leavingFile.record, to, w.prefix) !== null) failed.push(`its leave mark: ${to} is already marked to leave; Undo that mark first`)
+  else if (leavingMark !== null) {
     const written = await writeLeaving(w.dir, leavingFile.record.marks.map(one => (one === leavingMark ? { ...one, chat: to } : one)), w.fs, { expected: leavingFile.text })
     if (written.ok) moved.push('its leave mark')
     else failed.push(`its leave mark: ${written.why}`)

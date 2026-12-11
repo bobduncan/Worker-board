@@ -396,7 +396,8 @@ function closedWorker(view) {
   for (const one of ready) {
     const item = items.get(one.id)
     if (item === undefined || overlapIn(items, item, GIVEN_OR_UNDER_WAY) !== null) continue
-    const lane = one.keptFor == null ? closed.find(each => !leaves(each)) : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix))
+    // A leaving worker is the closed one only for a step kept for it as it leaves (`leaving`), never for a plain pin (chat 1's review, finding 4).
+    const lane = one.keptFor == null ? closed.find(each => !leaves(each)) : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix) && (one.leaving === true || !leaves(each)))
     if (lane === undefined) continue
     // B1279: the wake procedure has it (a wake need of it, on its way, or failed on every path: the notice says so).
     if (lane.wake?.need === true || WAKING.includes(lane.wake?.state) || lane.wake?.final === true) return []

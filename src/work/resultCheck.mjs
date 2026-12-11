@@ -740,7 +740,7 @@ function lastLinkWaitOf(link, items, held, now, recaps = null) {
     if (own === null || own.kind === 'fix' || own.kind === 'blocked') return null
     if (own.kind === 'dropped') return { kind: 'dropped', fix: own.fix, text: `stopped: ${own.text}` }
     if (own.kind === 'report') return { kind: 'report', text: own.text.startsWith('waits for ') ? own.text : `is ${own.text}` }
-    return { kind: own.kind, text: own.text }
+    return { kind: own.kind, text: own.text, ...(typeof own.ask === 'string' ? { ask: own.ask } : {}) }
   }
   if (state === 'waiting on you') return { kind: 'you', text: 'waits for your answer' }
   if (WITH_A_WORKER.includes(state)) return { kind: 'worker', who: valueOf(link, 'Owner'), state, text: null }
@@ -781,6 +781,23 @@ export function waitsForPerson(item, items, held = null, now = null, recaps = nu
   if (own.kind !== 'fix') return false
   const chain = chainWaitOf(valueOf(item, 'Id'), items, held, now, recaps)
   return chain !== null && !chain.atWork && ['answer', 'recap', 'accept', 'you'].includes(chain.last?.kind)
+}
+
+/**
+ * B1619 (chat 1's review, finding 88): whether a step in review waits ONLY for the person's answer, for a worker that leaves after it: an
+ * answer to an ask filed (kind 'answer' with its `ask`; without one the checker is still filing its ask point and it may turn back into a
+ * check), an Accept card or a recap; or its chain of open fixes ends so with no link at work. Never 'waiting on you' (the worker still
+ * holds the step), never a dropped fix's card. waitsForPerson stays as its callers read it.
+ */
+export function onlyPersonLeft(item, items, held = null, now = null, recaps = null) {
+  if (item === undefined || valueOf(item, 'State') !== 'review') return false
+  const own = reviewWaitOf(item, items, held, now, recaps)
+  if (own === null) return false
+  const isAsked = wait => (wait?.kind === 'answer' && typeof wait.ask === 'string') || ['recap', 'accept'].includes(wait?.kind)
+  if (isAsked(own)) return true
+  if (own.kind !== 'fix') return false
+  const chain = chainWaitOf(valueOf(item, 'Id'), items, held, now, recaps)
+  return chain !== null && !chain.atWork && isAsked(chain.last)
 }
 
 /** B656: the ready list's held steps (handOut.mjs `readyList`'s `held`, `[{ id, why }]`, or a Map of id to why) as a Map. */

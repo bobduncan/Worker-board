@@ -520,7 +520,8 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
   const mayWake = lane => !unwakeable.has(lane.name) && !waking.has(lane.name)
   // B1619: a worker that leaves is never started for new work; only for its own kept step (below).
   const mayStart = lane => mayWake(lane) && !takesNothing(lane, leaving, prefix)
-  const pinnedTo = pinnedStart({ ready, handed, refusedIds, workers: workers.filter(mayWake), scratch, items, sent, now, prefix, offAfterMs, isOff })
+  // Chat 1's review, finding 3/4: a leaving worker's own kept step first (it needs no free place); a plain pin never starts a leaving worker.
+  const pinnedTo = pinnedStart({ ready, handed, refusedIds, workers: workers.filter(mayWake), scratch, items, sent, now, prefix, offAfterMs, isOff, leaves: lane => takesNothing(lane, leaving, prefix) })
   // B1619 (chat 1's review, finding 92): a leaving worker started for its own kept step holds a place already (placesOf counts it): no isFull.
   if (pinnedTo !== null && pinnedTo.leaving) return { start: pinnedTo.lane.name, pinned: pinnedTo.id }
   if (pinnedTo !== null) return isFull(workers.filter(lane => lane !== pinnedTo.lane)) ? null : { start: pinnedTo.lane.name, pinned: pinnedTo.id }
@@ -566,15 +567,16 @@ function startFor({ ready, gives, idle, lanes, maxWorkers, items, sent, now, pre
  * report) and that the main chat was not asked to start in the last START_WAIT_MS, the first by the list's order; or
  * null. A task given in this pass, refused lately, or whose Touches overlap a step given or under way does not count.
  */
-function pinnedStart({ ready, handed, refusedIds, workers, scratch, items, sent, now, prefix, offAfterMs, isOff }) {
+function pinnedStart({ ready, handed, refusedIds, workers, scratch, items, sent, now, prefix, offAfterMs, isOff, leaves = () => false }) {
   const isLongUnknown = lane => lane.state === 'unknown' && Number.isFinite(lane.report?.at) && now - lane.report.at > offAfterMs
   const askedLately = lane => sent.some(word => word.command === 'start' && plain(word.about, prefix) === plain(lane.name, prefix) && Number.isFinite(word.at) && now - word.at < START_WAIT_MS)
-  for (const one of ready) {
+  // B1619: the steps kept for a leaving worker first: at the limit an earlier plain pin must not keep it from its own round.
+  for (const one of [...ready.filter(entry => entry.leaving === true), ...ready.filter(entry => entry.leaving !== true)]) {
     // B1619: a step kept for a worker that leaves (leaving.mjs `keptForLeaving`) waits for that worker as a pinned one does.
     const to = one.leaving === true ? one.keptFor ?? null : one.pinned ?? null
     if (to === null || handed.has(one.id) || refusedIds.has(one.id)) continue
     const lane = workers.find(worker => plain(worker.name, prefix) === plain(to, prefix))
-    if (lane === undefined || !(isOff(lane) || isLongUnknown(lane)) || askedLately(lane)) continue
+    if (lane === undefined || !(isOff(lane) || isLongUnknown(lane)) || askedLately(lane) || (one.leaving !== true && leaves(lane))) continue
     const item = items.get(one.id)
     if (item !== undefined && overlapIn(scratch, item, COUNTS_FOR_TOUCHES) !== null) continue
     return { lane, id: one.id, leaving: one.leaving === true }

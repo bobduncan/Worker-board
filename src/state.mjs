@@ -3350,7 +3350,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   }
   built.noWork = !workOk ? null : noneReadyOf({
     items: itemsById, focus: goalMap?.focus ?? null, goals: goalMap?.nodes ?? [], ready: reconciled?.ready?.ready ?? null, held: reconciled?.ready?.held ?? null,
-    lanes: built.chats ?? [], pause: pauseRecord, gaps, now, prefix, restFree: reconciled?.restFree ?? [], stuck: new Set(reconciled?.handedBack ?? []),
+    lanes: built.chats ?? [], pause: pauseRecord, gaps, now, prefix, restFree: reconciled?.restFree ?? [], stuck: new Set(reconciled?.handedBack ?? []), leaving: workOk ? raw.work.leaving ?? null : null,
     statuses: stepStatus, skip, seen: noWorkSeen,
   })
   // P7, the review: the none-ready episode, for the server to hand back at the next read (as planSeen): it begins when the signal

@@ -7,9 +7,12 @@
 // store's one queue. PURE: it imports neither handOut.mjs nor handover.mjs (chat 1's review of the design, finding 85).
 
 import { backStepsOf } from '../clearOwed.mjs'
-import { valueOf } from './item.mjs'
+import { wakeIdsOf } from '../ownChat.mjs'
+import { isReturned, lineBuilderOf } from './goliveLine.mjs'
+import { sinceMs, valueOf } from './item.mjs'
 import { plainName } from './names.mjs'
-import { fixRootsOf, isCheckFix, waitsForPerson } from './resultCheck.mjs'
+import { notOfferedAgain } from './offerBars.mjs'
+import { fixRootsOf, isCheckFix, onlyPersonLeft } from './resultCheck.mjs'
 
 export const LEAVING_FILE = 'leaving.json'
 /** Where a mark came from: the lane's Remove warning, or the limit box. */
@@ -65,10 +68,18 @@ export const leavesWords = mark => (mark?.lastStep ? `leaves after ${mark.lastSt
 /** Whether a remove of the lane is under way (askOpen.mjs `removalAsk`, the lane's `removal`): it then gets nothing at all. */
 export const isRemovalOpen = lane => lane?.removal?.isOpen === true
 
-/** Whether the mark's chat still owns its last step (the store's Owner, by plain name). A give-back, a drop or a move ends that. */
+/**
+ * Whether the mark's chat still owns its last step: its Owner (by plain name), or (chat 1's review, finding 2) a step the go-live line
+ * returned, whose Owner the line clears, when the line's builder is the mark's chat. A give-back, a take-back ("not taken" or "did not go
+ * on": offerBars.mjs `notOfferedAgain`), a drop or another Owner ends that.
+ */
 export function ownsLastStep(mark, items, prefix = '') {
   const item = mark?.lastStep ? items?.get(mark.lastStep) : undefined
-  return item !== undefined && plainName(valueOf(item, 'Owner'), prefix) === plainName(mark.chat, prefix)
+  if (item === undefined) return false
+  const owner = valueOf(item, 'Owner')
+  if (owner !== null) return plainName(owner, prefix) === plainName(mark.chat, prefix)
+  return stateOf(item) === 'refined' && isReturned(item) && plainName(lineBuilderOf(item), prefix) === plainName(mark.chat, prefix)
+    && !notOfferedAgain(items, mark.chat, prefix).has(mark.lastStep)
 }
 
 /** A fix round of the mark's last step: made by a failed result check (resultCheck.mjs `isCheckFix`), down the chain from lastStep. */
@@ -90,19 +101,25 @@ export function mayGet(mark, item, items, { prefix = '', removalOpen = false } =
   const id = valueOf(item, 'Id')
   if (id === mark.lastStep) return ownsLastStep(mark, items, prefix)
   if (!isRoundOf(mark, item, items) || !OPEN_STATES(item)) return false
+  // Chat 1's review, finding 1: a round taken back from it (not taken in its turn) or given back from it (it did not go on) has moved away.
+  if (notOfferedAgain(items, mark.chat, prefix).has(id)) return false
   const owner = valueOf(item, 'Owner')
   return owner === null || plainName(owner, prefix) === plainName(mark.chat, prefix)
 }
 
-/** The fix rounds of the last step mayGet allows that are still open (not done or dropped). */
-function openRounds(mark, items, prefix) {
-  const found = []
+/** The open fix rounds of the last step: `{ kept }` those mayGet allows, `{ gone }` those that moved away (taken back, given back, another's). */
+function roundsOf(mark, items, prefix) {
+  const kept = []
+  const gone = []
   for (const item of items?.values?.() ?? []) {
-    if ((valueOf(item, 'Kind') ?? 'step') !== 'step' || !OPEN_STATES(item)) continue
-    if (isRoundOf(mark, item, items) && mayGet(mark, item, items, { prefix })) found.push(item)
+    if ((valueOf(item, 'Kind') ?? 'step') !== 'step' || !OPEN_STATES(item) || !isRoundOf(mark, item, items)) continue
+    ;(mayGet(mark, item, items, { prefix }) ? kept : gone).push(item)
   }
-  return found
+  return { kept, gone }
 }
+
+/** States in which a step is still its chat's work (lastStepAt's own reading of "held"). */
+const HELD_STATES = ['taken', 'in progress', 'waiting on you', 'in line']
 
 /**
  * Whether the marked worker is due to leave: `{ due, why }`. Due when its last step no longer holds it: done or dropped with no open fix
@@ -114,16 +131,24 @@ function openRounds(mark, items, prefix) {
 export function leaveDue(mark, items, { prefix = '', held = null, now = null, recaps = null } = {}) {
   if (mark === null || mark === undefined) return { due: false, why: 'not marked' }
   if (mark.lastStep === null) return { due: true, why: 'no last step' }
+  // Chat 1's review, finding 5: never while the chat holds any other step (one waiting on you, one in progress), or one is back with it.
+  const { kept: rounds, gone } = roundsOf(mark, items, prefix)
+  const roundIds = new Set(rounds.map(one => valueOf(one, 'Id')))
+  const other = [...(items?.values?.() ?? [])].find(one => (valueOf(one, 'Kind') ?? 'step') === 'step' && valueOf(one, 'Id') !== mark.lastStep && !roundIds.has(valueOf(one, 'Id'))
+    && HELD_STATES.includes(stateOf(one)) && plainName(valueOf(one, 'Owner'), prefix) === plainName(mark.chat, prefix))
+    ?? backStepsOf(items, mark.chat, prefix).map(one => items.get(one.id)).find(one => one !== undefined && valueOf(one, 'Id') !== mark.lastStep)
+  if (other !== undefined) return { due: false, why: `${valueOf(other, 'Id')} is still its (${stateOf(other)})` }
   const item = items?.get(mark.lastStep)
   if (item === undefined) return { due: true, why: `${mark.lastStep} is not in the store` }
-  if (!ownsLastStep(mark, items, prefix)) return { due: true, why: `${mark.lastStep} is no longer its` }
-  const rounds = openRounds(mark, items, prefix)
+  if (!ownsLastStep(mark, items, prefix)) return { due: true, why: `${mark.lastStep} is no longer its: it has none left` }
+  // A fix round that moved away (taken back, given back, another worker's): it has none left (chat 1's review, finding 105: due at once).
+  if (gone.length > 0 && rounds.length === 0) return { due: true, why: `fix ${gone.map(one => valueOf(one, 'Id')).join(', ')} went to the list: it has none left` }
   const state = stateOf(item)
   if (['done', 'dropped'].includes(state)) return rounds.length === 0 ? { due: true, why: `${mark.lastStep} is ${state}` } : { due: false, why: `fix ${rounds.map(one => valueOf(one, 'Id')).join(', ')} is open` }
   if (state !== 'review') return { due: false, why: `${mark.lastStep} is ${state}` }
   if (backStepsOf(items, mark.chat, prefix).some(one => one.id === mark.lastStep)) return { due: false, why: `${mark.lastStep} is back with it` }
   if (rounds.length > 0) return { due: false, why: `fix ${rounds.map(one => valueOf(one, 'Id')).join(', ')} is open` }
-  if (waitsForPerson(item, items, held, now, recaps)) return { due: true, why: `${mark.lastStep} waits only for your answer` }
+  if (onlyPersonLeft(item, items, held, now, recaps)) return { due: true, why: `${mark.lastStep} waits only for your answer` }
   return { due: false, why: `${mark.lastStep} waits for its check` }
 }
 
@@ -148,7 +173,8 @@ export function keptForLeaving(ready, { leaving, lanes = [], items, prefix = '',
   return fresh.map(one => {
     const item = items?.get(one.id)
     const keep = marks.find(mark => mayGet(mark, item, items, { prefix, removalOpen: isRemovalOpen(laneOf(mark.chat)) }) && laneOf(mark.chat) !== undefined && (mark.lastStep === one.id || isRoundOf(mark, item, items)))
-    if (keep !== undefined && !unwakeable.has(laneOf(keep.chat)?.name)) return { ...one, keptFor: laneOf(keep.chat).name, keptUntil: null, prefers: null, leaving: true }
+    // A person's pin wins over the keep (chat 1's review, finding 1).
+    if (keep !== undefined && (one.pinned ?? null) === null && !unwakeable.has(laneOf(keep.chat)?.name)) return { ...one, keptFor: laneOf(keep.chat).name, keptUntil: null, prefers: null, leaving: true }
     const names = [one.keptFor, one.prefers].filter(name => typeof name === 'string')
     if (one.pinned === null && names.some(name => markOf(marks, name, prefix) !== null)) {
       return { ...one, keptFor: markOf(marks, one.keptFor, prefix) !== null ? null : one.keptFor, keptUntil: markOf(marks, one.keptFor, prefix) !== null ? null : one.keptUntil ?? null, prefers: markOf(marks, one.prefers, prefix) !== null ? null : one.prefers ?? null }
@@ -185,13 +211,25 @@ export function hasLeft(mark, lane, sent, prefix = '') {
 }
 
 /**
- * Whether the mark belongs to another chat than the lane now shown under its name: once its last step has ended or moved, a lane of
- * that name whose own app chat id differs from the mark's (both known) is a new worker; its mark is ended.
+ * The lane's own app chat id, as the mark records it (server.mjs `ownAppIdOf`): only from the chat's own report and listed by the app
+ * (ownChat.mjs `wakeIdsOf`), never the title's; else null.
+ */
+export const ownAppIdOf = lane => {
+  const ids = lane === null || lane === undefined ? null : wakeIdsOf(lane)
+  return lane?.own?.by === 'report' && ids?.isListed === true && typeof ids.appSession === 'string' && ids.appSession !== '' ? ids.appSession : null
+}
+
+/**
+ * Whether the mark belongs to another chat than the lane now shown under its name (chat 1's review, findings 6 and 12): once its last step
+ * has ended (done or dropped) or moved away, a lane of that name whose own app chat id (`ownAppIdOf`) differs from the mark's (both known) is
+ * a new worker; its mark is ended. A name reused before that is the spawn path's (server.mjs: it ends the mark first).
  */
 export function isVoided(mark, lane, items, prefix = '') {
-  if (mark === null || lane === undefined || lane === null) return false
-  if (mark.appSession === null || typeof lane.appSession !== 'string' || lane.appSession === '' || lane.appSession === mark.appSession) return false
-  return !ownsLastStep(mark, items, prefix)
+  if (mark === null || mark === undefined || lane === undefined || lane === null) return false
+  const own = ownAppIdOf(lane)
+  if (mark.appSession === null || own === null || own === mark.appSession) return false
+  const step = mark.lastStep === null ? undefined : items?.get(mark.lastStep)
+  return step === undefined || ['done', 'dropped'].includes(stateOf(step)) || !ownsLastStep(mark, items, prefix)
 }
 
 /**
@@ -210,19 +248,47 @@ export function fileDue(mark, lane, { items, sent = [], now, startedAt = -Infini
   if (isRemovalOpen(lane)) return { file: false, why: 'its removal is under way' }
   const ended = removesOf(sent, mark.chat, prefix).map(word => [word.closedAt, word.failedAt, word.deliveredAt].find(Number.isFinite)).filter(Number.isFinite)
   if (ended.length > 0 && now - Math.max(...ended) < REFILE_MS) return { file: false, why: 'its last remove word ended just now' }
-  if (lane.isRunning === false) return { file: true, restSince: null }
-  if (rest === null || rest === undefined || !Number.isFinite(rest.since)) return { file: false, why: 'its turn runs' }
-  return { file: true, restSince: rest.since }
+  if (lane.isRunning === false) return { file: true, restSince: null, why: due.why }
+  if (rest === null || rest === undefined || !Number.isFinite(rest.since)) return { file: false, why: notAtRestWhy(lane, now) }
+  return { file: true, restSince: rest.since, why: due.why }
+}
+
+/** Why a running chat is not at rest (hands.mjs `atRest`), in a few words for its row (chat 1's review, finding 8). */
+function notAtRestWhy(lane, now) {
+  const report = lane?.report
+  if (report === null || report === undefined) return 'waits for its first report'
+  if (report.state === 'asking') return 'it asks you a question: it is removed once that is answered'
+  if (report.state === 'busy') return 'its turn runs'
+  if (report.background === true) return 'background work runs'
+  if (Number.isFinite(report.at) && Number.isFinite(now) && now - report.at > 30_000) return 'no fresh report from it'
+  return 'it is compacting'
 }
 
 /**
  * The page's copy of a lane's mark (state.mjs `lane.leaving`; never read by the hand-over): `{ chat, lastStep, at, origin, filed, due,
  * waits }`, `waits` what its last step waits for in a few words (leaveDue's why), or null for no mark.
  */
-export function rowOf(mark, items, prefix = '', now = null) {
+export function rowOf(mark, items, prefix = '', now = null, { file = null, recaps = null } = {}) {
   if (mark === null || mark === undefined) return null
-  const due = leaveDue(mark, items, { prefix, now })
-  // The row names the step already ("Last step: B1601"): its words go on without it ("in progress", "waits for its check").
-  const waits = mark.lastStep === null ? due.why : due.why.replace(new RegExp(`^${mark.lastStep} (?:is )?`), '')
-  return { chat: mark.chat, lastStep: mark.lastStep, at: mark.at, origin: mark.origin, filed: mark.filed, due: due.due, waits }
+  const due = leaveDue(mark, items, { prefix, now, recaps })
+  // Chat 1's review, finding 8: once due, the row says why the board has not filed it yet (fileDue's why), never "removes it now" while it waits.
+  const words = due.due && file !== null && file.file !== true ? file.why : due.why
+  // The row names the step already ("Last task: B1601"): its words go on without it ("in progress", "waits for its check").
+  const waits = mark.lastStep === null ? words : words.replace(new RegExp(`^${mark.lastStep} (?:is )?`), '')
+  return { chat: mark.chat, lastStep: mark.lastStep, at: mark.at, origin: mark.origin, filed: mark.filed, due: due.due, filing: due.due && file?.file === true, waits }
+}
+
+/**
+ * Chat 1's review, finding 8: a leave that is due and not filed for LEAVE_LATE_MS (counted from its last step's last move, `Since`) is a
+ * Late under Needs your attention, with the why, so the person can Remove anyway. `{ chat, id, who, what, since, minutes, kind, text }`.
+ */
+export const LEAVE_LATE_MS = 30 * 60_000
+export function leaveLateOf(mark, lane, { items, file, now, prefix = '' }) {
+  if (mark === null || mark === undefined || lane === undefined || file === null || file.file === true) return null
+  if (!leaveDue(mark, items, { prefix, now }).due || isRemovalOpen(lane)) return null
+  const at = mark.lastStep === null ? mark.at : sinceMs(valueOf(items?.get(mark.lastStep), 'Since'))
+  const since = Math.max(Number.isFinite(at) ? at : -Infinity, mark.at ?? -Infinity)
+  if (!Number.isFinite(since) || now - since < LEAVE_LATE_MS) return null
+  return { chat: lane.name, id: mark.lastStep, who: lane.name, what: `${lane.name} leaves`, since, minutes: Math.floor((now - since) / 60_000), kind: 'leave',
+    text: `${lane.name} should leave (its last task is done) but is not removed: ${file.why}. Remove anyway, or Undo to keep it` }
 }
