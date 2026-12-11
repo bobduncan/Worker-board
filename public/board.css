@@ -1435,6 +1435,8 @@ body.is-resizing { cursor: col-resize; user-select: none; }
 
 .pill { display: inline-block; padding: 2px 12px; border-radius: 999px; background: var(--unknown); color: #fff; font-size: 13px; font-weight: 700; white-space: nowrap; }
 .pill.is-working, .pill.is-tests, .pill.is-testwait { background: var(--working); color: var(--ink); }
+/* B1643: the longer test statuses wrap inside their column on a narrow window, never into the task beside it. */
+.pill.is-tests, .pill.is-testwait { white-space: normal; max-width: 100%; }
 .pill.is-waiting { background: var(--waiting); color: #1c1403; }
 .pill.is-partner { background: var(--partner); color: #2b0d1c; }
 .pill.is-free { background: var(--free); }
