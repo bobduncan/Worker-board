@@ -28,6 +28,14 @@ const MANY = 5200
  */
 const REAL = 1300
 const COMMAND_LINE = 32_768
+/** F166: a save of the real set that throws (git add past the command line: path by path) fails the case by an assertion, with git's words. */
+const saved = async options => {
+  try {
+    return await commitAndPush(options)
+  } catch (error) {
+    assert.fail(`the save failed: ${error.message}`)
+  }
+}
 
 async function world(root) {
   const home = join(root, 'home')
@@ -58,7 +66,7 @@ test('a set of 1,300 files (69 KB of paths, over twice a Windows command line) i
   await writeFile(join(dir, 'home', '.claude', 'settings.local.json'), '{}\n')
   assert.ok(paths.join(' ').length > 2 * COMMAND_LINE, 'path by path this is over twice a Windows command line')
   assert.deepEqual(rootsOfPaths([...paths, 'saved.json', 'settings/config.json', 'board/data/finished.json']), ['board', 'home', 'saved.json', 'settings'])
-  const pushed = await commitAndPush({ git, dir, branch: DATA_BRANCH, paths, message: 'Board data: save', bytes: 60_000 })
+  const pushed = await saved({ git, dir, branch: DATA_BRANCH, paths, message: 'Board data: save', bytes: 60_000 })
   assert.deepEqual([pushed.committed, pushed.pushed, pushed.staged.length], [true, true, REAL + 1])
   assert.ok(pushed.staged.includes('home/.claude/settings.local.json'), 'the user\'s global ignore does not thin the set')
   assert.equal(lines(await git(dir, ['status', '--porcelain'])).length, 0, 'nothing left unstaged')
@@ -66,7 +74,7 @@ test('a set of 1,300 files (69 KB of paths, over twice a Windows command line) i
   assert.equal(line(await git(dir, ['ls-remote', '--heads', remote, DATA_BRANCH])).slice(0, 40), pushed.commit, 'origin holds the commit')
   // Every file leaves the set: removed from disk (F166: the folder at once), then staged by its root.
   await rm(join(dir, 'home'), { recursive: true })
-  const gone = await commitAndPush({ git, dir, branch: DATA_BRANCH, paths: [], removed: paths, message: 'Board data: save' })
+  const gone = await saved({ git, dir, branch: DATA_BRANCH, paths: [], removed: paths, message: 'Board data: save' })
   assert.deepEqual([gone.committed, gone.pushed], [true, true])
   assert.equal(lines(await git(dir, ['ls-files', '--', 'home'])).length, 0)
   assert.equal(lines(await git(dir, ['status', '--porcelain'])).length, 0)

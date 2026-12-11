@@ -231,9 +231,12 @@ const timesWith = values => new Promise((done, fail) => {
 })
 const unset = timesWith(null)
 const unfit = timesWith(['0', 'abc', '-5'])
+const FIT = [1500, 2500, 3500]
+const fit = timesWith(FIT.map(String))
 for (const [n, [name, ms]] of [['HANDS_GONE_MS', 60_000], ['OPEN_CHECK_MS', 60_000], ['OPEN_FIRST_MS', 10_000]].entries()) {
-  test(`F166: ${name} is ${ms / 1000} s on a real board (no env), and an env value that is no time over 0 leaves it so`, async () => {
+  test(`F166: ${name} is ${ms / 1000} s on a real board (no env), and an env value that is no time over 0 leaves it so; a time over 0 is taken`, async () => {
     assert.equal((await unset)[n], ms)
     assert.equal((await unfit)[n], ms)
+    assert.equal((await fit)[n], FIT[n])
   })
 }
