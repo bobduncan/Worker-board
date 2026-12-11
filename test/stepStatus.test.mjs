@@ -759,3 +759,10 @@ test('14e. B1720: the Advisor card says where a step on the ready list stands wh
   assert.deepEqual(bare({ kind: 'refine', words: 'its words', line: 'B9: its line' }), { step: 'B9', text: 'B9: its line', tone: 'answered' })
   assert.equal(bare({ kind: 'held', words: 'held: its hold' }).text, 'B9: held: its hold')
 })
+
+test('B1619: a leaving worker (the store\'s marks) is no free worker for the none-ready signal', () => {
+  const items = itemsOf(B1096())
+  const base = { items, focus: 'G60', goals: [{ id: 'G60', children: [] }], ...handOut(items), now: NOW, lanes: [lane('Worker 2', { since: NOW - 12 * MIN })] }
+  assert.ok(noneReadyOf(base) !== null, 'the control')
+  assert.equal(noneReadyOf({ ...base, leaving: { marks: [{ chat: 'Worker 2', lastStep: 'B1601' }], broken: null } }), null)
+})

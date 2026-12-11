@@ -33,12 +33,14 @@ const isBanned = (lane, family) => {
  */
 export function minuteOf(state, items, prefix = '', at = Date.now()) {
   const ready = state?.readyList?.ready ?? []
+  const leaving = { marks: (state?.chats ?? []).map(lane => lane?.leaving ?? null).filter(mark => mark !== null && typeof mark.chat === 'string') }
   const free = []
   for (const lane of state?.chats ?? []) {
     if (!isWorkerLane(lane) || lane.handover?.state !== 'free') continue
     const open = ready.filter(one => items.has(one.id) && !isBanned(lane, modelOf(items.get(one.id)).family))
     // match() hands out one step per idle lane, so the question is asked for each entry alone: could it go to this lane?
-    const could = open.filter(one => match({ ready: [one], idle: [lane], items, prefix }).length > 0).map(one => one.id)
+    // B1619: a leaving worker could take only what the one rule allows (match's own bar, from the lanes' marks).
+    const could = open.filter(one => match({ ready: [one], idle: [lane], items, prefix, leaving }).length > 0).map(one => one.id)
     if (could.length > 0) free.push({ chat: lane.name, could })
   }
   return { at, free }

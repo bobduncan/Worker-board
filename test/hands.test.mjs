@@ -305,7 +305,10 @@ test('B769: a stop is settled once its worker\'s turn ended after it, or its cha
   assert.deepEqual([stopStep(stop, ended), stopStep(stop, { name: 'Worker 1', isRunning: false })], ['wait', 'wait'], 'never told: it waits')
   assert.equal(stopStep({ ...stop, toldAt: 250 }, ended), 'wait', 'a turn that ended before it was told')
   assert.equal(stopStep(told, { name: 'Worker 1', isRunning: false }), 'settle')
-  assert.deepEqual([stopStep(remove, ended), stopStep(remove, { name: 'Worker 1', isRunning: false })], ['remove', 'remove'])
+  // B1619: a remove needs the worker at rest now (a fresh idle report, no background work) since the word.
+  const resting = { ...ended, report: { ...ended.report, background: false, at: 290 } }
+  assert.deepEqual([stopStep(remove, resting, 300), stopStep(remove, { name: 'Worker 1', isRunning: false }, 300)], ['remove', 'remove'])
+  assert.equal(stopStep(remove, { ...resting, report: { ...resting.report, background: true } }, 300), 'wait', 'background work')
   // A worker the board no longer shows: nothing more to do.
   assert.deepEqual([stopStep(stop, undefined), stopStep(remove, undefined)], ['settle', 'settle'])
   // The main chat's own take leaves it to code for a while, then takes it after all.

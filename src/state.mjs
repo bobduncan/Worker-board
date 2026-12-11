@@ -48,6 +48,8 @@ import { openQaTaskOf, qaStandOf } from './work/qaTask.mjs'
 import { holdsRefine } from './work/refineWait.mjs'
 // P7 (the review): the refine gate's own ask, read by the one status per step too (src/stepStatus.mjs).
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
+import { fileDue, leaveLateOf, markOf, rowOf } from './work/leaving.mjs'
+import { atRest } from './hands.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
 import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
@@ -2590,6 +2592,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     isRunning: lane.isLeftover ? null : lane.state === 'off' ? false : runningOf(lane.name),
     // B143: the newest ask to remove this worker; the main chat and a leftover have none.
     removal: lane.isLeftover || lane.isMain ? null : removalAsk(sent.findLast(message => message.command === 'remove' && message.about === lane.name), now),
+    // B1619: its mark "Finish its task, then remove" for the page (its row, the counts); the hand-over reads the store's own.
+    leaving: lane.isLeftover || lane.isMain || !workOk ? null : rowOf(markOf(raw.work.leaving, lane.name, prefix), raw.work.items, prefix, now),
     // B547: the clear it owes (its last report newer than its last clear), and whether its Workers mod (`mods`, the
     // version its last call said) can run the clear the board names; null when it owes none.
     // B547 (X48, X49, X61-X64): with when its conversation began, which counts as a clear its card may have lost.
@@ -2610,7 +2614,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // worker's words say when the board checks again (effort.mjs `probeOf`; its `dueAt` needs no lanes).
   const setsRefusedEarly = setsRefusedOf(stepWords, now) ? { nextCheckAt: probeOf({ sent: stepWords, lanes: [], now, main: null }).dueAt } : null
   const handoverOf = lane => (lane.onSequence !== true || !workOk ? null : (({ state, why, step, asked, kind, lateMs }) => ({ state, why, step, asked, ...(typeof kind === 'string' ? { kind } : {}), ...(Number.isFinite(lateMs) ? { lateMs } : {}) }))(decide({
-    ...factsOf({ lane, state: { chatPrefix: prefix, readyList: null, limits, gaps, assets: assetRecords, setsRefused: setsRefusedEarly }, items: raw.work.items, pause: pauseRecord, sent, config, installed: modsLately?.installed ?? null, now, event: { kind: 'pass' }, wakes }),
+    ...factsOf({ lane, state: { chatPrefix: prefix, readyList: null, limits, gaps, assets: assetRecords, setsRefused: setsRefusedEarly }, items: raw.work.items, pause: pauseRecord, sent, config, installed: modsLately?.installed ?? null, now, leaving: raw.work.leaving ?? null, event: { kind: 'pass' }, wakes }),
     ready: [], owed: null,
   })))
   // Signals change 7: each worker's hand-over, decided once, for the step it holds (`held`) and its lane's line below.
@@ -2676,13 +2680,28 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // their age where the store's Plan does not date them; kept by the server in memory (a restart only makes them un-aged).
   const planMemory = new Map(planSeen instanceof Map ? planSeen : Object.entries(planSeen ?? {}))
   const planKept = new Map()
-  const chats = sequenced.map(lane => withHeld(lane, {
+  const chatsHeld = sequenced.map(lane => withHeld(lane, {
     found: lane.isLeftover === true || lane.isMain === true || !workOk ? null : heldOf(raw.work.items, lane.name, prefix, { handoverStep: handovers.get(lane.name)?.step ?? null }),
     // eta-remaining: the time not worked between two moments, for when the worked time reached the estimate.
     notWorkedTo: notWorkedBetween(lines, lane.name, now, aliveAt),
     lastReported: lane.isLeftover === true || lane.isMain === true || !workOk ? null : lastReportedOf(raw.work.items, lane.name, prefix),
     briefOf, planMemory, planKept, now,
   }))
+  // B1619 (chat 1's review, finding 8): a leaving worker's row says why the board has not filed its remove word yet (the same fileDue as the
+  // leave pass, server.mjs `leaveNow`); a leave due and not filed for LEAVE_LATE_MS is a Late under Needs your attention.
+  const leaveOf = lane => {
+    const mark = !workOk || lane.isLeftover === true || lane.isMain === true ? null : markOf(raw.work.leaving, lane.name, prefix)
+    if (mark === null) return null
+    const file = fileDue(mark, lane, { items: raw.work.items, sent, now, startedAt: board?.startedAt ?? -Infinity, holding: isHolding(pauseRecord) || limitFull, rest: atRest(lane, now, unknownAfterMs), prefix })
+    return { mark, file }
+  }
+  const leaves = new Map(chatsHeld.map(lane => [lane.name, leaveOf(lane)]).filter(([, one]) => one !== null))
+  const chats = chatsHeld.map(lane => (leaves.has(lane.name) ? { ...lane, leaving: rowOf(leaves.get(lane.name).mark, raw.work.items, prefix, now, { file: leaves.get(lane.name).file }) } : lane))
+  const lateLeaves = chats.flatMap(lane => {
+    const one = leaves.get(lane.name)
+    const late = one === undefined ? null : leaveLateOf(one.mark, lane, { items: raw.work.items, file: one.file, now, prefix })
+    return late === null ? [] : [late]
+  })
   // Pause and resume (spec 2026-10-18): what the pause banner says, from pause.json and the lanes' facts alone; with the
   // main chat (its title from the list, the app's id for it, whether it runs) for the link that opens it, and when the
   // board typed "resume" into it since the resume.
@@ -3016,7 +3035,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     },
     // Focus 4: the partner's cards marked, for the group "From your partner".
     forYou: markPartner([
-      ...needsOf(asks, lanes, sent, gameOf, now, config.baseBranch, { advisor: advisorCard, advisorWaits, helper: helperLane, waits, idle: (reconciled?.flags ?? []).filter(flag => flag.kind === 'idle hold'), late: [...lateCards, ...lateAssets], held: !workOk ? [] : heldAsksOf(raw.work, { names: chatNames, prefix }) }),
+      ...needsOf(asks, lanes, sent, gameOf, now, config.baseBranch, { advisor: advisorCard, advisorWaits, helper: helperLane, waits, idle: (reconciled?.flags ?? []).filter(flag => flag.kind === 'idle hold'), late: [...lateCards, ...lateAssets, ...lateLeaves], held: !workOk ? [] : heldAsksOf(raw.work, { names: chatNames, prefix }) }),
       // B299: the store's asks, answered through POST /api/work.
       // B300: a blocking ask that waited longer than the ask time stands first (`isOld`).
       // Autopilot (2026-10-31): only what is routed to the person, while it is on (src/work/autopilot.mjs).
@@ -3349,7 +3368,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   }
   built.noWork = !workOk ? null : noneReadyOf({
     items: itemsById, focus: goalMap?.focus ?? null, goals: goalMap?.nodes ?? [], ready: reconciled?.ready?.ready ?? null, held: reconciled?.ready?.held ?? null,
-    lanes: built.chats ?? [], pause: pauseRecord, gaps, now, prefix, restFree: reconciled?.restFree ?? [], stuck: new Set(reconciled?.handedBack ?? []),
+    lanes: built.chats ?? [], pause: pauseRecord, gaps, now, prefix, restFree: reconciled?.restFree ?? [], stuck: new Set(reconciled?.handedBack ?? []), leaving: workOk ? raw.work.leaving ?? null : null,
     statuses: stepStatus, skip, seen: noWorkSeen,
   })
   // P7, the review: the none-ready episode, for the server to hand back at the next read (as planSeen): it begins when the signal

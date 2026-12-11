@@ -60,11 +60,24 @@ export function workerState(lane) {
   return { words: `${words}${queued}`, isFree: lane.state === 'free' && queue.length === 0 }
 }
 
-/** B143: the word that asks the main chat to remove a worker: stop it at a safe point, take it out, hand its queue on. */
-const removeWords = (to, name, state) => ({
+/**
+ * B143: the word that asks the main chat to remove a worker: stop it at a safe point, take it out, hand its queue on. B1619: `why` the
+ * reason in its Why line (the button's by default; the leave of a marked worker names its last step).
+ */
+export const removeWords = (to, name, state, why = 'removed with the button') => ({
   to, ask: null, step: null, title: null, version: null, verdict: null, command: 'remove', about: name,
-  text: `remove worker\nName: ${name}\nState: ${state}\nWhy: removed with the button`,
+  text: `remove worker\nName: ${name}\nState: ${state}\nWhy: ${why}`,
 })
+
+/**
+ * B1619: the Why of the leave's remove word: what made the leave due (leaving.mjs `fileDue`'s why: "B1601 is done", "B1601 is no longer
+ * its: it has none left", "B1601 waits only for your answer") and where the mark came from (the button, or the limit).
+ */
+export const leaveWhy = leave => {
+  const cause = typeof leave.why === 'string' && leave.why !== '' ? leave.why : `${leave.lastStep ?? 'its last step'} no longer holds it`
+  const words = leave.lastStep !== null && cause === `${leave.lastStep} is done` ? `finished its last step ${leave.lastStep}` : cause
+  return `${words} (${leave.origin === 'limit' ? 'more workers than "Workers at most"' : 'Finish its task, then remove'})`
+}
 
 /** B83: a step's id and title as the words name it: one plain line. */
 const stepLine = step => `${step.id} ${String(step.title ?? '').replace(/["“”]/g, '').replace(/\s+/g, ' ').trim().slice(0, 160)}`
@@ -609,7 +622,12 @@ export function checkSay(body, state, maxChars) {
       if (lane.removal?.isOpen === true) return refuse(409, 'An earlier ask to remove this worker is still open.')
       const now = workerState(lane)
       if (!now.isFree && body.sure !== true) return refuse(409, `This worker is not free (${now.words}): confirm the warning first.`)
-      return { ok: true, message: removeWords(body.to, plainLine(lane.name), now.words) }
+      // B1619: the board's own leave word names why, and the rest it found the worker in when it filed it (hands.mjs `stopStep`).
+      // B1619: the board's own leave word names why it leaves; the rest it is removed in is stamped by the server from its own state, never
+      // taken from a request (server.mjs, the say route).
+      const leave = body.leave !== null && typeof body.leave === 'object' ? { lastStep: typeof body.leave.lastStep === 'string' ? body.leave.lastStep.slice(0, 20) : null, origin: body.leave.origin === 'limit' ? 'limit' : 'button', why: typeof body.leave.why === 'string' ? plainLine(body.leave.why).slice(0, 80) : null } : null
+      const words = removeWords(body.to, plainLine(lane.name), now.words, leave === null ? undefined : leaveWhy(leave))
+      return { ok: true, message: { ...words, ...(leave === null ? {} : { leave: true }) } }
     }
     // A name comes from a chat's title: it is kept to one short plain line.
     const plain = names => (names ?? []).map(name => String(name).replace(/\s+/g, ' ').trim().slice(0, 80))

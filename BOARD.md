@@ -94,7 +94,8 @@ restarts and new workers, "by code" or still the main chat's and why, as the run
 waking chats "needs your OK" while only chats in Auto mode run, until the project allows the send-message tool;
 **Allow them for this project** adds the missing tool rules to the project's own `.claude\settings.local.json`, named
 in its tooltip; **Copy the line that makes the routines** gives the line to paste into any chat for the stored
-routine of each worker (T12: "My Project - Worker 3", one per worker up to "Workers at most"; the row says "needs
+routine of each worker (T12: "My Project - Worker 3", one per worker up to "Workers at most", which, set below the workers on
+the board, opens a box that takes the ticked extra ones off: a free one at once, a busy one after its last step, B1619; the row says "needs
 routines for Worker 4, 5" while some are missing); while one of them could help, a blue note on top says so), the board's
 version and since when, and a refresh button. The line at the top says Running, Slow, Off since or Restarting from the board's own clock (DESIGN.md, "The board's own banner"). When the board's folder holds a newer version, a
 yellow note on top says so; a click starts the new version. When a data file of the board was torn (by a restart or a
