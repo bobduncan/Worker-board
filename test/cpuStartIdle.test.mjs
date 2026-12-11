@@ -127,7 +127,7 @@ async function untilState(pids, want) {
     if (history.at(-1) !== seen.join(' | ')) history.push(seen.join(' | '))
     if (seen.length === pids.length && seen.every(line => line.endsWith(` ${want}`))) return seen
     if (seen.every(line => line.endsWith(' gone'))) break
-    await new Promise(done => setTimeout(done, 1000))
+    await new Promise(done => setTimeout(done, 1000)) // real time on purpose: the gap of this poll, each look starts a PowerShell
   }
   // What was seen over time, for the failure's message.
   seen.history = history
@@ -234,7 +234,7 @@ test('F24b, the CPU job: a copy of the board at Full started at Idle on two core
         await removeDir(dir)
         return
       } catch {
-        await new Promise(done => setTimeout(done, 1000))
+        await new Promise(done => setTimeout(done, 1000)) // real time on purpose: the gap between the tries to remove the folder
       }
     }
     await removeDir(dir)

@@ -142,7 +142,7 @@ describe('the app on another account', { concurrency: 2 }, () => {
     await held()
     // B1577 (chat 1's review): past one whole 30 s reconciler interval, so the hand-over pass has run at the board's own pace while
     // away (the state's handOutHeld alone comes from any state read, not from a pass).
-    await new Promise(done => setTimeout(done, 35_000))
+    await new Promise(done => setTimeout(done, 35_000)) // real time on purpose: the board's own 30 s reconciler pass must run, and hand nothing out
     const seen = await state()
     assert.deepEqual([seen.pause?.state, seen.reconciled?.handOutHeld], ['away', true])
     assert.deepEqual(seen.readyList.ready.map(one => one.id), ['B738'])
@@ -153,7 +153,7 @@ describe('the app on another account', { concurrency: 2 }, () => {
     const { project, appConfig, outbox, state, held, handedOut } = await awayBoard(t, { fast: true })
     await held()
     // Its loops pass a few times: nothing is handed out, nothing is sent.
-    await new Promise(done => setTimeout(done, 6000))
+    await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own loops pass (every 1 s and 5 s), and nothing may be handed out
     let seen = await state()
     assert.deepEqual(seen.readyList.ready.map(one => one.id), ['B738'])
     assert.equal(seen.reconciled.handOutHeld, true)
@@ -166,7 +166,7 @@ describe('the app on another account', { concurrency: 2 }, () => {
     assert.deepEqual([asked.head.get('State'), asked.head.get('Asks'), asked.head.get('Options')], ['open', 'decide', 'A Run the board on this account | B Keep waiting until I switch back'])
     // F156: the link is set after the ask is filed (tend's finally, src/appAccount.mjs), so the test waits on the link itself.
     await until(async () => (await state()).pause?.ask === asked.head.get('Id'), 'the away line links to it')
-    await new Promise(done => setTimeout(done, 3000))
+    await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the board's own account read repeats, and no second ask may be filed
     assert.equal([...(await readStore(join(project, '.claude', 'work'))).items.values()].filter(item => item.head.get('Kind') === 'ask').length, 1, 'one ask, not one per read')
     // Back on the board's account: after the settle time the hold lifts, the ask closes by itself and B738 goes to Worker 4.
     await writeFile(appConfig, JSON.stringify({ locale: 'en', lastKnownAccountUuid: BOARD }))

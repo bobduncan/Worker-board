@@ -186,7 +186,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const logs = join(world.data, 'landings')
       const gateDone = () => existsSync(logs) && readdirSync(logs).some(file => readFileSync(join(logs, file), 'utf8').includes('ℹ cancelled 0'))
       for (const end = Date.now() + 8000; Date.now() < end && !gateDone();) await sleep(200)
-      if (gateDone()) await sleep(1500)
+      if (gateDone()) await sleep(1500) // real time on purpose: a grace for the cut gate's process to end after its summary; nothing names its pid
       world.config({ gateBoard: world.gate('board-pass'), lockBeatSeconds: 1, pollMs: 200 })
       const second = await world.land('feat-a', '-By', 'chat 4')
       assert.equal(second.status, 0, second.out)
@@ -219,7 +219,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.ok(said.startsWith(`refused: a debugger is attached to the ${world.ports[0]} board's child (pid ${child.pid}, inspector port ${inspector}, client pid ${process.pid} `), said)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
       client.close()
-      await sleep(1500)
+      await sleep(1500) // real time on purpose: the closed debugger's connection must be gone before land.ps1 looks for it
       const head = git(world.main, 'rev-parse', 'refs/heads/feat')
       const landed = await world.land('feat', '-By', 'chat 3')
       assert.equal(landed.status, 0, landed.out)

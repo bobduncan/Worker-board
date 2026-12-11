@@ -14,6 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const skip = process.platform === 'win32' ? false : 'the runs here start PowerShell: Windows only'
 const HELPER = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'runTree.mjs')).href
+const WAIT_FOR = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'waitFor.mjs')).href
 const sleep = ms => new Promise(done => setTimeout(done, ms))
 
 const alive = pid => {
@@ -44,7 +45,7 @@ async function makeCase(t, body, { stubEnds = false } = {}) {
   let out = ''
   outer.stdout.on('data', chunk => { out += chunk })
   outer.stderr.on('data', chunk => { out += chunk })
-  const ended = await Promise.race([new Promise(done => outer.on('close', () => done(true))), sleep(20_000).then(() => false)])
+  const ended = await Promise.race([new Promise(done => outer.on('close', () => done(true))), sleep(20_000).then(() => false)]) // real time on purpose: a deadline in a race, not a wait
   if (!ended) spawnSync('taskkill', ['/PID', String(outer.pid), '/T', '/F'], { windowsHide: true })
   return { ended, seconds: (Date.now() - started) / 1000, out: out.replace(/\r/g, '').trim(), grandchild: existsSync(pidFile) ? Number(readFileSync(pidFile, 'utf8')) : null }
 }
@@ -67,7 +68,11 @@ test('B1575: a run still running at a test\'s clean-up is ended there with its w
   const run = await makeCase(t, [
     'const runs = new Set()',
     "const ran = runTree(...stub, {}, { lateMs: 600_000, runs })",
-    'await new Promise(done => setTimeout(done, 4000))',
+    // Until the grandchild has written its pid (it runs, and holds the pipe).
+    `import { existsSync, readFileSync } from 'node:fs'`,
+    `import { waitFor } from ${JSON.stringify(WAIT_FOR)}`,
+    `const pidFile = new URL('./grandchild.txt', import.meta.url)`,
+    `await waitFor(() => existsSync(pidFile) && readFileSync(pidFile, 'utf8') !== '', 'the grandchild', 4000)`,
     "console.log('running: ' + runs.size)",
     'endRuns(runs)',
     "const got = await ran",

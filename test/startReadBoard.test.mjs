@@ -222,7 +222,7 @@ test('B1721: a board that starts while its messages and start files are held wai
   // The board holds the loop lock meanwhile (it is the one that will run the loops), with its heartbeat.
   const lock = JSON.parse(await readFile(join(project, '.claude', 'sync-loop.json'), 'utf8'))
   assert.equal(lock.port, port)
-  await wait(3000)
+  await wait(3000) // real time on purpose: time with the files held, so what ran from the start is told apart from what ran once free
 
   // Free: it goes on by itself.
   const freedAt = Date.now()
@@ -232,7 +232,7 @@ test('B1721: a board that starts while its messages and start files are held wai
   const toMain = async () => foldOutbox(await readFile(outbox, 'utf8')).filter(one => one.to === 'Main' && /could not read its messages/.test(one.text ?? ''))
   await until(async () => (await toMain()).length > 0, 'Main\'s one line', 30_000)
   // A few looks later: still one line, and it says how long it took and to tell chat 1.
-  await wait(5000)
+  await wait(5000) // real time on purpose: the board's own looks go on, and Main may get no second line
   const lines = await toMain()
   assert.equal(lines.length, 1, 'Main got exactly one line')
   assert.match(lines[0].text, /outbox\.jsonl, EBUSY/)
@@ -283,7 +283,7 @@ test('B1721 round 2: a board without the loops pays the owed read by its look, a
   clearInterval(beating)
   other.kill()
   await until(async () => (await toMain()).length > 0, "Main's line once it runs the loops", 40_000)
-  await wait(4000)
+  await wait(4000) // real time on purpose: the board's own looks go on, and Main may get no second line
   assert.equal((await toMain()).length, 1)
   assert.match((await toMain())[0].text, /outbox\.jsonl, EBUSY/)
 })
@@ -302,18 +302,18 @@ test('B1721 round 2: a gain of its own (after a failed lock check) keeps a wake 
   // Its saves fail from now (another program may read the file, not replace it), and a new run is heard: in memory only.
   const wakesHeld = await one.holdFor([one.wakesFile], 'Read')
   t.after(() => wakesHeld.free())
-  await wait(1100)
+  await wait(1100) // real time on purpose: the board's own loop gate holds its answer for 1 s
   const secondAt = Date.now()
   assert.equal((await report(2)).status, 200)
-  await wait(2500)
+  await wait(2500) // real time on purpose: the save must be tried and fail, and the file must not change
   assert.equal(await heardOnFile(), first, 'the save failed: the file has the older record')
   // One failed lock check (its heartbeat can't replace the lock), then a gain of its own.
   const lockFile = join(one.project, '.claude', 'sync-loop.json')
   const blip = async () => {
     const lockHeld = await one.holdFor([lockFile], 'Read')
-    await wait(6000)
+    await wait(6000) // real time on purpose: the board's own lock check must run while the lock file is held
     await lockHeld.free()
-    await wait(3000)
+    await wait(3000) // real time on purpose: the board's own loop gate must gain the loops again
   }
   await blip()
   // The file comes free; the next gain saves what it holds first: the newer heard run, never the file's older one put back.
@@ -386,7 +386,7 @@ test('B1862: the keeper starts the board anew while its messages are held: the n
   const said = await post(one.port, '/api/say', { to: 'Main', text: 'Hello' }, headers)
   assert.equal(said.status, 409)
   assert.match(said.text, /can't read its messages: .*outbox\.jsonl, EBUSY/)
-  await wait(2000)
+  await wait(2000) // real time on purpose: nothing may be written while the files are held
   await one.free()
   // Nothing of either board went into the files while they were held (a start that took them as empty would write a new history).
   assert.equal(await readFile(one.history, 'utf8').then(text => text.startsWith(historyBefore)), true, 'the history as it was, at its head')
@@ -394,7 +394,7 @@ test('B1862: the keeper starts the board anew while its messages are held: the n
   await until(async () => (await state()).board.unread.length === 0, 'every file read by the next board', 30_000)
   const toMain = async () => foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Main' && /could not read its messages/.test(word.text ?? ''))
   await until(async () => (await toMain()).length > 0, "Main's line", 30_000)
-  await wait(5000)
+  await wait(5000) // real time on purpose: the board's own looks go on, and Main may get no second line
   assert.equal((await toMain()).length, 1, 'Main got exactly one line for both boards')
   // The gap line once, from when the board last ran (an hour ago): neither board wrote one before it could read.
   const gaps = (await linesOf(one.history)).filter(line => line.gap === true)
@@ -433,7 +433,7 @@ test('B1862: while the read is owed a take, a work call and a click get the reas
     assert.doesNotMatch(got.text, /Another board process/, what)
   }
   // Asked again a while later (the mod repeats its call, the page its click): the same, with the same words.
-  await wait(2000)
+  await wait(2000) // real time on purpose: asked again a while later, nothing may have changed
   for (const [what, ask] of [['take', take], ['work call', note], ['click', click]]) {
     const got = await ask()
     assert.equal(got.status, 409, `${what} again: ${got.text}`)
@@ -473,7 +473,7 @@ test('B1862: while the read is owed a take, a work call and a click get the reas
     return found
   }
   const clickLines = async () => (await readFile(one.clicksFile, 'utf8')).split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line))
-  await wait(2000)
+  await wait(2000) // real time on purpose: a call that ran while owed would have written by now, and none may
   assert.deepEqual(await notesNow(), [], 'no note in the store: the work call did not run while owed')
   assert.deepEqual(JSON.parse(await readFile(requestsFile, 'utf8')), JSON.parse(before.requests), 'no answer of a work call saved')
   assert.deepEqual(await clickLines(), before.clicks.split('\n').filter(line => line.trim() !== '').map(line => JSON.parse(line)), 'no click recorded')

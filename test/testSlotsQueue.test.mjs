@@ -841,7 +841,7 @@ test('a real process that hangs over 5 s before its look: the gate gives its slo
   const took = Date.now()
   await until(() => !existsSync(slotPath(lock, 1)), 'the gate giving its slot back')
   assert.ok(Date.now() - took > 4000, 'after the real take wait, 5 s')
-  await new Promise(resolve => setTimeout(resolve, 6000))
+  await new Promise(resolve => setTimeout(resolve, 6000)) // real time on purpose: past the queue's own 5 s take wait there must be no second try
   assert.equal(takes(), 1, 'one try against that lock, over a whole take wait later too')
   assert.deepEqual(ranOf(notes()), [], 'nobody ran beside the hung run')
   end()
@@ -852,7 +852,7 @@ test('a real process that hangs over 5 s before its look: the gate gives its slo
 
 test('a real process that hangs over 5 s between its last look and its decision: the gate starts nothing beside it; on waking it goes on, and the gate goes after it', { timeout: 60000 }, async () => {
   const { gate, ordinary, notes, takes, end } = await hung('decide', '')
-  await new Promise(resolve => setTimeout(resolve, 7000))
+  await new Promise(resolve => setTimeout(resolve, 7000)) // real time on purpose: past the queue's own 5 s take wait the gate must start nothing
   assert.deepEqual([takes(), ranOf(notes())], [0, []])
   end()
   assert.deepEqual(await Promise.all([gate.done, ordinary.done]), [0, 0])

@@ -18,6 +18,7 @@ import { step, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
 import { browserFolder } from '../tools/evidence.mjs'
+import { waitFor } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -159,11 +160,13 @@ async function shoot(base, file) {
       waiting.set(id, done)
       socket.send(JSON.stringify({ id, method, params }))
     })
+    const isTrue = async expression => (await call('Runtime.evaluate', { expression, returnByValue: true }))?.result?.value === true
     await call('Page.navigate', { url: `${base}/` })
-    await pause(3000)
-    await call('Runtime.evaluate', { expression: "localStorage.setItem('help-seen','yes'); localStorage.setItem('overview-mode','details')" })
+    await waitFor(() => isTrue(`location.origin === '${base}' && document.readyState === 'complete'`), 'the page loaded', 3000)
+    // The mark is gone with this page: what is seen drawn below is the next one.
+    await call('Runtime.evaluate', { expression: "window.isFirstPage = true; localStorage.setItem('help-seen','yes'); localStorage.setItem('overview-mode','details')" })
     await call('Page.navigate', { url: `${base}/` })
-    await pause(6000)
+    await waitFor(() => isTrue("!window.isFirstPage && document.querySelector('#lanes > *') !== null"), 'the lanes drawn', 6000)
     const shot = await call('Page.captureScreenshot', { format: 'png' })
     await mkdir(dirname(file), { recursive: true })
     await writeFile(file, Buffer.from(shot.data, 'base64'))
