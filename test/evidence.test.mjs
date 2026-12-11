@@ -10,7 +10,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
-import test from 'node:test'
+import test, { describe } from 'node:test'
 import { deflateSync } from 'node:zlib'
 
 import { browserArgs, browserEnv, browserFolder, CLEAN_RUN, closeLeft, evidenceHtml, findBrowser, outPath, parseArgs, pngSize, readPoints, renderEvidence, savedLines, shootPage } from '../tools/evidence.mjs'
@@ -46,6 +46,30 @@ function png(width, height, [r, g, b]) {
   ihdr.set([8, 2, 0, 0, 0], 8)
   return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))])
 }
+
+/**
+ * F163b (chat 1, 2026-12-11: the file took 150 s of a gate): the stand-in shots and "it renders" run four at a time, in one group at the
+ * file's end (together). None of them moves TEMP, and each has its own profile and folders, so the sweep of one never meets another's
+ * browser (the sweep's case pins that). The real-browser cases that move TEMP run before them, one at a time.
+ */
+const togetherCases = []
+const together = (name, options, fn) => { togetherCases.push([name, options, fn]) }
+/**
+ * F163b (chat 1's condition 1): a try meant to stall gets the short deadline; a try that must succeed keeps a load-safe one, so a gate on a
+ * busy PC never turns it red.
+ */
+const STALL_MS = 1500
+const LOAD_SAFE_MS = 15_000
+/**
+ * Shot options with a deadline of its own for each try, `[first, second]`: shootPage hands the same options to its second try, and each try
+ * (shootOnce) reads timeoutMs once.
+ */
+const perTry = (options, [first, second = first]) => {
+  let tries = 0
+  return Object.defineProperty({ ...options }, 'timeoutMs', { enumerable: true, get: () => (tries++ === 0 ? first : second) })
+}
+/** The shot folders of these profiles (each profile lies in its shot's folder), and whether they are gone. */
+const foldersGone = profiles => profiles.every(profile => !existsSync(dirname(profile)))
 
 test('the arguments name the pictures, the points, the score and where it goes', () => {
   const args = parseArgs(['--reference', 'ref.png', '--result', 'res.png', '--points', 'p.json', '--score', '63', '--target', '75', '--step', 'B314', '--title', 'Fight Bats', '--out', 'x.png'])
@@ -115,7 +139,7 @@ test('B569: Before | After: both pictures, labelled, no points; the ticked list 
 
 const browser = findBrowser()
 
-test('it renders: reference left, result right at the same height, never above the result\'s own size, ticks below', { skip: browser === null && 'no Edge or Chrome on this PC' }, async () => {
+together('it renders: reference left, result right at the same height, never above the result\'s own size, ticks below', { skip: browser === null && 'no Edge or Chrome on this PC' }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'evidence-render-'))
   try {
     await writeFile(join(dir, 'ref.png'), png(400, 300, [200, 30, 30]))
@@ -176,23 +200,6 @@ test('B369: a point only the person can judge is marked ask: its own colour, "fo
 test('F153: the browser\'s temporary folder is inside the shot\'s own folder', () => {
   const env = browserEnv(join('W', 'board-evidence-x'), { PATH: 'p', TEMP: 'T', TMP: 'T' })
   assert.deepEqual(env, { PATH: 'p', TEMP: join('W', 'board-evidence-x', 'tmp'), TMP: join('W', 'board-evidence-x', 'tmp'), TMPDIR: join('W', 'board-evidence-x', 'tmp') })
-})
-
-test('F153: a shot leaves no browser files in the temporary folder it was started under', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
-  const temp = await browserTemp(t, 'f153-shot-')
-  const keep = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR }
-  t.after(() => {
-    for (const [key, value] of Object.entries(keep)) {
-      if (value === undefined) delete process.env[key]
-      else process.env[key] = value
-    }
-  })
-  process.env.TEMP = process.env.TMP = process.env.TMPDIR = temp
-  const out = join(temp, 'shot.png')
-  // The browser leaves its packages (Cr24 .tmp), cv_debug.log, Importer_* and BITS folders only a second or more after it starts: wait 2 s.
-  await shootPage({ browser, html: '<p>F153</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 2000))', out })
-  assert.ok((await readFile(out)).length > 0)
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'no Cr24 .tmp packages, logs or Importer/BITS folders, no board-evidence- folder')
 })
 
 /** F149b: TEMP, TMP and TMPDIR pointed at `temp` for one test, and put back after it. */
@@ -276,7 +283,9 @@ const within = (promise, ms) => {
   return Promise.race([promise.then(() => null, error => error), new Promise(done => { timer = setTimeout(done, ms, 'no end') })]).finally(() => clearTimeout(timer))
 }
 
-test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
+// F163b: the one real-browser shot with a stand-in start before it; it also holds F153's and F149b review 5's checks: the shot leaves nothing
+// in the TEMP it was started under, and no browser (a stall's clean-up is pinned on the stand-ins).
+test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended; F153: nothing left in TEMP, no browser left', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
   const temp = await browserTemp(t, 'f149b-start-')
   tempFor(t, temp)
   const profiles = []
@@ -291,40 +300,35 @@ test('F149b (chat 4\'s finding): a start that fails is tried once more in a fres
   const out = join(temp, 'shot.png')
   // The page keeps the shot's own 60 s: under a gate's load (B1880's, 2026-12-11 09:14) a real browser's page overran a 12 s budget, and
   // F160's second try made a third start. The budget's start is pinned on the stand-in (F163, 11).
-  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: '({ width: 200, height: 100 })', out, launch, startTries: 32 })
+  // F153: the browser leaves its packages (Cr24 .tmp), cv_debug.log, Importer_* and BITS folders only a second or more after it starts: the
+  // page takes 2 s.
+  const shot = await shootPage({ browser, html: '<p>F149b</p>', layoutScript: 'new Promise(done => setTimeout(() => done({ width: 200, height: 100 }), 2000))', out, launch, startTries: 32 })
   assert.deepEqual(shot.layout, { width: 200, height: 100 })
+  assert.ok((await readFile(out)).length > 0)
   assert.equal(shot.retried, undefined)
   assert.equal(profiles.length, 2)
   assert.notEqual(dirname(profiles[0]), dirname(profiles[1]), 'a fresh folder')
   assert.equal(alive(first), false, 'the first start was ended')
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'both folders gone')
-})
-
-test('F149b review 5: a page past its budget ends the shot with why', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 90_000 }, async t => {
-  const temp = await browserTemp(t, 'f149b-late-')
-  tempFor(t, temp)
-  await assert.rejects(shootPage({ browser, html: '<p>late</p>', layoutScript: 'new Promise(() => {})', out: join(temp, 'late.png'), timeoutMs: 3000 }), /took too long/)
-  // F163 (chat 1, b): past the deadline the browser is still ended (a stand-in in 'small 2' pins the same on a frozen one).
   assert.equal(await until(async () => (await marked(temp)) === 0, 4), true, 'no browser left')
-  assert.deepEqual(await readdir(temp), [])
+  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'no Cr24 .tmp packages, logs or Importer/BITS folders, no shot folder')
 })
 
-test('F149b: a start that fails twice says so', { timeout: 60_000 }, async t => {
+together('F149b: a start that fails twice says so', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f149b-fail-')
-  tempFor(t, temp)
-  let starts = 0
+  const profiles = []
   const launch = (program, args, options) => {
-    starts += 1
+    profiles.push(args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length))
     return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
   }
   await assert.rejects(shootPage({ browser: 'no-browser', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 2 }), /The browser did not start\./)
-  assert.equal(starts, 2)
+  assert.equal(profiles.length, 2)
+  assert.ok(foldersGone(profiles), 'both folders gone')
   assert.deepEqual(await readdir(temp), [])
 })
 
-test('F149b review 3: a DevTools upgrade that never answers ends within the start\'s bound, "No DevTools connection."', { timeout: 60_000 }, async t => {
+together('F149b review 3: a DevTools upgrade that never answers ends within the start\'s bound, "No DevTools connection."', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f149b-shake-')
-  tempFor(t, temp)
+  const profiles = []
   // A browser stand-in: /json names a page whose upgrade is taken and never answered (the case a stalled Edge leaves on Node 24).
   const sockets = []
   const server = createServer((request, response) => {
@@ -339,14 +343,17 @@ test('F149b review 3: a DevTools upgrade that never answers ends within the star
   })
   const launch = (program, args, options) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
+    profiles.push(profile)
     mkdirSync(profile, { recursive: true })
     writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
     return spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
   }
   const began = Date.now()
-  await assert.rejects(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 8 }), /No DevTools connection\./)
+  // The start's bound: 4 tries, 1 s.
+  await assert.rejects(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 4 }), /No DevTools connection\./)
   assert.ok(Date.now() - began < 20_000, `took ${Date.now() - began} ms`)
   assert.equal(sockets.length, 1, 'the upgrade reached the stand-in')
+  assert.ok(foldersGone(profiles), 'its folder gone')
   assert.deepEqual(await readdir(temp), [])
 })
 
@@ -356,11 +363,12 @@ test('F149b review 3: a DevTools upgrade that never answers ends within the star
  * 'close' (the connection ends), `{ devtoolsError }` (DevTools' own error answer) or, for Page.navigate, 'no load' (answered, but no
  * Page.loadEventFired). F163: `ignoreClose` never answers a close frame (a frozen browser); a launch's sockets end when its process
  * does, as a real browser's do; `grandchild` `{ mark, ranFile }`: each launch starts a child of its own with that mark and no profile,
- * which writes `ranFile` once it runs. An answer may be a promise. `atLaunch`: at each launch after
+ * which writes `ranFile` once it runs. F163b: asked to close (Browser.close), a launch's process ends by itself `exitAfterClose` ms later, as a
+ * browser does (null: never, a browser whose close hangs); after a stall nothing asks it, and it runs until it is ended. An answer may be a promise. `atLaunch`: at each launch after
  * the first, whether the browser before still ran and its folder was still there. A stand-in is killed or counted as running only while
  * node has seen no end of it (F160 review, 1): its pid, once it ended, may be another process's.
  */
-const standIn = async (t, answer, { ignoreClose = false, grandchild = null } = {}) => {
+const standIn = async (t, answer, { ignoreClose = false, grandchild = null, exitAfterClose = 0 } = {}) => {
   const children = []
   const profiles = []
   const atLaunch = []
@@ -416,6 +424,8 @@ const standIn = async (t, answer, { ignoreClose = false, grandchild = null } = {
         const what = answer(launch, method)
         if (typeof what?.then === 'function') what.then(reply)
         else reply(what)
+        // F163b: asked to close, the browser ends by itself, as a real one does (`exitAfterClose` ms later).
+        if (method === 'Browser.close' && exitAfterClose !== null) setTimeout(() => { const child = children[launch - 1]; if (child !== undefined && alive(child)) child.kill() }, exitAfterClose)
       }
     })
   })
@@ -451,27 +461,25 @@ const answers = (capture, evaluate = { result: { value: { width: 2, height: 2 } 
   method === 'Page.captureScreenshot' ? capture(launch) : method === 'Runtime.evaluate' ? evaluate : {}
 const picture = { data: png(2, 2, [0, 0, 0]).toString('base64') }
 
-test('F160: a shot whose screenshot gets no answer within its own limit starts over once, the first browser ended and its folder gone before the second starts', { timeout: 60_000 }, async t => {
+together('F160: a shot whose screenshot gets no answer within its own limit starts over once, the first browser ended and its folder gone before the second starts', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-again-')
-  tempFor(t, temp)
   // 2026-12-10 11:31 and 16:03: under a gate's load the second shot of "it renders" got no screenshot answer until its 60 s ran out.
-  // The stand-in's limit is 5 s: room for its own calls on a loaded PC.
+  // The stalled try has the short deadline; the second, which must succeed, a load-safe one (F163b).
   const stand = await standIn(t, answers(launch => (launch === 1 ? 'hang' : picture)))
   const out = join(temp, 'shot.png')
-  const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out, launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const shot = await shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out, launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
   assert.deepEqual(shot.layout, { width: 2, height: 2 })
-  assert.equal(shot.retried, 'a second try ran after the first: No picture: Page.captureScreenshot took too long: no answer within the shot\'s 5 s.', 'the first stall stays in the answer (F160 review, 3)')
+  assert.equal(shot.retried, 'a second try ran after the first: No picture: Page.captureScreenshot took too long: no answer within the shot\'s 1.5 s.', 'the first stall stays in the answer (F160 review, 3)')
   assert.equal(stand.profiles.length, 2, 'one more shot')
   assert.notEqual(dirname(stand.profiles[0]), dirname(stand.profiles[1]), 'in a fresh folder')
   assert.deepEqual(stand.atLaunch, [{ ran: false, folder: false }], 'the first browser was ended and its folder removed before the second started')
   assert.deepEqual(pngSize(await readFile(out)), { width: 2, height: 2 })
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'both folders gone')
+  assert.ok(foldersGone(stand.profiles), 'both folders gone')
 })
 
-test('F160: a second stall names the call that got no answer; a page that cannot be laid out, or a browser that closes the connection, is not tried again', { timeout: 60_000 }, async t => {
+together('F160: a second stall names the call that got no answer; a page that cannot be laid out, or a browser that closes the connection, is not tried again', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-named-')
-  tempFor(t, temp)
-  const shoot = stand => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'x.png'), launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const shoot = (stand, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'x.png'), launch: stand.launch, startTries: 8 }, deadlines))
   let resizes = 0
   const [twice, broken, closing, between, slowPage] = await Promise.all([
     standIn(t, answers(() => 'hang')),
@@ -483,36 +491,35 @@ test('F160: a second stall names the call that got no answer; a page that cannot
     standIn(t, (launch, method) => (method === 'Runtime.evaluate' && launch === 1 ? 'hang' : answers(() => picture)(launch, method))),
   ])
   await Promise.all([
-    assert.rejects(shoot(twice), /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\. \(a second try ran after the first: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\.\)$/m),
-    assert.rejects(shoot(broken), /The page could not be laid out: boom/),
-    assert.rejects(shoot(closing), /No picture: The browser closed the connection while Page\.captureScreenshot waited\./),
-    assert.rejects(shoot(between), /No picture: The browser closed the connection while Emulation\.setDeviceMetricsOverride waited\./),
-    shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'slow', 'y.png'), launch: slowPage.launch, timeoutMs: 5000, startTries: 8 }),
+    assert.rejects(shoot(twice, [STALL_MS]), /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\. \(a second try ran after the first: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\.\)$/m),
+    assert.rejects(shoot(broken, [LOAD_SAFE_MS]), /The page could not be laid out: boom/),
+    assert.rejects(shoot(closing, [LOAD_SAFE_MS]), /No picture: The browser closed the connection while Page\.captureScreenshot waited\./),
+    assert.rejects(shoot(between, [LOAD_SAFE_MS]), /No picture: The browser closed the connection while Emulation\.setDeviceMetricsOverride waited\./),
+    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'slow', 'y.png'), launch: slowPage.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS])),
   ])
   assert.equal(twice.profiles.length, 2, 'a stall is tried once more, and only once')
   assert.equal(broken.profiles.length, 1, 'a page that fails is not tried again')
   assert.equal(closing.profiles.length, 1, 'a browser that went away is not tried again')
   assert.equal(between.profiles.length, 1)
   assert.equal(slowPage.profiles.length, 2, 'a layout past the limit is tried once more')
-  assert.deepEqual(await readdir(temp), ['slow'], 'no browser folder left')
+  assert.ok(foldersGone([twice, broken, closing, between, slowPage].flatMap(stand => stand.profiles)), 'no browser folder left')
 })
 
-test('F160 review, 2: a page whose load never comes is a stall too: tried once more, and named Page.load', { timeout: 60_000 }, async t => {
+together('F160 review, 2: a page whose load never comes is a stall too: tried once more, and named Page.load', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-load-')
-  tempFor(t, temp)
-  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const shoot = (stand, name, deadlines) => shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, startTries: 8 }, deadlines))
   const withhold = when => (launch, method) => (method === 'Page.navigate' && when(launch) ? 'no load' : answers(() => picture)(launch, method))
   const [once, never] = await Promise.all([standIn(t, withhold(launch => launch === 1)), standIn(t, withhold(() => true))])
   const [shot] = await Promise.all([
-    shoot(once, 'once.png'),
-    assert.rejects(shoot(never, 'never.png'), /^Error: Page\.load took too long: no answer within the shot's 5 s\. \(a second try ran after the first: Page\.load took too long: no answer within the shot's 5 s\.\)$/m),
+    shoot(once, 'once.png', [STALL_MS, LOAD_SAFE_MS]),
+    assert.rejects(shoot(never, 'never.png', [STALL_MS]), /^Error: Page\.load took too long: no answer within the shot's 1\.5 s\. \(a second try ran after the first: Page\.load took too long: no answer within the shot's 1\.5 s\.\)$/m),
   ])
   assert.deepEqual(pngSize(await readFile(join(temp, 'once.png'))), { width: 2, height: 2 })
   assert.match(shot.retried, /^a second try ran after the first: Page\.load took too long/)
   assert.equal(once.profiles.length, 2, 'a load past the limit is tried once more')
   assert.deepEqual(once.atLaunch, [{ ran: false, folder: false }])
   assert.equal(never.profiles.length, 2, 'and only once')
-  assert.deepEqual((await readdir(temp)).sort(), ['once.png'], 'no browser folder left')
+  assert.ok(foldersGone([...once.profiles, ...never.profiles]), 'no browser folder left')
 })
 
 test('F160 review, 4: what is left of a browser is ended through the runner with a limit on each call, never one without', async () => {
@@ -545,22 +552,25 @@ test('F160 review, 4: what is left of a browser is ended through the runner with
   assert.equal(await closeLeft(child, 'C:/nowhere/profile', answering(done(0), { code: null, stdout: '', stderr: '', error: 'spawn powershell ENOENT' })), 'the profile\'s sweep did not run: spawn powershell ENOENT')
 })
 
-test('F160 delta check (chat 1): a stall or a failed start whose clean-up did not finish is not tried again, and says why', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only', timeout: 60_000 }, async t => {
+together('F160 delta check (chat 1): a stall or a failed start whose clean-up did not finish is not tried again, and says why', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only', timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f160-left-')
-  tempFor(t, temp)
   const cutRun = async () => ({ code: null, stdout: '', stderr: '', error: 'timeout' })
   const busy = async () => { throw Object.assign(new Error('EBUSY: resource busy or locked'), { code: 'EBUSY' }) }
-  const shoot = (stand, name, more) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: 5000, startTries: 8, ...more })
+  const shoot = (stand, name, more) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: STALL_MS, startTries: 8, ...more })
   const [cut, locked] = await Promise.all([standIn(t, answers(() => 'hang')), standIn(t, answers(() => 'hang'))])
   // A start that never comes up, its taskkill cut by the limit.
   const notUp = []
+  const notUpProfiles = []
   t.after(() => { for (const child of notUp) if (alive(child)) spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { stdio: 'ignore', windowsHide: true }) })
+  // What the cut clean-ups left: the test removes it (after the line above has ended what ran in it).
+  t.after(async () => { for (const profile of [...cut.profiles, ...locked.profiles, ...notUpProfiles]) await rm(dirname(profile), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }) })
   const silent = (program, args, options) => {
+    notUpProfiles.push(args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length))
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
     notUp.push(child)
     return child
   }
-  const stalled = /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 5 s\. /
+  const stalled = /^Error: No picture: Page\.captureScreenshot took too long: no answer within the shot's 1\.5 s\. /
   await Promise.all([
     assert.rejects(shoot(cut, 'cut.png', { run: cutRun }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: taskkill got no answer within 20 s; no second try ran)')),
     assert.rejects(shoot(locked, 'locked.png', { remove: busy }), error => stalled.test(String(error)) && error.message.endsWith('(the clean-up did not finish: its folder is still there (EBUSY); no second try ran)')),
@@ -569,29 +579,25 @@ test('F160 delta check (chat 1): a stall or a failed start whose clean-up did no
   assert.equal(cut.profiles.length, 1, 'one start: the stalled browser may still run')
   assert.equal(locked.profiles.length, 1, 'one start: its folder is still there')
   assert.equal(notUp.length, 1, 'one start: the first may still run')
-  // What the cut clean-ups left: the test ends it (t.after) and removes it.
-  for (const name of await readdir(temp)) await rm(join(temp, name), { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
 })
 
-test('F163 (F160 review, small 2): the shot\'s deadline settles the shot itself, also when the browser ignores the close frame; the browser is still ended and its folder removed', { timeout: 60_000 }, async t => {
+together('F163 (F160 review, small 2): the shot\'s deadline settles the shot itself, also when the browser ignores the close frame; the browser is still ended and its folder removed', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f163-deadline-')
-  tempFor(t, temp)
   // Node's WebSocket waits for the peer's close frame for as long as the connection lasts (probed, 2026-12-10: still CLOSING after 12 s), so a
   // frozen browser's connection ends only with the browser: closeLeft. The stand-in's sockets end with its process, as a browser's do.
   const stand = await standIn(t, answers(launch => (launch === 1 ? 'hang' : picture)), { ignoreClose: true })
-  const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const shot = await shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, startTries: 8 }, [STALL_MS, LOAD_SAFE_MS]))
   assert.match(shot.retried, /^a second try ran after the first: No picture: Page\.captureScreenshot took too long/)
   assert.equal(stand.profiles.length, 2)
   assert.deepEqual(stand.atLaunch, [{ ran: false, folder: false }], 'the first browser ended and its folder gone before the second started')
   await until(async () => stand.children.every(child => !alive(child)), 40)
   assert.deepEqual(stand.children.map(alive), [false, false], 'no browser left')
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [], 'both folders gone')
+  assert.ok(foldersGone(stand.profiles), 'both folders gone')
 })
 
-test('F163 (small 3): a DevTools error answer or a screenshot with no data ends the shot with why, and is not tried again', { timeout: 60_000 }, async t => {
+together('F163 (small 3): a DevTools error answer or a screenshot with no data ends the shot with why, and is not tried again', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f163-answers-')
-  tempFor(t, temp)
-  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: 5000, startTries: 8 })
+  const shoot = (stand, name) => shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, name), launch: stand.launch, timeoutMs: LOAD_SAFE_MS, startTries: 8 })
   const [refused, empty, unlaid] = await Promise.all([
     standIn(t, answers(() => ({ devtoolsError: { code: -32000, message: 'Unable to capture screenshot' } }))),
     standIn(t, answers(() => ({}))),
@@ -603,26 +609,27 @@ test('F163 (small 3): a DevTools error answer or a screenshot with no data ends 
     assert.rejects(shoot(unlaid, 'c.png'), /^Error: The page could not be laid out: Execution context was destroyed\.$/m),
   ])
   assert.deepEqual([refused, empty, unlaid].map(stand => stand.profiles.length), [1, 1, 1], 'none is tried again')
-  assert.deepEqual(await readdir(temp), [])
+  assert.ok(foldersGone([refused, empty, unlaid].flatMap(stand => stand.profiles)), 'no browser folder left')
 })
 
-test('F163 (small 4): the browser\'s whole tree is ended, also a child of it that holds no profile', { skip: process.platform !== 'win32' && 'taskkill /T is Windows only', timeout: 60_000 }, async t => {
+together('F163 (small 4): the browser\'s whole tree is ended, also a child of it that holds no profile', { skip: process.platform !== 'win32' && 'taskkill /T is Windows only', timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f163-tree-')
-  tempFor(t, temp)
   // The mark is this run's own (its temp folder's name and this pid): no other process on the PC can match it (chat 1's condition a).
   const mark = `f163-grandchild-${basename(temp)}-${process.pid}`
   const ranFile = join(temp, 'grandchild.ran')
-  // The screenshot is answered once the browser's child runs, so the shot ends with that child alive.
-  const stand = await standIn(t, answers(async () => (await until(async () => existsSync(ranFile) || null, 80)) && picture), { grandchild: { mark, ranFile } })
+  // The screenshot is answered once the browser's child runs, so the shot ends with that child alive. F163b: the browser does not end on
+  // Browser.close (a close that hangs), so after its 2 s the shot ends it, and its whole tree with it (a browser that closes ends its own).
+  const stand = await standIn(t, answers(async () => (await until(async () => existsSync(ranFile) || null, 80)) && picture), { grandchild: { mark, ranFile }, exitAfterClose: null })
   await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch: stand.launch, timeoutMs: 25_000, startTries: 8 })
   assert.ok(existsSync(ranFile), 'the stand-in browser\'s child ran')
   assert.equal(stand.profiles.length, 1)
   assert.equal(await marked(mark), 0, 'the browser\'s child is gone with it')
+  assert.ok(foldersGone(stand.profiles), 'its folder gone')
 })
 
-test('F163 (small 6): a /json that never answers ends within the start\'s bound, "The browser has no page."', { timeout: 60_000 }, async t => {
+together('F163 (small 6): a /json that never answers ends within the start\'s bound, "The browser has no page."', { timeout: 60_000 }, async t => {
   const temp = await tempDir(t, 'f163-json-')
-  tempFor(t, temp)
+  const profiles = []
   const held = []
   const server = createServer((request, response) => held.push(response))
   await new Promise(done => server.listen(0, '127.0.0.1', done))
@@ -635,21 +642,23 @@ test('F163 (small 6): a /json that never answers ends within the start\'s bound,
   })
   const launch = (program, args, options) => {
     const profile = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
+    profiles.push(profile)
     mkdirSync(profile, { recursive: true })
     writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
     const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
     children.push(child)
     return child
   }
-  // The test's own bound (within): 2 s of /json, then the clean-up; a /json without its bound fails here, not by node's timeout.
-  const ended = await within(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 8 }), 15_000)
+  // The test's own bound (within): 1 s of /json (4 tries), then the clean-up; a /json without its bound fails here, not by node's timeout.
+  const ended = await within(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 4 }), 15_000)
   assert.notEqual(ended, 'no end', 'the shot ended within 15 s')
   assert.match(String(ended), /^Error: The browser has no page\.$/m)
   assert.ok(held.length >= 1, 'the /json request reached the stand-in')
+  assert.ok(foldersGone(profiles), 'its folder gone')
   assert.deepEqual(await readdir(temp), [])
 })
 
-test('F163 (smalls 1 and 9): the sweep ends what is left of a profile, its path quoted or not, through the default runner (runHere)', { skip: process.platform !== 'win32' && 'the sweep is Windows only', timeout: 60_000 }, async t => {
+together('F163 (smalls 1 and 9): the sweep ends what is left of a profile, its path quoted or not, through the default runner (runHere); F163b: never another case\'s', { skip: process.platform !== 'win32' && 'the sweep is Windows only', timeout: 60_000 }, async t => {
   assert.equal(CLEAN_RUN, runHere, 'closeLeft\'s and shootPage\'s default runner is runHere, with its limits off the loop')
   const temp = await tempDir(t, 'f163-sweep-')
   // The profile lies in this run's own temp folder: no other process on the PC holds its path (chat 1's condition a).
@@ -663,10 +672,16 @@ test('F163 (smalls 1 and 9): the sweep ends what is left of a profile, its path 
   }
   leftover(`--user-data-dir="${profile}"`)
   leftover(`--user-data-dir=${profile}`)
-  assert.equal(await until(async () => (await marked(profile)) === 2 || null, 40), true, 'both leftovers run')
+  // F163b (chat 1's condition 2): the cases run four at a time, each with a shot folder of its own (browserFolder). Another case's browser,
+  // its profile in a folder beside this one, quoted and not, is never the sweep's.
+  const { work, profile: other } = await browserFolder('f163b-other-')
+  t.after(() => rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  leftover(`--user-data-dir="${other}"`)
+  leftover(`--user-data-dir=${other}`)
+  assert.equal(await until(async () => (await marked(profile)) === 2 && (await marked(other)) === 2 || null, 40), true, 'the four run')
   assert.equal(await closeLeft({ pid: 4242, exitCode: 0, signalCode: null }, profile), null, 'the sweep finished')
-  await until(async () => orphans.every(child => !alive(child)) || null, 40)
-  assert.deepEqual(orphans.map(alive), [false, false], 'quoted and unquoted, both ended')
+  await until(async () => orphans.slice(0, 2).every(child => !alive(child)) || null, 40)
+  assert.deepEqual(orphans.map(alive), [false, false, true, true], 'quoted and unquoted, both ended; the other case\'s two still run')
 })
 
 test('F163 (small 7): closeLeft waits for each of its calls: the sweep only after the taskkill answered, its answer only after the sweep\'s', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only' }, async () => {
@@ -692,26 +707,61 @@ test('F163 (small 10): the command\'s lines say where the picture is, and that a
   assert.deepEqual(savedLines({ ...done, retried: 'a second try ran after the first: Page.load took too long' }), ['saved C:/x/shot.png (20x10)', 'a second try ran after the first: Page.load took too long'])
 })
 
-test('F163 (11, F149b): the page\'s budget starts at the DevTools connection: a start that lost 10 s leaves a 5 s page its whole 14 s', { timeout: 90_000 }, async t => {
+together('F163 (11, F149b): the page\'s budget starts at the DevTools connection: a start that lost 7 s leaves a 0.5 s page its whole 5.5 s', { timeout: 90_000 }, async t => {
   const temp = await tempDir(t, 'f163-budget-')
-  tempFor(t, temp)
-  // The stand-in's page takes its 5 s and little else (a real browser's overran 12 s under a gate's load, B1880): only a budget that
-  // started before the connection (10 s lost, then 5 s) runs out.
+  // The stand-in's page takes its 0.5 s and little else (a real browser's overran 12 s under a gate's load, B1880): only a budget that
+  // started before the connection (7 s lost, then 0.5 s) runs out. F163b: 5 s to spare on the real code, as the 5 s deadlines had.
   const settled = answers(() => picture)
   const stand = await standIn(t, (launch, method) => (method === 'Runtime.evaluate'
-    ? new Promise(done => setTimeout(() => done({ result: { value: { width: 2, height: 2 } } }), 5000))
+    ? new Promise(done => setTimeout(() => done({ result: { value: { width: 2, height: 2 } } }), 500))
     : settled(launch, method)))
-  // The first start never comes up (a process that writes no DevToolsActivePort); the second is the stand-in browser.
+  // The first start never comes up (a process that writes no DevToolsActivePort: 28 tries, 7 s); the second is the stand-in browser.
   let first = null
+  let firstProfile = null
   t.after(() => { if (first !== null && alive(first)) spawnSync('taskkill', ['/F', '/T', '/PID', String(first.pid)], { stdio: 'ignore', windowsHide: true }) })
   const launch = (program, args, options) => {
     if (first !== null) return stand.launch(program, args, options)
+    firstProfile = args.find(arg => arg.startsWith('--user-data-dir=')).slice('--user-data-dir='.length)
     first = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], options)
     return first
   }
-  const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch, timeoutMs: 14_000, startTries: 40 })
+  const shot = await shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'shot.png'), launch, timeoutMs: 5500, startTries: 28 })
   assert.equal(shot.retried, undefined, 'no second try: the page had its whole budget')
   assert.equal(stand.profiles.length, 1, 'two starts in all: the one that failed and the stand-in')
   assert.equal(alive(first), false, 'the first start was ended')
-  assert.deepEqual((await readdir(temp)).filter(name => name !== 'shot.png'), [])
+  assert.ok(foldersGone([firstProfile, ...stand.profiles]), 'both folders gone')
+})
+
+together('F163b (chat 1): a browser asked to close is given time to end by itself; after a stall it is ended at once', { skip: process.platform !== 'win32' && 'taskkill and the sweep are Windows only', timeout: 60_000 }, async t => {
+  const temp = await tempDir(t, 'f163b-close-')
+  // What closeLeft's runner was asked, and when (the real runner does the work).
+  const recorder = () => {
+    const calls = []
+    return { calls, run: (file, args, options) => { calls.push({ file, at: Date.now() }); return runHere(file, args, options) } }
+  }
+  const [stalls, closes] = [recorder(), recorder()]
+  const asked = []
+  const [stalled, closer] = await Promise.all([
+    standIn(t, answers(launch => (launch === 1 ? (asked.push(Date.now()), 'hang') : picture))),
+    // It ends 300 ms after Browser.close, well inside the 2 s the shot gives it.
+    standIn(t, answers(() => picture), { exitAfterClose: 300 }),
+  ])
+  await Promise.all([
+    shootPage(perTry({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'a.png'), launch: stalled.launch, startTries: 8, run: stalls.run }, [STALL_MS, LOAD_SAFE_MS])),
+    shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 2, height: 2 })', out: join(temp, 'b.png'), launch: closer.launch, timeoutMs: LOAD_SAFE_MS, startTries: 8, run: closes.run }),
+  ])
+  // The stall's deadline runs out STALL_MS after the connection, a moment before its screenshot was asked; nothing asked that browser to
+  // close, so its taskkill follows at once (a wait for it to end by itself would add 2 s).
+  const kill = stalls.calls.find(call => call.file === 'taskkill')
+  assert.ok(kill !== undefined, 'the stalled browser was ended')
+  assert.ok(kill.at - (asked[0] + STALL_MS) < 1000, `the stalled browser's taskkill came ${kill.at - (asked[0] + STALL_MS)} ms after its deadline`)
+  // Asked to close, the browser ended by itself: no taskkill, only the profile's sweep.
+  assert.deepEqual(closes.calls.map(call => call.file), ['powershell'], 'no taskkill for a browser that ended by itself')
+  assert.equal(alive(closer.children[0]), false)
+  assert.ok(foldersGone([...stalled.profiles, ...closer.profiles]), 'the folders gone')
+})
+
+// F163b: no word of the tests' name patterns (F149b, F16x) in the group's own name, so a pattern picks its cases, not the whole group.
+describe('the stand-in shots and "it renders", four at a time', { concurrency: 4 }, () => {
+  for (const [name, options, fn] of togetherCases) test(name, options, fn)
 })
