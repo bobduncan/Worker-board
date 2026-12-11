@@ -1058,6 +1058,8 @@ async function main(args) {
     const end = stalls.begin('request', words)
     return {
       by: name => end.as(words = what(chat = name)),
+      // B1891: the chat the call is from (null before it was known), for the hearing log's held calls: a popup ask is tied to its own chat's call.
+      chat: () => chat,
       done: () => {
         end()
         const answered = clock()
@@ -4894,8 +4896,6 @@ async function main(args) {
         return kept
       }
       const stall = callStall(asked.action, session, request)
-      // B1891: the chat the call is from, for the hearing log's held calls (a popup ask is tied to its own chat's call).
-      let callChat = null
       trace?.mark('begin')
       const rebuildsAt = rebuilds
       // B736 (X89): a call answered after its mod gave up on it is counted for the rule board-slow.
@@ -4910,7 +4910,6 @@ async function main(args) {
         const state = fresh.state
         if (!checked.ok) return checked
         stall.by(checked.chat)
-        callChat = checked.chat
         trace?.set({ chat: String(checked.chat).slice(0, 80) })
         if (asked.action === 'save-log') return await requests.answer(session, request, () => saveLog(asked, checked, state))
         if (isReadAction(asked.action)) return await bridgeWorkOnce(asked, checked, trace)
@@ -4919,7 +4918,7 @@ async function main(args) {
         stall.done()
         // B1767 (X93 after Resume all): whether the call was held in its chat's own process (callTrace.mjs heldInChat: all its time before the
         // board took it, while the board took another chat's calls at once and its loop ran free); the hearing log counts no such call late.
-        hearing?.answered(request, clock(), { held: trace?.held?.() ?? null, chat: callChat })
+        hearing?.answered(request, clock(), { held: trace?.held?.() ?? null, chat: stall.chat() })
         // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
         // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
