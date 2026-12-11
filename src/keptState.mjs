@@ -17,7 +17,7 @@
  * `next` waiting 3 to 9 s for a whole rebuild after a write): its answer carries the recap rows' words of the step (`rowWordsBlock`),
  * which a verdict just written must reach (the verifier of 2026-11-11), so a `next` answered from the kept state reads the recap rows
  * itself (server.mjs `workCtx`, sources.mjs `recapRowsNow`); its wait words of the lines (the ready list's held steps, the recap waits)
- * lag as list's do. Not `take`: its own path reads the state anew anyway. Everything else (ask, new, refine, refined, answer, withdraw, words, pause-state while pausing or resuming (B1139: kept-safe while the store's pause is running), pause, resumed, drop,
+ * lag as list's do. Not `take`: its own path reads the state anew anyway. Everything else (ask, new, refine, refined, answer, withdraw, words, the main chat's pause-state while resuming (B1139, B1767: every other pause-state is kept-safe, `pauseReadsLanes`), pause, resumed, drop,
  * close, checked, ...) reads the goal map, the recaps, the ready list or the lanes and waits for a fresh state when a write came
  * since the last read.
  */
@@ -38,21 +38,31 @@ export function keptStateWhy({ last, now, chat = null, action = null, of = null,
   if (last === null || last === undefined || typeof last !== 'object') return 'none'
   if (!Number.isFinite(last.readAt) || !Number.isFinite(now) || now - last.readAt > maxMs) return 'old'
   if (chat !== null && chat !== undefined && roleOf(last, chat) === null) return 'unknown'
-  if (dirty === true && readsStoreFacts(action, of, forYou, pause)) return 'dirty'
+  const role = chat === null || chat === undefined ? null : roleOf(last, chat)
+  if (dirty === true && readsStoreFacts(action, of, forYou, pause, role)) return 'dirty'
   return 'kept'
 }
 
 /**
  * Whether the action's answer reads a store-derived fact of the state: not a safe action; a note only when it is of a goal (G<n>);
- * a turn-ended only with a For you block (`forYou`).
+ * a turn-ended only with a For you block (`forYou`); a pause-state only where it reads lanes (`pauseReadsLanes`).
  */
-export function readsStoreFacts(action, of = null, forYou = false, pause = null) {
+export function readsStoreFacts(action, of = null, forYou = false, pause = null, role = null) {
   if (action === 'note') return /^G\d+$/i.test(String(of ?? '').trim())
-  // B1139 (X93, chat 1's condition): pause-state reads the pause from the store itself (fresh) and only the lanes from the state. While
-  // the store's pause is running (or there is none) the lanes drive nothing it answers: the mods' running-state polls answer from the
-  // kept state even after a write. While pausing or resuming the lanes drive the not-started list (the banner, whom Main wakes): after
-  // a write the state is read fresh then; a clean kept state still serves (a few seconds old on the live board, as before B1139).
-  if (action === 'pause-state') return !(pause === null || pause === undefined || pause === 'running')
+  if (action === 'pause-state') return pauseReadsLanes(pause, role)
   if (action === 'turn-ended') return forYou === true
   return !KEPT_SAFE_ACTIONS.has(String(action ?? ''))
+}
+
+/**
+ * B1139 (X93, chat 1's condition), B1767 (X93 after Resume all, 2026-12-05): pause-state reads the pause from the store itself (fresh)
+ * and from the state only the lanes, and only for the main chat's resume list (work/pause.mjs `pauseAnswer`: `resumeList` is empty
+ * unless the store's pause is resuming and the chat is main; a hold, `mustStop` and the state come from the store). So only the main
+ * chat's pause-state while resuming, or while `pause.json` can't be read now (Windows holds it: it may be resuming), reads the state
+ * fresh after a write; every other chat's, and main's while running, pausing or with no pause, answers from the kept state. On
+ * 2026-12-05 three workers' pause-state waited 4.8 s each for a build while every chat started at once; Main's still waits, for at
+ * most one build begun after it arrived (folders.mjs `cached`).
+ */
+export function pauseReadsLanes(pause = null, role = null) {
+  return role === 'main' && (pause === 'resuming' || pause === 'unreadable')
 }
