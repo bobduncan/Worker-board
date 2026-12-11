@@ -66,6 +66,10 @@ test('heldInChat: held only with all its time before the board took it, another 
   // Its own part over HELD_OWN_MS, or not under its time before the board: the board's.
   assert.equal(heldInChat({ ...base, answered: base.arrived + HELD_OWN_MS + 1 }), null)
   assert.equal(heldInChat({ ...base, arrived: SENT + 500, answered: SENT + 1000, arrivals: [other(SENT + 200, 1)] }), null)
+  // Chat 1's review, finding 1: a repeat of the call (the same request id again) is never held: its time before the board holds its
+  // earlier tries, which the board had.
+  assert.equal(heldInChat({ ...base, attempt: 2 }), null)
+  assert.equal(heldInChat({ ...base, attempt: 1 }), 'first')
   // No request id: no session, no send time to judge by.
   assert.equal(heldInChat({ ...base, request: null }), null)
   assert.equal(countOf(own(1)), 1)
@@ -73,7 +77,7 @@ test('heldInChat: held only with all its time before the board took it, another 
   assert.equal(countOf('no id'), null)
 })
 
-test('the tracer names a held call at its answer and on its line; a call held while the loop was blocked is the board\'s', () => {
+test('the tracer names a held call at its answer and on its line, never a repeat; a call held while the loop was blocked is the board\'s', () => {
   let clock = 1_796_463_800_000
   /** The probes run every PROBE_MS while the clock goes on (the loop free), or once after a hold of `blockMs`. */
   const runFor = (tracer, ms, blockMs = 0) => {
@@ -99,6 +103,11 @@ test('the tracer names a held call at its answer and on its line; a call held wh
   clock += 90
   assert.equal(held.held(), 'first')
   assert.equal(held.end().held, 'first')
+  // The mod asks again with the same request id: that arrival is a repeat, never held, and its line says so.
+  const again = tracer.open({ request: `Worker_5-${sent}-1`, arrived: clock })
+  clock += 40
+  assert.equal(again.held(), null)
+  assert.equal(again.end().held, null)
   // The same, but the loop held 2 s meanwhile: the board's.
   const blocked = callTracer({ now: () => clock })
   blocked.probe()
@@ -111,13 +120,21 @@ test('the tracer names a held call at its answer and on its line; a call held wh
   const late = blocked.open({ request: `Worker_6-${sent2}-1`, arrived: clock })
   clock += 80
   assert.equal(late.held(), null)
-  assert.equal(late.end().held, undefined)
+  assert.equal(late.end().held, null, 'every line says whether it was held')
 })
 
-test('the server hands no held call to the hearing log: board-slow never counts it as a late answer', () => {
-  const server = readFileSync(join(ROOT, 'server.mjs'), 'utf8')
-  assert.match(server, /if \(\(trace\?\.held\?\.\(\) \?\? null\) === null\) hearing\?\.answered\(request, clock\(\)\)\n/)
-  assert.equal((server.match(/hearing\?\.answered\(/g) ?? []).length, 1, 'one place hands late calls to the hearing log')
+test('a line keeps its own held verdict; a repeat\'s line, and an older line without one, are judged from the lines', () => {
+  const lines = day('2026-12-05')
+  const w5 = lines.find(one => short(one.request) === 'Worker_5#1')
+  // The tracer's own verdict comes first (its loop probes from the send to the arrival): null is the board's, whatever the lines say.
+  assert.equal(heldOfLine({ ...w5, held: null }, lines), null)
+  assert.equal(heldOfLine({ ...w5, held: 'chat' }, lines), 'chat')
+  // A line written before B1767 has none: judged from the lines of its time.
+  assert.equal(heldOfLine(w5, lines), 'first')
+  // A repeat (attempt 2) is never held.
+  assert.equal(heldOfLine({ ...w5, attempt: 2 }, lines), null)
+  // slowCause goes by the line's own verdict too.
+  assert.deepEqual(slowCause(lines.map(one => (one === w5 ? { ...one, held: null } : one))).held, { calls: 1, first: 1 })
 })
 
 test('board-slow\'s evidence names the held calls apart, and a cause with only held calls says no slow call was the board\'s', () => {
@@ -128,5 +145,5 @@ test('board-slow\'s evidence names the held calls apart, and a cause with only h
   assert.equal(mixed.length, 1)
   assert.match(mixed[0].evidence, /2 more slow calls held in the chat's own process \(2 its first call after its start\), not the board's/)
   const onlyHeld = rule.check(view({ calls: 0, from: now - 70_000, parts: [], boardShare: null, cpuMax: null, loopMax: null, pc: null, holders: [], slow: [], decideWhys: [], fsWhys: { threads: 0, disk: 0 }, held: { calls: 1, first: 1 } }))
-  assert.match(onlyHeld[0].evidence, /^cause: no slow call of the board's since \d\d:\d\d:\d\d; 1 slow call held in the chat's own process \(its first call after its start\), not the board's/)
+  assert.match(onlyHeld[0].evidence, /^cause: of the slow calls the board finished since \d\d:\d\d:\d\d, none waited in the board; 1 slow call held in the chat's own process \(its first call after its start\), not the board's/)
 })

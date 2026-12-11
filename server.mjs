@@ -2132,8 +2132,8 @@ async function main(args) {
    */
   const keptStateFor = async (chat, action, of = null, forYou = false) => {
     const last = readState.last() ?? null
-    // B1139: pause-state may answer from the kept state only while the store's pause (pause.json, read now) is running or none.
-    // A pause.json that is there but cannot be read now (Windows holds it) is no "running": the state is read fresh then.
+    // B1139, B1767: pause-state reads the state fresh after a write only for the main chat's resume list (keptState.mjs pauseReadsLanes):
+    // while the store's pause (pause.json, read now) is resuming, or is there but cannot be read now (Windows holds it: it may be resuming).
     const pause = action !== 'pause-state' || workDir === null ? null
       : await readFile(join(workDir, PAUSE_FILE), 'utf8').then(text => parsePause(text)?.state ?? null, error => (error?.code === 'ENOENT' ? null : 'unreadable'))
     // `dirty`: a write reset the state since it was read (folders.mjs `cached`: readAt -Infinity until the next whole read).
@@ -4836,9 +4836,9 @@ async function main(args) {
         return await requests.answer(session, request, () => bridgeWorkOnce(asked, checked, trace))
       } finally {
         stall.done()
-        // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: all its time before the board took
-        // it, while the board took others at once and its loop ran free) is no late answer of the board's, so board-slow never counts it.
-        if ((trace?.held?.() ?? null) === null) hearing?.answered(request, clock())
+        // B1767 (X93 after Resume all): whether the call was held in its chat's own process (callTrace.mjs heldInChat: all its time before the
+        // board took it, while the board took another chat's calls at once and its loop ran free); the hearing log counts no such call late.
+        hearing?.answered(request, clock(), { held: trace?.held?.() ?? null })
         // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
         // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })

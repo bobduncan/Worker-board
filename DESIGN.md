@@ -9384,20 +9384,20 @@ heard were awaited inside the answer. The person (2026-11-11): the held items on
   tested on its own. Known and accepted: the lanes the main chat's resume list reads (pause-state) are chat facts, not store writes, so
   they may be up to 60 s old instead of 5 s; a write still queued ahead of the call in the store's own queue is not yet a reset (the
   old 5 s cache had the same gap).
-- **pause-state answers from the kept state while nothing is paused** (B1139, X93, chat 1's condition and core review, 2026-11-24):
-  the call trace showed pause-state, the mods' frequent running-state poll, waiting all its time (up to 8.7 s) in its context for a
-  rebuild after a write, though it reads the pause from the store itself and only the lanes from the state, and only for the main
-  chat's resume list. `keptStateFor` now reads
-  `pause.json` first (server.mjs, the store's own file): while its state is `running`, or there is no file, the lanes drive nothing
-  pause-state answers, so it is kept-safe (keptState.mjs `readsStoreFacts`, its `pause` argument). While pausing or resuming the
-  resume list is built from the lanes, so it reads fresh after a write as before; a `pause.json` that is there but cannot be read now
-  (Windows holds it) counts as no running pause and reads fresh too (principle 3: know, don't guess). Live after the landing (11-25
-  00:15 to 00:22): 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s (before: 7 of 429 over 5 s).
+- **pause-state answers from the kept state, but for main's resume list** (B1139, X93, chat 1's condition and core review, 2026-11-24;
+  B1767, 2026-12-11). The rule: pause-state reads the pause from `pause.json` at every call (`keptStateFor` reads it first, server.mjs;
+  the work API reads the store itself) and from the state only the lanes, and only for the main chat's resume list while resuming
+  (keptState.mjs `buildsResumeList`, the one rule, which work/pause.mjs `pauseAnswer` builds the list by). So after a write it reads
+  the state fresh only for the main chat while resuming, or while a `pause.json` that is there cannot be read now (Windows holds it: it
+  may be resuming; principle 3: know, don't guess) (keptState.mjs `pauseReadsLanes`); every other pause-state answers from the kept state.
+  B1139 had made the running-state polls kept (the call trace showed pause-state waiting up to 8.7 s for a rebuild after a write; live
+  after its landing, 11-25 00:15 to 00:22: 70 pause-state calls, the slowest 1.9 s, its context at most 0.3 s, before: 7 of 429 over
+  5 s), and still read every chat's fresh while pausing or resuming.
   B1767 (X93 after Resume all, 2026-12-05 10:43 and 12-03 18:51): with every chat starting at once and writes landing, each chat's
   pause-state still waited for whole builds (Main 19.5 s, Workers 1 and 2 about 4.8 s; on 12-03 18 such calls, 1 to 6.3 s in their
   context). But only the main chat's answer reads lanes, its resume list while resuming (work/pause.mjs `pauseAnswer`); a hold,
   `mustStop` and the state come from the store. So only the main chat's pause-state while resuming, or while `pause.json` can't be
-  read, reads fresh after a write (keptState.mjs `pauseReadsLanes`, the one rule); every other chat's, and main's while running or
+  read, reads fresh after a write (the rule above); every other chat's, and main's while running or
   pausing, answers from the kept state (chat 1's condition: the pause itself is read from `pause.json` at every call, so main's very next
   pause-state after Pause all says pausing). Main's waits for at most one build begun after it arrived, also when a write lands during
   it (folders.mjs `cached` hands a build's answer to every caller that waited for it; no change to it); a build under way that a write
@@ -9683,10 +9683,13 @@ the decision.
   board taking it to its answer) is at most 1 s and under its time before the board, while the board took another chat's call (chat 1's
   condition: never the same chat's, by the session in the request id) within 100 ms of that call's send and the loop held under 1 s meanwhile (`QUICK_TAKE_MS`, `FREE_LOOP_MS`, `HELD_OWN_MS`); at count 1 in its
   request id it is the chat's first call after its start. A blocked loop, or no quick arrival meanwhile (the board took nothing), is
-  still the board's. Its readers: server.mjs hands a held call to no hearing log (`trace.held()`, so board-slow never counts it late);
-  the trace line says `held` (first or chat); `slowCause` counts held calls apart (`held: { calls, first }`, out of the calls, parts and
+  still the board's, and so is a repeat of a call (the same request id again: its time before the board holds its earlier tries; chat
+  1's review). Its readers: server.mjs hands the verdict (`trace.held()`) to the hearing log, which counts no held call late
+  (hearing.mjs `answered`, so board-slow never does); every trace line says `held` (first, chat or null); `slowCause` goes by a line's
+  own verdict (judged from the lines of its time only for a line written before B1767) and counts held calls apart (`held: { calls, first }`, out of the calls, parts and
   shares: never dropped, listed apart with counts), and board-slow's cause names them ("2 more slow calls held in the chat's own process (2 its first call after its start),
-  not the board's"; callTrace.mjs `heldCallWords`). A stall of the stall log is timed from the handler's begin, so a held call is
+  not the board's"; callTrace.mjs `heldCallWords`); with only held calls among those the board finished it says none of those waited in
+  the board, and claims nothing of calls with no trace line (a popup's, one never answered). A stall of the stall log is timed from the handler's begin, so a held call is
   never one. On the saved lines: 5 December's three slow calls leave Main's pause-state; 3 December's eight have none held. Failing
   would look like a held first call that sounds board-slow, or a blocked loop that doesn't. Pinned by `test/heldInChat.test.mjs`.
 - Pinned by `test/keptDecide.test.mjs` (each case decided from a whole read and from the kept state made fresh, both from

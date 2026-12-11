@@ -1594,8 +1594,10 @@ function boardSlow(view) {
  */
 function causeWords(cause) {
   if (cause === null || cause === undefined) return null
-  // B1767: the slow calls held in the chats' own processes (callTrace.mjs heldInChat) are named apart, never as the board's.
-  if (!(cause.calls > 0)) return cause.held?.calls > 0 ? `cause: no slow call of the board's since ${secondsOf(cause.from)}; ${heldCallWords(cause.held, { more: false })}` : null
+  // B1767: the slow calls held in the chats' own processes (callTrace.mjs heldInChat) are named apart, never as the board's. Chat 1's review,
+  // finding 4: the trace knows only the calls the board finished (a popup's call, or one never answered, has no line), so the words claim
+  // nothing of the others.
+  if (!(cause.calls > 0)) return cause.held?.calls > 0 ? `cause: of the slow calls the board finished since ${secondsOf(cause.from)}, none waited in the board; ${heldCallWords(cause.held, { more: false })}` : null
   const held = cause.held?.calls > 0 ? `; ${heldCallWords(cause.held)}` : ''
   const share = cause.boardShare
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'

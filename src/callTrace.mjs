@@ -352,12 +352,13 @@ export const HELD_OWN_MS = 1000
  * session than `request`'s: chat 1's condition, a chat's own next call proves nothing of the board) and the loop
  * held under FREE_LOOP_MS (`loopMax` over that time). A blocked loop, or a held call with no quick arrival meanwhile (the board took
  * nothing: its process gone or hung), is the board's. 'first' when it was the chat's first call after its start (`count` 1), 'chat'
- * otherwise, null when the board held it. The one test of board-slow (server.mjs: a held call is no late call), slowCause and its words. PURE.
+ * otherwise, null when the board held it. A repeat of a call (`attempt` over 1, the same request id again: chat 1's review, finding 1)
+ * is never held: its time before the board holds its earlier tries, which the board had. The one test of board-slow (server.mjs: a held call is no late call), slowCause and its words. PURE.
  */
-export function heldInChat({ request = null, sent, arrived, answered, loopMax = null, arrivals = [] }) {
+export function heldInChat({ request = null, attempt = 1, sent, arrived, answered, loopMax = null, arrivals = [] }) {
   const session = sessionOf(request)
   const count = countOf(request)
-  if (session === null || !finite(sent) || !finite(arrived) || !finite(answered) || arrived < sent) return null
+  if (attempt !== 1 || session === null || !finite(sent) || !finite(arrived) || !finite(answered) || arrived < sent) return null
   const before = arrived - sent
   const own = answered - arrived
   if (own > HELD_OWN_MS || before <= own) return null
@@ -367,14 +368,18 @@ export function heldInChat({ request = null, sent, arrived, answered, loopMax = 
   return count === 1 ? 'first' : 'chat'
 }
 
-/** B1767: `heldInChat` of a trace line among the lines of its time (its `loopMax` spans its whole call: a hold after its arrival counts too). PURE. */
-export const heldOfLine = (line, lines) => heldInChat({
-  request: line?.request, sent: line?.sent, arrived: line?.arrived, answered: finite(line?.total) && finite(line?.sent) ? line.sent + line.total : null,
+/**
+ * B1767: whether a trace line's call was held in its chat: the line's own verdict (`held`, written by the tracer at its answer with its
+ * loop probes from its send to its arrival: chat 1's review, finding 5), else, for a line written before B1767, `heldInChat` among the
+ * lines of its time (its `loopMax` spans its whole call: a hold after its arrival counts too). PURE.
+ */
+export const heldOfLine = (line, lines) => (line !== null && typeof line === 'object' && Object.hasOwn(line, 'held') ? (line.held === 'first' || line.held === 'chat' ? line.held : null) : heldInChat({
+  request: line?.request, attempt: finite(line?.attempt) ? line.attempt : 1, sent: line?.sent, arrived: line?.arrived, answered: finite(line?.total) && finite(line?.sent) ? line.sent + line.total : null,
   loopMax: line?.loopMax, arrivals: Array.isArray(lines) ? lines : [],
-})
+}))
 
 /** B1767: the words of a held call, the one place board-slow and the cause name it with. */
-export const HELD_WORDS = { chat: "held in the chat's own process", first: "its first call after its start, held in the chat's own process" }
+export const HELD_WORDS = { chat: "held in the chat's own process", first: 'its first call after its start' }
 
 /**
  * The largest reading of `probes` (`[{ at, ms }]`, `at` the probe's end) that overlaps `from`..`to`, with a probe still running at
@@ -593,7 +598,7 @@ export function callTracer({
     const sentAt = sentOf(id)
     push(taken, { arrived, beforeBoard: sentAt !== null && sentAt <= arrived ? arrived - sentAt : null, request: id })
     /** B1767: whether this call was held in its chat's own process, answered at `at` (heldInChat, its loop probes from its send to its arrival). */
-    const heldAt = at => (sentAt === null || sentAt > arrived ? null : heldInChat({ request: id, sent: sentAt, arrived, answered: at, loopMax: probeMax(loop, sentAt, arrived), arrivals: taken }))
+    const heldAt = at => (sentAt === null || sentAt > arrived ? null : heldInChat({ request: id, attempt, sent: sentAt, arrived, answered: at, loopMax: probeMax(loop, sentAt, arrived), arrivals: taken }))
     let isEnded = false
     // B1718: what the call's action and decide waited for (the head of this file).
     const waits = waitsRecorder({
@@ -649,10 +654,9 @@ export function callTracer({
           request: id, attempt, sent, arrived, ...(isCut && rebuildsBefore !== null ? { rebuilds: rebuildsNow() - rebuildsBefore } : {}), ...fields, ...(isCut ? { cut: true } : {}), marks,
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
-          // B1767: a call held in its chat's own process says so (heldInChat); none for the board's.
+          // B1767: whether the call was held in its chat's own process (heldInChat: 'first', 'chat', or null for the board's), on every line.
           ...(() => {
-            const held = heldAt(at)
-            return held === null ? {} : { held }
+            return { held: heldAt(at) }
           })(),
           loopMax: probeMax(loop, from, at), fsMax: fileProbes.fsMax, cpuMax: probeMax(cpu, from, at),
           ...(typeof poolProbe === 'function' ? { poolMax: probeMax(pool, from, at, poolPending), fsWhy: fileProbes.fsWhy } : {}),
@@ -880,7 +884,7 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
 /** B1767: the held calls of a cause in words, or '' with none: "2 more held in the chat's own process (2 its first call after its start)". PURE. */
 export function heldCallWords(held, { more = true } = {}) {
   if (!(held?.calls > 0)) return ''
-  const first = held.first > 0 ? ` (${held.first === held.calls && held.calls === 1 ? 'its first call after its start' : `${held.first} its first call after its start`})` : ''
+  const first = held.first > 0 ? ` (${held.first === held.calls && held.calls === 1 ? HELD_WORDS.first : `${held.first} ${HELD_WORDS.first}`})` : ''
   return `${held.calls}${more ? ' more' : ''} slow call${held.calls === 1 ? '' : 's'} ${HELD_WORDS.chat}${first}, not the board's`
 }
 

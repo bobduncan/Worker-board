@@ -64,5 +64,11 @@ export function readsStoreFacts(action, of = null, forYou = false, pause = null,
  * most one build begun after it arrived (folders.mjs `cached`).
  */
 export function pauseReadsLanes(pause = null, role = null) {
-  return role === 'main' && (pause === 'resuming' || pause === 'unreadable')
+  return buildsResumeList(pause, role) || (role === 'main' && pause === 'unreadable')
 }
+
+/**
+ * B1767 (chat 1's review, finding 3): the one rule of who gets a resume list: the main chat, while the store's pause is resuming. work/pause.mjs
+ * `pauseAnswer` builds it by this, and `pauseReadsLanes` reads the state fresh for it. PURE.
+ */
+export const buildsResumeList = (pause = null, role = null) => role === 'main' && pause === 'resuming'
