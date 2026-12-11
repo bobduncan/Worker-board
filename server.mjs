@@ -134,10 +134,11 @@ import { PAUSE_FILE, chatsAsking, chatsWithoutProcess, checkpointOf, isHolding, 
 import { allowCodeJobs, codeJobsView, readCodeJobs, taskWords } from './src/codeJobs.mjs'
 import { partnerWhy } from './src/partnerWhy.mjs'
 import { OWNER_JOB, OWNER_ROLE, ownerFirst, ownerStartWords, talkPartnerOf } from './src/talkPartner.mjs'
-import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, usageDue, workerNames } from './src/hands.mjs'
+import { HAND_LINE, isAppId as isHandAppId, STOP_MOD, handJobs, handResults, isForHandsYet, isHandWord, isMootSpawn, isTaskStopWord, isWaitingSpawn, mootWhy, maySend, nextSpawn, nextWorker, notFoundIds, usableTasks, aboveLimitWhy, rememberNotFound, notFoundOf, stopSettleWhy, stopStep, stopTaskOf, atRest, usageDue, workerNames } from './src/hands.mjs'
 import { HANDS_GONE_MS, OPEN_CHECK_MS, OPEN_FIRST_MS, chatToOpen, handsGone, isFolder, isProgram, newestSender, openChat } from './src/opener.mjs'
 import { BOARD_KEY, SLOW_START_WHY, WAKE_JOB, WORDS_LINE, claim as claimWake, isSlowStart, outcomeOf as wakeOutcomeOf, emptyWakes, handMayTakeOver, inFirstTurn, isWakeOnItsWay, launchPlan, takeLine, wakeCarriedTake, failedToSend as wakeFailedToSend, givenBack as wakeGivenBack, handTried, carrierWords, carryAfterSilent, carryPlan, heard as wakeHeard, heardClaim as wakeHeardClaim, newSpell, nextPath as wakeNextPath, nobodyRunsSpell, pass as wakeVerdicts, pathsOf as wakePathsOf, reopenLanesOf, noteRun as wakeNoteRun, personAgain, readWakes, reopenSpells as wakeReopen, rowOf as wakeRow, sent as wakeSent, spellOf, triedWords, turnEnded as wakeTurnEnded, verdictMsOf, wakeJobId, wakeNeeds, wakesSaver } from './src/wake.mjs'
 import { wakeIdsOf } from './src/ownChat.mjs'
+import { fileDue, hasLeft, isVoided, markOf } from './src/work/leaving.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
@@ -3469,6 +3470,61 @@ async function main(args) {
 
   /** The person's words to a chat (POST /api/say), also for the board's own "resume" after Resume all. */
   let sayNow = null
+  /**
+   * B1619 (chat 1's review, finding 91): the lane's own app chat id for its mark, only when the board heard it from the chat's own report
+   * and the app lists it (ownChat.mjs `wakeIdsOf`); else null (the mark goes by its name alone).
+   */
+  const ownAppIdOf = async name => {
+    const lane = ((await readState()).chats ?? []).find(one => one.name === name && !one.isLeftover && !one.isMain)
+    const ids = lane === undefined ? null : wakeIdsOf(lane)
+    return lane?.own?.by === 'report' && ids?.isListed === true && typeof ids.appSession === 'string' ? ids.appSession : null
+  }
+  /**
+   * B1619 (chat 1's review, finding 95): the person's Undo of a leave. A remove word still waiting for the worker is closed first (the
+   * worker stays); one a hand or the main chat holds is refused ("being removed now") and the mark stays. Then the work API ends the mark.
+   */
+  const leaveUndoNow = async body => {
+    const chat = typeof body?.chat === 'string' ? body.chat.slice(0, 80) : ''
+    if (chat === '') return { ok: false, status: 400, why: 'Name the worker.' }
+    const open = store.outbox().filter(one => one.command === 'remove' && one.about === chat && ['waiting', 'taken'].includes(one.state))
+    if (open.some(one => one.state === 'taken')) return { ok: false, status: 409, why: `${chat} is being removed now: its remove is under way.` }
+    for (const one of open) await store.close(one.id, 'dropped', `kept by Undo: ${chat} stays`, clock())
+    if (open.length > 0) readState.reset()
+    return workAction({ action: 'leave-undo', chat }, 'person')
+  }
+  /**
+   * B1619: the leave of the workers the person marked "Finish its step, then remove", once per look of the board that runs the loops. A
+   * mark whose worker has left, or whose name is now another chat's, ends (work API `leave-end`); a due one gets today's remove word,
+   * filed through `sayNow` (the one byCode rule, and its "an earlier ask is still open" refusal as the guard), with the rest it found the
+   * worker in (leaving.mjs `fileDue`, hands.mjs `atRest`).
+   */
+  const leaveNow = async state => {
+    if (workDir === null || isShowOnly || workWriters === null || sayNow === null) return
+    const read = await readStore(workDir)
+    if (read.leaving?.broken != null || (read.leaving?.marks ?? []).length === 0) return
+    const prefix = state.chatPrefix ?? ''
+    const main = state.workers?.main ?? null
+    const now = clock()
+    for (const mark of read.leaving.marks) {
+      const lane = (state.chats ?? []).find(one => !one.isLeftover && !one.isMain && markOf([mark], one.name, prefix) !== null)
+      const ended = hasLeft(mark, lane, store.outbox(), prefix) ? 'it has left' : isVoided(mark, lane, read.items, prefix) ? `${mark.chat} is now another chat` : null
+      if (ended !== null) {
+        const done = await workAction({ action: 'leave-end', chat: mark.chat, why: ended }, 'server')
+        if (done.ok) console.log(`B1619: ${mark.chat} is no longer marked to leave (${ended}).`)
+        continue
+      }
+      if (lane === undefined || main === null) continue
+      const due = fileDue(mark, lane, { items: read.items, sent: store.outbox(), now, startedAt, holding: isHolding(state.pause) || state.limitFull === true, rest: atRest(lane, now, unknownAfterMs()), prefix })
+      if (!due.file) continue
+      // Two boards: only the one that runs the loops files it, checked again right before the word.
+      if (!(await ownsLoops())) return
+      const said = await sayNow({ to: main, command: 'remove', chat: lane.name, sure: true, leave: { lastStep: mark.lastStep, origin: mark.origin }, ...(Number.isFinite(due.restSince) ? { restSince: due.restSince } : {}) }, { isOnce: true })
+      if (said?.ok === true && typeof said.message?.id === 'string') {
+        await workAction({ action: 'leave-filed', chat: mark.chat, word: said.message.id }, 'server')
+        console.log(`B1619: the remove word for ${lane.name} is filed (${said.message.id}): it finished its last step ${mark.lastStep}.`)
+      }
+    }
+  }
   // B361: the settings panel's "Approve rebuilds by itself" and the other settings, one change at a time.
   const SETTINGS_WHY_NOT = 'This board shows the history of another board: change its settings on that board.'
   const boardSettingsNow = () => panelSettings(config, { canSet: historyFrom === undefined, whyNot: SETTINGS_WHY_NOT, slotsHere: heavyMode !== null })
@@ -4781,6 +4837,9 @@ async function main(args) {
       if (body?.action === 'shutdown') return shutdownNow(body)
       // B775: the check's start types a word to the partner after the store has written it.
       if (body?.action === 'obsolete-check') return obsoleteStart()
+      // B1619: Undo of "Finish its step, then remove" closes a remove word the board filed for it first; the mark with the lane's own chat.
+      if (body?.action === 'leave-undo') return leaveUndoNow(body)
+      if (body?.action === 'leave-after') return workAction({ ...body, appSession: await ownAppIdOf(body.chat) }, 'person')
       // B360, the review: an Overturn of a goal's recap opens the goal first; the recap closes only once it is open.
       if (body?.action === 'overturn') {
         const opened = await openOverturnedGoal(body)
@@ -5010,7 +5069,7 @@ async function main(args) {
       const removing = []
       for (const message of store.outbox().filter(one => isTaskStopWord(one) && one.state === 'waiting' && one.about !== checked.chat)) {
         const lane = lanes.find(one => one.name === message.about)
-        const step = stopStep(message, lane)
+        const step = stopStep(message, lane, clock(), unknownAfterMs())
         // B1071 (X2): closed delivered with its why, as the outbox sweep does at every refresh; `store.settle` touches taken words
         // only, so this word (waiting) was never settled here.
         if (step === 'settle') {
@@ -5705,6 +5764,8 @@ async function main(args) {
           await keepStability?.(state, items)
         })
       }
+      // B1619: the leave of the workers marked "Finish its step, then remove": a loop of its own, so its failure shows.
+      await loops.run('leave', () => leaveNow(state))
       // B155: the steps it sees ticked for the first time, with when. B301: only from a store it can read, and with
       // the store's own time of each step's move to done.
       const next = seenFromState(finishedSeen, state, clock())
