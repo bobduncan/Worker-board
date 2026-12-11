@@ -124,11 +124,12 @@ test('B1749 (chat 1\'s review): a recap the fresh read gives no rows for keeps t
 
 test('the side effects run after the answer, in order: the guard, the supervisor\'s heard, the wake, the main chat\'s pull line', () => {
   const action = bodyOf('  const workAction = async (body, as, trace = null, { kept = false } = {}) => {')
-  assert.equal((action.match(/afterAnswer\(\(\) => loops\.run\('guard'/g) ?? []).length, 2)
+  assert.equal((action.match(/\bguardAfter\(`/g) ?? []).length, 2)
+  assert.match(server, /afterAnswer\(\(\) => loops\.run\('guard', guarded\.run\)/)
   assert.doesNotMatch(action, /await loops\.run\('guard'/)
   const once = bodyOf('  const bridgeWorkOnce = async (body, checked, trace = null) => {')
   assert.match(once, /afterAnswer\(\(\) => loops\.run\('supervisor-heard'/)
-  assert.match(once, /afterAnswer\(\(\) => loops\.run\('wake-after-answer', \(\) => sendWakes\(done\)\)\)/)
+  assert.match(once, /afterAnswer\(\(\) => loops\.run\('wake-after-answer', \(\) => sendWakes\(done\)\), `the wake after/)
   assert.doesNotMatch(once, /await sendWakes\(done\)/)
   assert.doesNotMatch(once, /await supervisor\.heard/)
   // The pull: the answer carries no text and waits for no rebuild; pullFor runs after it with the state read anew.
@@ -136,15 +137,15 @@ test('the side effects run after the answer, in order: the guard, the supervisor
   assert.match(once, /return \{ ok: true, result: body\?\.action === 'pull' \? none : \{ \.\.\.done\.result, pull: none \} \}\n\s*\}\n/)
   const pullPart = once.slice(once.indexOf('const pulled = !done.ok'))
   // B736's fallback (`readState.last() ?? await readState()`) is the kept state; nothing else of the pull's answer rebuilds.
-  assert.doesNotMatch(pullPart.replace(/afterAnswer\(\(\) => loops\.run\('pull-after-answer'[\s\S]*?\}\)\)/, '').replace(/readState\.last\(\) \?\? await readState\(\)/g, ''), /await readState\(\)/, 'no rebuild in the pull answer')
+  assert.doesNotMatch(pullPart.replace(/afterAnswer\(\(\) => loops\.run\('pull-after-answer'[\s\S]*?\}\), 'the main chat/, '').replace(/readState\.last\(\) \?\? await readState\(\)/g, ''), /await readState\(\)/, 'no rebuild in the pull answer')
   // turn-ended keeps its decision in the answer (chat 1's review: the mod relies on the answer's handover).
   assert.match(once, /const decided = await decideFor\(checked\.chat, mod, \{ kind: 'turn-ended', since \}, trace, typeof body\?\.session === 'string' \? body\.session : null\)/)
   // afterAnswer: one queue, started on the next turn of the loop, each through loops.run, a failure never ends the queue.
-  const after = bodyOf('  const afterAnswer = run => {')
+  const after = bodyOf('  const afterAnswer = (run, what, onLate = () => {}) => {')
   assert.match(after, /setImmediate\(next\)/)
   assert.match(after, /\.then\(timedRun, timedRun\)\.catch\(error => loops\.failed\('after-answer', error\)\)/)
   // A run that hangs lets the queue go after AFTER_ANSWER_MS (the core review: one hung guard would hold every later wake).
-  assert.match(after, /setTimeout\(\(\) => settle\(loops\.failed\('after-answer', new Error\(/)
+  assert.match(after, /setTimeout\(\(\) => \{ onLate\(\); settle\(loops\.failed\('after-answer', new Error\(/)
   assert.match(server, /const AFTER_ANSWER_MS = 2 \* 60_000/)
   // The day record is flushed when the board stops for a new version.
   assert.match(server, /await reportsSave\?\.flush\(\)\n\s+\/\/[^\n]*\n\s+await workCalls\.flush\(\)/)

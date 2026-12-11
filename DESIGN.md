@@ -1561,7 +1561,7 @@ choices: the mod starts the board, the workers carry on on their click, no compa
   answered, not within 30 seconds of the last `save-log` (a chat being cleared after its step, and its fresh
   conversation's first calls), no Pause all standing, and (signals change 5) the person not busy on the page, for at
   most 3 minutes ("A restart costs nothing", C). The start is the one the click makes (`restartNow`: the
-  settings file and the new version are checked first, B404's 10-second settle follows), so a start the board refuses
+  settings file and the new version are checked first, then B1726's wait of up to 30 s follows), so a start the board refuses
   is not tried again for 10 minutes. The note on top says what the board waits for in a quiet cool tone
   (`version.selfUpdate`); after 10 minutes without a safe moment it turns into the yellow "Click to start it" of
   before, the fallback, and a safe moment after that still starts the new version. Not in it: the chats (a running chat
@@ -2686,8 +2686,22 @@ step on "check pending" for good.
   failed check it told (so none is sent again). A re-run whose start stands over 2 minutes without an outcome is stuck like a pending
   check (`stuckChecks`). Tests: `test/supervisor/faultsGone.test.mjs`; real cases `fixtures/faults-gone/` (B1042, B1071).
 - **A restart** stops taking work (the Workers mod gets 503 "The board restarts: try again in a moment."), starts no
-  new look, pass or check, and waits up to 10 s for the reconciler's pass and the running checks before it ends; it
-  also ends when the page's connection drops before the answer is out.
+  new look, pass or check; it also ends when the page's connection drops before the answer is out.
+- **What a restart or a shutdown waits for** (B1726): up to 30 s in all (`REST_LIMIT_MS`, from deciding to leave), only
+  while something is open, asked anew each 0.1 s until nothing is and the page's notice (one refresh and a second) is
+  over: the reconciler's pass, the running checks, the runs after an answer (the goal guard, a wake, the main chat's line,
+  the supervisor's record), calls to the routes that write (`POST_ROUTES` with `guard: 'lock'`, until their handler ends,
+  also when their page or chat is gone; never a read, the restart's own call or a call the closing board refuses), and
+  kept words not on file (B1668, written again at most once a second). Then the reports, work calls, trace and wakes are
+  flushed; what starts during a flush is waited for too while time is left. A shutdown gives Away's end its own 10 s.
+  A crash or a killed board still loses what is open, and a restart still loses what the 30 s cut. Runs nobody awaits
+  (`runLater`) count too. The self-update's own list (`blockersOf`) differs on purpose: it says when a restart may begin
+  and counts the chats' calls, reports and whoami included; this one says what must end before the exit.
+- **The lines in the board's log** (`data/board.log`), for finding real cases:
+  - `Restart: nothing was open.` / `Restart: waited <s> s for <names>; nothing cut.` / `...; cut: <names>.` (at most ten
+    names, then `and <n> more`); `Shut down:` the same.
+  - `The goal guard after the check of B<n> (goal G<n>) failed: <error>` (also `after the answer to Q<n>`; no goal when it
+    is not known), and `... is not done after 2 min`.
 - **No remote** (`src/work/check.mjs`): origin/<base> unread passes as "has no remote" only when `git remote` names no
   origin; git not answering, or an origin whose base cannot be read, is a fault. A repository with an origin whose base
   was never pushed now fails the check, as it should.
@@ -3085,8 +3099,8 @@ page click with its Retry, a failed word's new copy after a restart); no real ca
    nowhere in the file, and no loop names it as a write (its caller, such as the look, shows as hung after 10 minutes). A
    restart ends it: a rule then makes its word again, but a click's word, or `settle`'s new word for a stopped chat, is lost.
 7. **Limits.** If every append takes over 60 seconds, the kept words are written again and again at that pace, and can't
-   be taken until one is faster; the loop shows it as a failure. A board that restarts before a kept word is written has
-   lost it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
+   be taken until one is faster; the loop shows it as a failure. A planned restart or shutdown waits up to 30 s for a kept word
+   (B1726); a crash, a kill or the cut after that wait loses it, as before; a hand-over envelope lost so no longer strands its task (B1703: the net goes by the step). A write that fails after
    some of its lines reached the file (a full disk) leaves them there, and the next start reads them: a word can then go
    twice, also one that `retryFailed` or `revive` sent again, which went once before B1668. A close that lands before its
    word's own first line (a `say` whose write Windows holds up) read as waiting after a restart until B1717: both lines
@@ -9109,10 +9123,9 @@ numbers looking fresh), wrote "has not answered since" with its own clock only a
    answer (the cached state's own time would be old). `now` is the server's clock; `lastTickAt` is alive.json's time (written
    by the look loop's tick), never before this start, `null` where nothing ticks (the demo, a board that only shows);
    `waiting` is the self-updater waiting for a safe moment (`version.selfUpdate.state === 'waiting'`, whose line stays where it
-   is), `leaving` is set in `restartNow` where the exit with `START_ANEW` is decided, before the wait of `RESTART_WAIT_MS`. A restart with nothing running would end the board within milliseconds, and the page (asking every
+   is), `leaving` is set in `restartNow` where the exit with `START_ANEW` is decided, before the wait (B1726: "What a restart or a shutdown waits for", `restBeforeEnd` in `src/loops.mjs`). A restart with nothing running would end the board within milliseconds, and the page (asking every
    `refreshSeconds`) would almost never be answered with `leaving`, so `restartNow` keeps answering for the notice (`leavingNoticeMs`) =
-   `(refreshSeconds ?? 30) * 1000 + 1000` before it exits, in parallel with the wait for running work (it exits when both are done, never
-   later than `RESTART_WAIT_MS` plus the notice; `exitAt` in `src/boardSelf.mjs`). Both restart paths (`/api/restart` and the self-updater) go through `restartNow`.
+   `(refreshSeconds ?? 30) * 1000 + 1000` before it exits. Both restart paths (`/api/restart` and the self-updater) go through `restartNow`.
 3. **The stop record**: when the board ends it writes `data/stop.json` `{ at, why }` synchronously (an exit handler), only
    after it listened and only a board that records: `restart` (code `START_ANEW`), `stopped` (code 0: SIGINT, SIGTERM, SIGHUP,
    the keeper's disconnect), `crash` (any other code, an uncaught error); `stopWhy` decides from the code. A board killed hard
@@ -13377,6 +13390,14 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   no browser is left. The stand-in's own child is detached, as a real browser's are: node's job ends the children it starts with their
   parent, so a taskkill without /T went unseen. The /json case has a bound of its own (within, 15 s): node's timeout of a test is no
   answer for a mutant.
+- **F163b, a fast evidence test** (2026-12-11, chat 2 on chat 1's ask: 150 s of a gate): the end of a shot waits up to 2 s for the
+  browser's own exit only after Browser.close was sent; after a stall or a failure nothing asked it to end, so closeLeft runs at once
+  (2 s less per failed shot in real use too). In the tests: the stand-in shots and "it renders" run four at a time in one group
+  (none moves TEMP; each checks its own shot folders are gone); a try meant to stall has a 1.5 s deadline, a try that must succeed a
+  load-safe 15 s (perTry), so a busy gate never turns one red; point 11 scaled (7 s lost, a 0.5 s page, a 5.5 s budget: 5 s to
+  spare). Real Edge in three cases: "it renders", the checked case, and chat 4's start-retry, which also holds F153's "nothing in
+  TEMP" (a 2 s page) and "no browser left" (review 5's; a stall's clean-up is pinned on the stand-ins). The sweep's case pins that
+  another case's browser, its profile in a folder beside it, is never swept.
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
@@ -13386,4 +13407,6 @@ answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY
 start (the delta check). F163: a browser that ignores the close frame (the deadline ends the shot, the browser and its folder still go); a
 DevTools error answer, a screenshot with no data and a layout error answer, none tried again; a stand-in browser's own child gone with it
 (taskkill /T); a /json that never answers ("The browser has no page." within the start's bound); quoted and unquoted leftovers swept
-through the default runner; closeLeft waiting for each call; the command's lines.
+through the default runner; closeLeft waiting for each call; the command's lines. F163b: a browser asked to close ends by itself and
+gets no taskkill; a stalled one gets its taskkill at once after the deadline (well under the 2 s wait); another case's leftovers are not
+swept.
