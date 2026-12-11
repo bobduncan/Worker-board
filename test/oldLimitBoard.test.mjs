@@ -31,6 +31,12 @@ const freePort = () => new Promise(done => {
   })
 })
 
+// B1902: the board says where it listens. A port freePort() gave may be taken by another file's board before this one binds it
+// (the more load, the longer the gap): the board then takes the next free one (src/ports.mjs), and calls to the configured port
+// reach that other board (403) or nobody (ECONNREFUSED).
+const SAID = /Worker board: http:\/\/127\.0\.0\.1:(\d+)\//
+
+/** Starts the board; resolves with the port it says it listens on. */
 function run(started, board, env) {
   const claude = join(dirname(board), 'claude-config')
   const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: claude, WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
@@ -40,9 +46,10 @@ function run(started, board, env) {
     const late = setTimeout(() => fail(new Error(`The board did not start: ${out}`)), 90_000)
     const read = chunk => {
       out += chunk
-      if (!/Worker board: http:\/\/127\.0\.0\.1:\d+\//.test(out)) return
+      const said = SAID.exec(out)
+      if (said === null) return
       clearTimeout(late)
-      done(child)
+      done(Number(said[1]))
     }
     child.stdout.on('data', read)
     child.stderr.on('data', read)
@@ -113,9 +120,9 @@ async function boardOn(t) {
   await signIn('A')
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'old-limit', refreshSeconds: 5, project, port, gamePort: 7330, gameRepo: '', appSessions: app, transcripts, usageHistory: usage }))
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
+  const up = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
   const outbox = async () => JSON.parse(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').then(text => `[${text.trim().split('\n').filter(Boolean).join(',')}]`, () => '[]'))
-  const base = `http://127.0.0.1:${port}`
+  const base = `http://127.0.0.1:${up}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   // What each chat's mod reports of its turn, again now and then as the mods do (the case runs some minutes: a report goes stale).
   let seq = 0
