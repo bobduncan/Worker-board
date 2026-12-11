@@ -48,6 +48,7 @@ import { openQaTaskOf, qaStandOf } from './work/qaTask.mjs'
 import { holdsRefine } from './work/refineWait.mjs'
 // P7 (the review): the refine gate's own ask, read by the one status per step too (src/stepStatus.mjs).
 import { newestRefines, refineAsk, removalAsk } from './work/askOpen.mjs'
+import { markOf, rowOf } from './work/leaving.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
 import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
@@ -2590,6 +2591,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     isRunning: lane.isLeftover ? null : lane.state === 'off' ? false : runningOf(lane.name),
     // B143: the newest ask to remove this worker; the main chat and a leftover have none.
     removal: lane.isLeftover || lane.isMain ? null : removalAsk(sent.findLast(message => message.command === 'remove' && message.about === lane.name), now),
+    // B1619: its mark "Finish its step, then remove" for the page (its row, the counts); the hand-over reads the store's own.
+    leaving: lane.isLeftover || lane.isMain || !workOk ? null : rowOf(markOf(raw.work.leaving, lane.name, prefix), raw.work.items, prefix, now),
     // B547: the clear it owes (its last report newer than its last clear), and whether its Workers mod (`mods`, the
     // version its last call said) can run the clear the board names; null when it owes none.
     // B547 (X48, X49, X61-X64): with when its conversation began, which counts as a clear its card may have lost.
@@ -2610,7 +2613,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // worker's words say when the board checks again (effort.mjs `probeOf`; its `dueAt` needs no lanes).
   const setsRefusedEarly = setsRefusedOf(stepWords, now) ? { nextCheckAt: probeOf({ sent: stepWords, lanes: [], now, main: null }).dueAt } : null
   const handoverOf = lane => (lane.onSequence !== true || !workOk ? null : (({ state, why, step, asked, kind, lateMs }) => ({ state, why, step, asked, ...(typeof kind === 'string' ? { kind } : {}), ...(Number.isFinite(lateMs) ? { lateMs } : {}) }))(decide({
-    ...factsOf({ lane, state: { chatPrefix: prefix, readyList: null, limits, gaps, assets: assetRecords, setsRefused: setsRefusedEarly }, items: raw.work.items, pause: pauseRecord, sent, config, installed: modsLately?.installed ?? null, now, event: { kind: 'pass' }, wakes }),
+    ...factsOf({ lane, state: { chatPrefix: prefix, readyList: null, limits, gaps, assets: assetRecords, setsRefused: setsRefusedEarly }, items: raw.work.items, pause: pauseRecord, sent, config, installed: modsLately?.installed ?? null, now, leaving: raw.work.leaving ?? null, event: { kind: 'pass' }, wakes }),
     ready: [], owed: null,
   })))
   // Signals change 7: each worker's hand-over, decided once, for the step it holds (`held`) and its lane's line below.

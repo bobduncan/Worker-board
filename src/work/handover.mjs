@@ -21,6 +21,7 @@ import { holdEndOf } from './pause.mjs'
 import { chatEffort, familyOf, isSetRefused } from './effort.mjs'
 import { stamp } from './migrate.mjs'
 import { logBranchName } from '../landing.mjs'
+import { keptForLeaving, leavesWords, markOf } from './leaving.mjs'
 
 const MIN = 60_000
 /** The Workers mod that carries out the board's envelope: a worker on an older one is handed nothing (T8.5 step 6). */
@@ -460,7 +461,7 @@ const result = (state, why = null, more = {}) => ({ state, why, step: null, take
  * give in the same call, the envelope to write, the envelope the net fired for (marked once), one that waits in the outbox
  * and is to be closed (its task went back).
  */
-export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = null, items = new Map(), ready = [], prefix = '', paused = false, limitFull = false, installed = null, owed = null, envelopes: all = [], setFor = () => null, now, runningMs = from => now - from, event = { kind: 'pass' }, pause = null, stops = [], timers = {}, localOnly = new Set(), wake = null, boardStartedAt = null, landing = null, landings = [], assets = [] }) {
+export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = null, items = new Map(), ready = [], prefix = '', paused = false, limitFull = false, installed = null, owed = null, envelopes: all = [], setFor = () => null, now, runningMs = from => now - from, event = { kind: 'pass' }, pause = null, stops = [], timers = {}, localOnly = new Set(), wake = null, boardStartedAt = null, landing = null, landings = [], assets = [], leaving = null, lanes = [], unwakeable = new Set() }) {
   const name = worker.name
   const isTurnEnd = event?.kind === 'turn-ended'
   const turnSince = isTurnEnd && Number.isFinite(event.since) ? event.since : -Infinity
@@ -724,6 +725,8 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
   if (!mayHand) return wait()
 
   // 6. The clear when one is owed, and the ready list's first task this worker may take, in the same call.
+  // B1619: leaving.json that can't be read: the marks of the leaving workers are not known, so nothing is given (a store problem).
+  if (leaving?.broken != null) return result(STATES.FREE, leaving.broken, { takeBack: takenBack })
   const barred = notOfferedAgain(items, name, prefix)
   const scratch = new Map(items)
   if (takenBack !== null) {
@@ -732,7 +735,9 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     scratch.set(takenBack.id, { ...item, head: new Map(item.head).set('State', 'refined').set('Owner', '') })
   }
   const noModel = failedModels(envelopes, now)
-  const open = ready.filter(one => !barred.has(one.id) && !noModel.has(setFor(one.id)?.model ?? null))
+  // B1619 (chat 1's review, finding 80): a leaving worker's own steps are kept for it (unless it can't be woken), a keep naming one is lifted.
+  const kept = keptForLeaving(ready, { leaving, lanes: lanes.length > 0 ? lanes : [worker, ...peers], items, prefix, unwakeable })
+  const open = kept.filter(one => !barred.has(one.id) && !noModel.has(setFor(one.id)?.model ?? null))
   // B1160 (decision 3): the free workers beside it (`peers`) take part, so a step goes to the one closest to its run (handOut.mjs `match`).
   // B1160 review 1-3 (blocker): a peer wins a step only when its own decide could be given it: not barred for it (notOfferedAgain: taken
   // back or given back from it since its last take) and no ban of its own on the step's model; else the deciding worker takes it, so
@@ -752,12 +757,14 @@ export function decide({ worker, peers = [], setsRefused = false, nextCheckAt = 
     const bars = barsOf(lane)
     return !bars.ids.has(task.id) && !bars.models.has(bars.setFor(task.id)?.model ?? null)
   }
-  const given = match({ ready: open, idle: [worker, ...others], items: scratch, prefix, mayTake }).find(one => plain(one.chat, prefix) === plain(name, prefix)) ?? null
+  const given = match({ ready: open, idle: [worker, ...others], items: scratch, prefix, mayTake, leaving }).find(one => plain(one.chat, prefix) === plain(name, prefix)) ?? null
   const clear = owed === null || owed === undefined ? null : { step: owed.step, reportedAt: owed.reportedAt }
   const said = takenBack === null ? null : `${NOT_TAKEN_WHY.replace('it', takenBack.id)}`
   // The lazy clear (R1, 2026-11-03): no clear is ever sent alone. A free worker that owes one stays FREE and uncleared (an
   // idle chat costs no tokens); the clear rides its next task's envelope. Its lane says nothing of it (D6).
-  if (given === null) return result(STATES.FREE, [said, banWhy(envelopes, now), setsRefused ? refusedWords(worker, nextCheckAt, now) : null].filter(one => one !== null).join('; ') || null, { takeBack: takenBack })
+  // B1619: a leaving worker with nothing of its own to take says so (no new status: FREE, its why).
+  const leaves = markOf(leaving, name, prefix)
+  if (given === null) return result(STATES.FREE, [said, leaves === null ? null : leavesWords(leaves), banWhy(envelopes, now), setsRefused ? refusedWords(worker, nextCheckAt, now) : null].filter(one => one !== null).join('; ') || null, { takeBack: takenBack })
   const set = setFor(given.id) ?? null
   // Signals change 3: a step the board gave back goes to its next worker as a continuation from its checkpoint.
   const item = items.get(given.id)

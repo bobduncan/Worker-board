@@ -141,9 +141,11 @@ export const takesNothing = (lane, leaving, prefix = '') => markOf(leaving, lane
  */
 export function keptForLeaving(ready, { leaving, lanes = [], items, prefix = '', unwakeable = new Set() }) {
   const marks = Array.isArray(leaving) ? leaving : leaving?.marks ?? []
-  if (marks.length === 0) return ready
+  // A keep this rule made from an older read (the kept state's list) is made anew from these marks: one whose mark ended is lifted.
+  const fresh = ready.map(one => (one.leaving === true ? (({ leaving: _, ...rest }) => ({ ...rest, keptFor: null, keptUntil: null }))(one) : one))
+  if (marks.length === 0) return fresh
   const laneOf = name => lanes.find(one => plainName(one?.name, prefix) === plainName(name, prefix))
-  return ready.map(one => {
+  return fresh.map(one => {
     const item = items?.get(one.id)
     const keep = marks.find(mark => mayGet(mark, item, items, { prefix, removalOpen: isRemovalOpen(laneOf(mark.chat)) }) && laneOf(mark.chat) !== undefined && (mark.lastStep === one.id || isRoundOf(mark, item, items)))
     if (keep !== undefined && !unwakeable.has(laneOf(keep.chat)?.name)) return { ...one, keptFor: laneOf(keep.chat).name, keptUntil: null, prefers: null, leaving: true }
@@ -211,4 +213,14 @@ export function fileDue(mark, lane, { items, sent = [], now, startedAt = -Infini
   if (lane.isRunning === false) return { file: true, restSince: null }
   if (rest === null || rest === undefined || !Number.isFinite(rest.since)) return { file: false, why: 'its turn runs' }
   return { file: true, restSince: rest.since }
+}
+
+/**
+ * The page's copy of a lane's mark (state.mjs `lane.leaving`; never read by the hand-over): `{ chat, lastStep, at, origin, filed, due,
+ * waits }`, `waits` what its last step waits for in a few words (leaveDue's why), or null for no mark.
+ */
+export function rowOf(mark, items, prefix = '', now = null) {
+  if (mark === null || mark === undefined) return null
+  const due = leaveDue(mark, items, { prefix, now })
+  return { chat: mark.chat, lastStep: mark.lastStep, at: mark.at, origin: mark.origin, filed: mark.filed, due: due.due, waits: due.why }
 }

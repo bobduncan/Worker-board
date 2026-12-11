@@ -782,6 +782,8 @@ export function wakeNeeds(state, outbox = [], { resumeList = [], canLaunch = tru
     if (lane?.isRunning !== false || lane.isLeftover === true || (lane.removedAt ?? null) !== null || typeof lane.name !== 'string') continue
     // F9: a chat whose Workers mod was unloaded has no mod left to answer a wake: the person restarts it (src/modGone.mjs).
     if ((lane.modGone ?? null) !== null) continue
+    // B1619 (chat 1's review, finding 104): a chat whose removal is under way is woken for nothing (one hands answer could wake and archive it).
+    if (lane.removal?.isOpen === true) continue
     const need = needOf(lane, { state, waiting, prefix, resumeList, ownerName })
     if (need === null) continue
     const paths = pathsOf(lane, canLaunch === true)

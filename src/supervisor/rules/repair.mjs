@@ -387,13 +387,16 @@ function closedWorker(view) {
   const { workers, steps, isHeld, isFull } = factsOf(view)
   if (isHeld || isFull || ready.length === 0) return []
   const holds = lane => steps.some(item => ['queued', 'taken', 'in progress'].includes(stateOf(item)) && plain(valueOf(item, 'Owner'), prefix) === plain(lane.name, prefix))
-  if (workers.some(lane => lane.isRunning === true && lane.state === 'free' && !holds(lane))) return []
+  // B1619 (chat 1's review, finding 84): a worker that leaves never counts as a running worker free, and is no closed worker for new work;
+  // only for a step kept for it (leaving.mjs `keptForLeaving`: the hand-out still starts it for that one).
+  const leaves = lane => (lane.leaving ?? null) !== null || lane.removal?.isOpen === true
+  if (workers.some(lane => lane.isRunning === true && lane.state === 'free' && !holds(lane) && !leaves(lane))) return []
   const closed = workers.filter(lane => (lane.state === 'off' || lane.state === 'free') && lane.isRunning === false && !holds(lane))
     .sort((a, b) => Number.isFinite(a.offSince) === Number.isFinite(b.offSince) ? (a.offSince ?? 0) - (b.offSince ?? 0) || a.name.localeCompare(b.name) : Number.isFinite(a.offSince) ? -1 : 1)
   for (const one of ready) {
     const item = items.get(one.id)
     if (item === undefined || overlapIn(items, item, GIVEN_OR_UNDER_WAY) !== null) continue
-    const lane = one.keptFor == null ? closed[0] : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix))
+    const lane = one.keptFor == null ? closed.find(each => !leaves(each)) : closed.find(each => plain(each.name, prefix) === plain(one.keptFor, prefix))
     if (lane === undefined) continue
     // B1279: the wake procedure has it (a wake need of it, on its way, or failed on every path: the notice says so).
     if (lane.wake?.need === true || WAKING.includes(lane.wake?.state) || lane.wake?.final === true) return []

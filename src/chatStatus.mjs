@@ -197,10 +197,12 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   // 11. Asleep: the process ended while the chat is idle (a message wakes it). Before Free: an asleep chat is not "free to run".
   // The asset wait: a chat asleep while the provider draws is Working for that (the task's state); the provider's word wakes it.
   if (asleep && state === 'working' && lane.heldBy === 'asset' && typeof lane.assetWork?.words === 'string') return out(STATUSES.WORKING, lane.assetWork.words, lane.asleepSince)
-  if (asleep && (state === 'free' || state === 'working')) return out(STATUSES.ASLEEP, state === 'working' ? 'waits for the partner' : banWhy, lane.asleepSince)
+  // B1619: a worker that leaves after its last step says so where it would be free (no new status).
+  const leavesWhy = typeof lane.leaving?.lastStep === 'string' ? `leaves after ${lane.leaving.lastStep}` : null
+  if (asleep && (state === 'free' || state === 'working')) return out(STATUSES.ASLEEP, state === 'working' ? 'waits for the partner' : leavesWhy ?? banWhy, lane.asleepSince)
   // 10. Free: the hand-out would take it now. A worker on the hand-over: its hand-over FREE; a worker on the timers, the main chat,
   // the partner, the supervisor, the product owner: idle and nothing held (`state` free).
-  if (state === 'free' && lane.isRunning !== false && (handover === null || hand === 'free')) return out(STATUSES.FREE, banWhy)
+  if (state === 'free' && lane.isRunning !== false && (handover === null || hand === 'free')) return out(STATUSES.FREE, leavesWhy ?? banWhy)
   // 12. Not running: the process is gone and will not wake by itself (a wake failed, the session ended with no app session, silent,
   // unreported).
   if (state === 'off' || (lane.isRunning === false && !asleep)) return out(STATUSES.NOT_RUNNING, lane.offWhy ?? 'its chat is closed', lane.offSince)
@@ -221,8 +223,16 @@ export function toneOf(status, age = null) {
 /** The head's counts: one number per status (every key present), over the chats that carry a status (a leftover has none). */
 export function countsOf(chats) {
   const counts = Object.fromEntries(COUNT_KEYS.map(key => [key, 0]))
-  for (const chat of chats) if (typeof chat?.status === 'string' && STATUS_FACTS[chat.status] !== undefined) counts[STATUS_FACTS[chat.status].key] += 1
-  return counts
+  // B1619 (chat 1's review, finding 86): a worker that leaves after its last step is never counted free (it takes nothing new); the head
+  // counts it apart, `leaving`, beside the statuses.
+  let leaving = 0
+  for (const chat of chats) {
+    if (typeof chat?.status !== 'string' || STATUS_FACTS[chat.status] === undefined) continue
+    const key = STATUS_FACTS[chat.status].key
+    if ((chat.leaving ?? null) !== null && key === 'free') leaving += 1
+    else counts[key] += 1
+  }
+  return leaving === 0 ? counts : { ...counts, leaving }
 }
 
 /** The most chats the take answer's `statuses` names, and the longest why it carries (the mod keeps the same caps). */
