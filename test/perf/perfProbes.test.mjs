@@ -72,6 +72,19 @@ test('B1831: a probe says how often it was lowered (none where there is no holde
   assert.deepEqual([run.lowered, run.loweredTo], [0, ''])
 })
 
+test('B1831: a probe holds itself: started lowered, it runs at Normal and says what it found', { skip: process.platform === 'win32' ? false : 'Windows only', timeout: 60_000 }, async () => {
+  const before = getPriority()
+  try {
+    setPriority(constants.priority.PRIORITY_BELOW_NORMAL)
+    const run = await probe({ seconds: 1.5 })
+    assert.ok(run.lowered >= 1, `lowered ${run.lowered} times`)
+    assert.match(run.loweredTo, /^BelowNormal [0-9A-F]+$/)
+    assert.equal(getPriority(), constants.priority.PRIORITY_NORMAL)
+  } finally {
+    setPriority(before)
+  }
+})
+
 test('B1831, the real case of 2026-12-11: a process lowered beside the probe is set back to Normal, each time, and counted', { skip: process.platform === 'win32' ? false : 'Windows only', timeout: 60_000 }, async () => {
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 50000)'], { stdio: 'ignore', windowsHide: true })
   try {
