@@ -190,7 +190,8 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   // B1767: both from Digger. A late call from Lead would be held in its own chat (callTrace heldInChat): Digger's note, another
   // chat's call, came quickly meanwhile, so the board was free and the wait was Lead's own.
   await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 15_000}-10`)
-  await work('Digger', { action: 'next' }, `digger-id-${Date.now() - 20_000}-11`)
+  const lateId = `digger-id-${Date.now() - 20_000}-11`
+  await work('Digger', { action: 'next' }, lateId)
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   let state = null
   await until(async () => {
@@ -202,14 +203,14 @@ test('a whole read of 5 s: a chat\'s report is kept and work health answers with
   assert.deepEqual(found.map(one => one.key), ['board-slow board'])
 
   // B1139: the copy's own trace (data/call-trace.jsonl) holds each work call cut into its parts, timed from the chat's send: the
-  // late `next` of the Lead reads about 20 s, nearly all of it before the board took it.
+  // late `next` (Digger's, sent 20 s before) reads about 20 s, nearly all of it before the board took it.
   let traced = []
   await until(async () => {
     traced = (await readTextForWait(join(board, 'data', 'call-trace.jsonl'))).split('\n').filter(Boolean).map(line => JSON.parse(line))
-    return traced.some(one => one.request?.startsWith('lead-id-'))
+    return traced.some(one => one.request === lateId)
   }, 'the trace of the late call')
-  const late = traced.find(one => one.request?.startsWith('lead-id-'))
-  assert.deepEqual([late.action, late.chat, late.status, late.attempt], ['next', 'Lead', 200, 1])
+  const late = traced.find(one => one.request === lateId)
+  assert.deepEqual([late.action, late.chat, late.status, late.attempt], ['next', 'Digger', 200, 1])
   assert.ok(late.total >= 20_000 && late.beforeBoard >= 19_000, JSON.stringify(late))
   for (const mark of ['lock', 'body', 'known', 'begin', 'fresh', 'ctx', 'action', 'answered']) assert.ok(Number.isFinite(late.marks[mark]), `${mark}: ${JSON.stringify(late.marks)}`)
   assert.ok(traced.some(one => one.action === 'note' && one.chat === 'Digger'))
