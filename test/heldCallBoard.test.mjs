@@ -97,6 +97,9 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
   await writeStore(workDir, migrateBacklog('## Garden\n- [ ] B11 Tend bed 1 (for Ash; about 1 h)\n', { now: NOW }), undefined, { now: NOW })
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'held-call', project, port, gamePort: 7381, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), refreshSeconds: 3600 }))
+  // Chat 1's review: a held call of before the board's start, in the call trace of 3 minutes ago, is a held call of the new board too.
+  const seededSent = Date.now() - 3 * MIN
+  await put(join(board, 'data', 'call-trace.jsonl'), `${JSON.stringify({ request: `birch-id-${seededSent}-5`, attempt: 1, sent: seededSent, arrived: seededSent + 79_500, action: 'next', chat: 'Birch', status: 200, total: 80_000, beforeBoard: 79_500, held: 'chat' })}\n`)
   await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: String(3_600_000) })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
@@ -157,7 +160,8 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
   // The board's own late call (a first trio whose Lead call the board held adds its two, never a held one).
   assert.equal(waits(state.lateCalls).length, retried ? 3 : 1, `late calls: ${JSON.stringify(state.lateCalls)}`)
   assert.ok(waits(state.lateCalls)[0] >= WAITED_MS, 'the board\'s own late call is counted')
-  const heldNow = state.heldCalls.filter(one => one.ms >= WAITED_MS)
+  assert.deepEqual(state.heldCalls.filter(one => one.chat === 'Birch').map(one => [one.sent, one.ms]), [[seededSent, 80_000]], 'the trace\'s held call of before the start')
+  const heldNow = state.heldCalls.filter(one => one.chat !== 'Birch').filter(one => one.ms >= WAITED_MS)
   assert.ok(heldNow.length >= 1, `held calls: ${JSON.stringify(state.heldCalls)}`)
   // B1891 (chat 1's review): with its chat and its send, so a popup ask is tied to its own chat's call.
   assert.deepEqual([heldNow.at(-1).chat, heldNow.at(-1).sent], ['Lead', heldNow.at(-1).at - heldNow.at(-1).ms])
