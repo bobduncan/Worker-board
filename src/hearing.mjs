@@ -21,7 +21,8 @@ export function sentAtOf(request) {
 
 /**
  * The board's log of hearing: `heard(at)` at every report a chat's mod brings (a take, a report), `answered(request, at)`
- * after every work call (B1767: `{ held }`, a call held in its chat, is skipped), and `view(now)`: `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }] }`.
+ * after every work call (B1767: `{ held }`, a call held in its chat, is no late call; B1891: it goes to `heldCalls` instead), and `view(now)`:
+ * `{ deaf: [{ from, to }], open: { from } | null, lateCalls: [{ at, ms }], heldCalls: [{ at, ms, held }] }`.
  * A stretch is deaf when no chat was heard for longer than `quietMs` (the chats report every 5 seconds): from the board's
  * start to the first report, or between two reports; `open` while it lasts. Kept for a day, in memory only.
  */
@@ -29,9 +30,11 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
   let last = null
   const deaf = []
   const late = []
+  const kept = []
   const forget = now => {
     while (deaf.length > 0 && now - deaf[0].to > keepMs) deaf.shift()
     while (late.length > 0 && now - late[0].at > keepMs) late.shift()
+    while (kept.length > 0 && now - kept[0].at > keepMs) kept.shift()
   }
   return {
     heard(at) {
@@ -42,19 +45,20 @@ export function hearingLog({ startedAt, quietMs, keepMs = DAY, lateMs = LATE_CAL
       forget(at)
     },
     answered(request, at, { held = null } = {}) {
-      // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
-      // answer of the board's, so board-slow never counts it.
-      if (held === 'first' || held === 'chat') return
       const sent = sentAtOf(request)
       if (sent === null || !Number.isFinite(at) || at - sent <= lateMs) return
-      late.push({ at, ms: at - sent })
-      if (late.length > 200) late.shift()
+      // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: 'first' or 'chat') is no late
+      // answer of the board's, so board-slow never counts it. B1891: it is kept apart (`heldCalls`), so board-slow knows a popup ask
+      // its chat filed for it is that held call's, not the board's.
+      const list = held === 'first' || held === 'chat' ? kept : late
+      list.push({ at, ms: at - sent, ...(list === kept ? { held } : {}) })
+      if (list.length > 200) list.shift()
     },
     view(now) {
       forget(now)
       const from = last ?? startedAt
       const open = Number.isFinite(from) && now - from > quietMs ? { from } : null
-      return { deaf: deaf.map(one => ({ ...one })), open, lateCalls: late.map(one => ({ ...one })) }
+      return { deaf: deaf.map(one => ({ ...one })), open, lateCalls: late.map(one => ({ ...one })), heldCalls: kept.map(one => ({ ...one })) }
     },
   }
 }

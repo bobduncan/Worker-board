@@ -1559,7 +1559,10 @@ function boardSlow(view) {
   // F9's review: a popup ask for a slow board call (state.mjs, work/lists.mjs `boardCallPopups`) and the late answer of that same call are
   // one slow call: a popup counts only when no call was answered late from a minute before its filing to 10 minutes after.
   const answered = (view.lateCalls ?? []).filter(one => typeof one.popup !== 'string')
-  const isTwice = popup => answered.some(call => call.at >= popup.at - POPUP_BEFORE_MS && call.at <= popup.at + SLOW_LOOK_MS)
+  const near = (popup, call) => call.at >= popup.at - POPUP_BEFORE_MS && call.at <= popup.at + SLOW_LOOK_MS
+  // B1891 (the result check of B1767): a call held in its chat's own process (view `heldCalls`) is no late call, and the popup ask its chat
+  // filed for it once it waited a minute is its own too: a held call answered near the popup that waited at least as long takes it away.
+  const isTwice = popup => answered.some(call => near(popup, call)) || (view.heldCalls ?? []).some(call => near(popup, call) && call.ms >= popup.ms)
   const recent = (view.lateCalls ?? []).filter(one => view.now - one.at <= SLOW_LOOK_MS && !duringSleep(one) && !(typeof one.popup === 'string' && isTwice(one))).sort((a, b) => a.at - b.at)
   if (!recent.some((one, index) => index > 0 && one.at - recent[index - 1].at <= SLOW_PAIR_MS)) return []
   const worst = Math.max(...recent.map(one => one.ms))

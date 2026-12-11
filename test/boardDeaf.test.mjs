@@ -211,7 +211,7 @@ test('the hearing log: the start up to the first report and a quiet stretch betw
   log.heard(at(21, 2))
   log.heard(at(21, 2, 5))
   log.heard(at(21, 9))
-  assert.deepEqual(log.view(at(21, 9, 10)), { deaf: [{ from: at(21, 0), to: at(21, 2) }, { from: at(21, 2, 5), to: at(21, 9) }], open: null, lateCalls: [] })
+  assert.deepEqual(log.view(at(21, 9, 10)), { deaf: [{ from: at(21, 0), to: at(21, 2) }, { from: at(21, 2, 5), to: at(21, 9) }], open: null, lateCalls: [], heldCalls: [] })
   assert.deepEqual(log.view(at(21, 10)).open, { from: at(21, 9) })
   const view = log.view(at(21, 10))
   assert.deepEqual(deafSpans(view, { now: at(21, 10) }).map(one => one.to), [at(21, 2), at(21, 9), at(21, 10)])
@@ -289,4 +289,28 @@ test('B1767: a call held in its chat\'s own process is no late answer; the board
   log.answered(`Main-${sent}-56`, sent + 19_464, { held: null })
   log.answered(`Main-${sent}-57`, sent + 12_000)
   assert.deepEqual(log.view(sent + 30_000).lateCalls.map(one => one.ms), [19_464, 12_000])
+  // B1891: the held ones stand apart, each with its verdict; a held call answered within the mod's 10 s is no late call of either kind.
+  log.answered(`Worker_7-${sent}-2`, sent + 4_000, { held: 'chat' })
+  assert.deepEqual(log.view(sent + 30_000).heldCalls, [{ at: sent + 27_067, ms: 27_067, held: 'first' }, { at: sent + 15_000, ms: 15_000, held: 'chat' }])
+})
+
+test('B1891: a popup ask its chat filed for a call held in its own process is that call\'s, never the board\'s: board-slow stays quiet; the board\'s own popups still count', () => {
+  // The case of the result check of B1767: a held call waits over a minute, the chat's Workers mod files a popup ask for it; once the held call
+  // no longer counts late, nothing took the popup away, so it counted as the board's slow call again.
+  const now = at(21, 30)
+  const filed = at(21, 27)
+  const popup = { at: filed, ms: 60_000, popup: 'Q901' }
+  // The board's own late call 90 s before the filing (from a minute before it on, a late answer would be the popup's call: F9's review).
+  const other = { at: at(21, 25, 30), ms: 15_000 }
+  const slow = (lateCalls, heldCalls) => check('board-slow', { ...build({ now }), lateCalls, heldCalls }, now)
+  // Without the held call: the popup and the board's late call 90 s apart are two slow calls (the control).
+  assert.equal(slow([popup, other], []).length, 1)
+  // The held call it stood for, answered 20 s after the popup's filing after 80 s: the popup is its own, one late call alone is none.
+  assert.deepEqual(slow([popup, other], [{ at: filed + 20_000, ms: 80_000 }]), [])
+  // A held call that waited less than the popup's minute is another call: the popup still counts.
+  assert.equal(slow([popup, other], [{ at: filed + 20_000, ms: 30_000 }]).length, 1)
+  // One answered long after the popup's 10 minutes is another call too.
+  assert.equal(slow([popup, other], [{ at: filed + 11 * 60_000, ms: 12 * 60_000 }]).length, 1)
+  // Held calls alone never sound the rule, however many.
+  assert.deepEqual(slow([], [{ at: at(21, 28), ms: 20_000 }, { at: at(21, 28, 30), ms: 20_000 }]), [])
 })

@@ -3126,6 +3126,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
     deafNow,
     // 2026-11-13: and the popup asks about the board's own tools (open or withdrawn), each one late call (work/lists.mjs `boardCallPopups`).
     lateCalls: [...(Array.isArray(hearing?.lateCalls) ? hearing.lateCalls : []), ...(raw.work === null || raw.work === undefined ? [] : boardCallPopups(raw.work))],
+    // B1891: the late calls held in their chats' own processes (hearing.mjs), never counted: a popup ask for one is its chat's, not the board's.
+    heldCalls: Array.isArray(hearing?.heldCalls) ? hearing.heldCalls : [],
     // B934 (X93): the board's newest stalls (stalls.mjs), which the rule board-slow cites.
     stalls: Array.isArray(stalls) ? stalls : [],
     // board-fast-answer (B1030 way A): the day's work-call figures (src/workCalls.mjs `today`), for the Supervisor's health line.
