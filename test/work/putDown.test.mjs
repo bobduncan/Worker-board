@@ -7,7 +7,7 @@
 
 import assert from 'node:assert/strict'
 import { mkdirSync, utimesSync, writeFileSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -444,5 +444,40 @@ test('B1662, by the real calls: no usable lock and a newer guard log beside the 
   } finally {
     await end()
     await rm(data, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
+})
+
+test('B1898, B1619: a worker marked "Finish its task, then remove" keeps its waiting step: the record and a pushed checkpoint put nothing down; nor while the marks can\'t be read; after Undo the next checkpoint puts it down', async () => {
+  const { dir, person, as, read, end } = await garden([recorded(), blocker(), focusStep()])
+  try {
+    const w1 = as('Worker 1')
+    const marked = await person({ action: 'leave-after', chat: 'Worker 1' })
+    assert.equal(marked.ok, true, marked.why)
+    assert.match(marked.result.text, /leaves after B1442/)
+    // The record and a pushed checkpoint (the fixture's git says pushed): without the mark this very call puts B1442 down (the first test).
+    const kept = await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'merge once B1440 landed' }, NOW + MIN)
+    assert.equal(kept.ok, true, kept.why)
+    assert.doesNotMatch(kept.result.text, /put B1442 down/)
+    let items = await read()
+    assert.deepEqual([valueOf(items.get('B1442'), 'State'), valueOf(items.get('B1442'), 'Owner'), valueOf(items.get('B1442'), 'Put down')], ['in progress', 'Worker 1', null], 'the marked worker keeps its waiting step')
+    // Its own block again (the other caller of the put-down): still kept.
+    const again = await w1({ action: 'block', id: 'B1442', on: 'B1440' }, NOW + 2 * MIN)
+    assert.equal(again.ok, true, again.why)
+    assert.doesNotMatch(again.result.text, /put B1442 down/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
+    // A broken leaving.json: no put-down either (not known whether it leaves).
+    const marks = await readFile(join(dir, 'leaving.json'), 'utf8')
+    await writeFile(join(dir, 'leaving.json'), '{broken')
+    assert.doesNotMatch((await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'still waits' }, NOW + 3 * MIN)).result.text, /put B1442 down/)
+    assert.equal(valueOf((await read()).get('B1442'), 'Owner'), 'Worker 1')
+    await writeFile(join(dir, 'leaving.json'), marks)
+    // Undo ends the mark: the next checkpoint puts the step down as for any worker.
+    assert.equal((await person({ action: 'leave-undo', chat: 'Worker 1' }, NOW + 4 * MIN)).ok, true)
+    const down = await w1({ action: 'step', id: 'B1442', commit: 'abc1234', next: 'merge once B1440 landed' }, NOW + 5 * MIN)
+    assert.match(down.result.text, /The board put B1442 down: it waits for B1440/)
+    items = await read()
+    assert.deepEqual([valueOf(items.get('B1442'), 'State'), valueOf(items.get('B1442'), 'Owner')], ['refined', null])
+  } finally {
+    await end()
   }
 })
