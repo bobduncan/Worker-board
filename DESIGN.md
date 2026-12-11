@@ -2513,6 +2513,18 @@ showed while the two asks were open; both came with the answers.
   "board/src/x.mjs"), and a lone word after a repository, which still counts as a folder ("art-inbox only"): such lines
   get corrected with `work touches`.
 
+## Shared docs don't hold a hand-out (B1887)
+
+- The rule (guards.mjs `overlapIn`, list `SHARED_DOCS`): `DESIGN.md` and `roles/<name>.md` of worker-board, in either
+  spelling or with no repository named, never make a Touches overlap. Both sides are filtered; `touchesOf` is unchanged, so
+  a step whose Touches name only a doc stays valid and overlaps nothing.
+- Why: on 2026-12-11 every ready board step waited behind B1767 for `DESIGN.md` while a worker sat free; nearly every
+  board step adds its own part there.
+- Accepted: two steps may edit one doc at once. `roles/*.md` conflict at landing as any file does. `DESIGN.md` never
+  conflicts (`.gitattributes` merge=union keeps both sides' lines, right for appended sections), so after merging main the
+  builder reads its own `DESIGN.md` diff for doubled or contradicting lines.
+- Not in it: `README.md`, other docs, the game's docs, and a folder (`roles`) or the whole repository against code files.
+
 ## A chat renamed keeps its work (B313)
 
 Seen live on 2026-10-18: the person renamed the worker chats (Support to Worker 1, Board to Worker 2, Features to
@@ -3125,12 +3137,18 @@ files until it has read them; its start never ends on it (the page would be down
    that only shows, a project of none) has the same gate with an owner that always says yes.
 4. **Until then nothing goes out and nothing is written**: no loop runs (they ask the gate), and every write of the page and of
    the chats (`POST_ROUTES` with the lock's guard: takes, hands, typed reports, work calls, page clicks) gets a 409 with the
-   real reason (`mayWrite`), never "another board process runs the loops"; so do the wake-again and the chat logs' save. The
+   real reason (`mayWrite`); so do the wake-again and the chat logs' save. B1864: unless another process holds the loops: its
+   words come first (point 4's one order below), since that one runs the loops meanwhile. A board without the lock asks no gate
+   at `mayWrite` (its owed files alone decide; its loops pay the read through the gate). The
    Workers mod's take asks again at its next ping; a chat's work call gets the words and can call again. B1862: once read, the
    gate's no stands up to a second more (its cached answer, or a gain that failed): every no of these three, of the start's console
    line and of Check now's sweep names another process only when one holds the loops (`heldByOther`), else "This board does not run
    its loops yet: try again in a moment." (one rule,
    src/supervisor/loop.mjs `loopNoWhy`; the status codes stay each place's own; the words of a no once named this board's own page).
+   B1864: one order, in that one place: another process that holds the loops first (its page), then this board's own owed read
+   ("can't read its messages: ...: try again in a moment."), then "not yet"; no site checks the owed files before it, so a second
+   board process whose start could not read a file names the holder's page, never only "not read yet" for ever. A file owed
+   anew (a clicks record that could not be read) ends the gate's held yes at once (`recheck`; one asked during a gain keeps that yes from being held), so no write gets through in its second.
 5. **Once read, everything goes on by itself**, without a restart, once: the gap line the start owes is written then, with the
    start's own time, alive.json as it was (nothing wrote it meanwhile) and stop.json as the start took it, followed by a `ran`
    line at the start's time (the board ran from then: only its loops waited), and alive.json is written now, so the first look
@@ -3142,9 +3160,16 @@ files until it has read them; its start never ends on it (the page would be down
    came free and was held again meanwhile (a virus scanner after the holder) stays in it, so Main never gets two
    (src/supervisor/loop.mjs `owedStretch`). Round 2 (chat 1's review): the stretch ends only once the line was made (a state that
    can't be read fails the gain, and the next tries again); a board without the loops whose look pays the read notes the stretch
-   first, so its gain still says it. A clicks record that can't be read is owed and counts as none in the state, so the state
+   first, so its gain still says it. B1864: that look also reads the start's other files it still owes (server.mjs
+   `readOwedFiles`, src/owedRead.mjs), once per look, only while one is owed and another process holds the loops, and writes
+   nothing: no wake save, nothing moved aside (a torn file stays owed, `readKept`'s and `readWakes`' `keepAside`), no line to
+   Main and no clear-only sweep (those stay the gain's); a file still held stays owed with its code. A gain may land while a read
+   waits: a result is applied only while its file is still owed and another process still holds the loops, else the gain's own
+   read decides. Once read, its page drops the line while the other holds the loops. A clicks record that can't be read is owed and counts as none in the state, so the state
    (and this reason) still shows; no click is settled while a file is owed.
-7. **The other files of the start, one list**: read by one function (server.mjs `readStartFiles`) at each gain,
+7. **The other files of the start**, in two tables and two named entries (B1864: `roundReads` { file, set }, `lazyReads` { file,
+   load }, the ideas and the wake record), walked alike by the gain's read and the owed read of a process without the loops (point 6):
+   read by one function (server.mjs `readStartFiles`) at each gain,
    and as the start's owed read. Each that is there but can't be read is owed as the outbox is (the loops wait, the writes get
    the 409), and its memory is never replaced by none. The ones read only at first use (work-requests.json, clicks.jsonl,
    chat-logs.json) are read at the start as well, before the server answers. Their keepers keep the rule themselves too:
@@ -6889,7 +6914,8 @@ decides on, **status** is what the pill shows.
   owner, no main-chat word to wake it once stopped), and its "No ask filed" card says "its board link is gone" and offers only
   "Open <chat>'s chat".
   A popup ask about the board's own tools (Q742, Q744) makes no Waiting for you: Working, "its call to the board is slow"; the
-  Supervisor's board-slow counts it, unless a late answer from a minute before its filing to 10 min after stands for that call.
+  Supervisor's board-slow counts the work tool's only (`use workers (work)`, B1893: the chat tool writes local card files and never
+  calls the board), unless a late answer from a minute before its filing to 10 min after stands for that call.
   It is no filed form ask and no filing of the chat's questions: one whose withdraw got lost never hides a later real question
   (the board's own "Asked you a question in its chat" card stands).
   A real popup's hands entry, "Waiting for you" (the worker rows, the Advisor's, its helper's and the Product owner's cards, the
@@ -13272,13 +13298,31 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
   otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
   not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
-- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1). The
-  review's small points (the quoted user-data-dir in the sweep, a browser that ignores the close frame, the DevTools error answer and the
-  whole-tree pins, test 2's time under load) go to the clean-up step.
+- **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
+- **F163, the reviews' small points** (2026-12-10, chat 2; .claude/overview/chat2/f160/smalls.md): the sweep knows the profile quoted too
+  (`user-data-dir="<profile>"`, as Chromium writes its children's command lines); the deadline ends the shot itself (every waiting call
+  and the load answered) instead of waiting for the socket's 'close', which a browser that ignores the close frame never sends (Node's
+  WebSocket stays CLOSING for as long as the connection lasts: the connection ends with the browser, which the finally ends as at every
+  end); /json has the start's bound as a whole (startTries x 250 ms, AbortSignal), not undici's 300 s per fetch; closeLeft's and
+  shootPage's default runner is one name, CLEAN_RUN (runHere); the command's lines come from savedLines (the retried line among them).
+  The tests' probes read node's own exit state (alive), never a bare pid; a process a test starts beside the stand-in carries a mark of
+  that run alone, matched by WMI, and is ended in t.after.
+  Point 11 (B1880's gate, 2026-12-11): the real-browser start-retry test keeps the shot's own 60 s (a real page overran 12 s under load
+  and F160's second try made a third start); the page's budget starting at the connection is pinned on the stand-in (10 s lost, a 5 s
+  page, a 14 s budget, no second try).
+  The round's mutants (2026-12-11, chat 1: a fault that removes a bound fails the test within its own bound, never by a hang): a test
+  that starts a real browser takes its folder from browserTemp, whose first after() ends whatever holds that folder before the removal
+  (with a left browser still writing, rm's retries re-walk the tree at each level and the test never ended); the late page asserts that
+  no browser is left. The stand-in's own child is detached, as a real browser's are: node's job ends the children it starts with their
+  parent, so a taskkill without /T went unseen. The /json case has a bound of its own (within, 15 s): node's timeout of a test is no
+  answer for a mutant.
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
 screenshot or between calls) and a layout past the limit, each with its message and its count of starts; a page whose load never comes,
 once (a picture after the retry) and every time ("Page.load took too long", review 2); closeLeft's calls each with a limit and its
 answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY) and a failed start whose taskkill is cut, each with one
-start (the delta check).
+start (the delta check). F163: a browser that ignores the close frame (the deadline ends the shot, the browser and its folder still go); a
+DevTools error answer, a screenshot with no data and a layout error answer, none tried again; a stand-in browser's own child gone with it
+(taskkill /T); a /json that never answers ("The browser has no page." within the start's bound); quoted and unquoted leftovers swept
+through the default runner; closeLeft waiting for each call; the command's lines.
