@@ -198,7 +198,7 @@ test('B1806: a go-live that changes src/landing.mjs or pieces.mjs but not the ru
   assert.deepEqual(await ran(), ['control', false], 'the rule is the same: every result is kept')
   for (const [file, from, to] of [
     ['src/landing.mjs', "return { ok: true, why: null }\n}", "return { ok: true, why: null, green: true }\n}"],
-    ['tools/pieces.mjs', "if (verdict.ok && casesOf(output, cwd).length === 0) return none('no case ran')", "if (verdict.ok && casesOf(output, cwd).length === 0) return none('no case ran at all')"],
+    ['tools/pieces.mjs', "if (verdict.ok && (casesOf(output, cwd).length === 0 || ranNone(output))) return none('no case ran')", "if (verdict.ok && (casesOf(output, cwd).length === 0 || ranNone(output))) return none('no case ran at all')"],
   ]) {
     change(file, from, to)
     assert.deepEqual(await ran(), ['control one', true], file)

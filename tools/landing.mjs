@@ -95,7 +95,7 @@ function readPaths(file) {
 function readStopped(file) {
   const said = readObject(file)
   const open = (Array.isArray(said?.open) ? said.open : []).map(one => one?.file).filter(one => typeof one === 'string')
-  return { open, quietMs: Number.isFinite(said?.quietMs) ? said.quietMs : null }
+  return { open, quietMs: Number.isFinite(said?.quietMs) ? said.quietMs : null, oldLook: said?.oldLook === 'read' ? 'read' : null }
 }
 
 /** The files still open in a stopped run of `test` alone, or of all files (null). One alone was open, also when its lines cannot be read. */
@@ -150,9 +150,9 @@ export function command(name, args) {
   }
   if (name === 'stop-kind') {
     const [run, by, test] = [need(given, 'run'), need(given, 'by'), given.test ?? null]
-    const { open, quietMs } = readStopped(need(given, 'stopped'))
+    const { open, quietMs, oldLook } = readStopped(need(given, 'stopped'))
     const named = openOf(open, test)
-    const { kind, why } = stopKind({ main: run === 'main', by, open: named, changed: readPaths(need(given, 'changed')), quietMs })
+    const { kind, why } = stopKind({ main: run === 'main', by, open: named, changed: readPaths(need(given, 'changed')), quietMs, oldLook })
     const stop = { run, by, file: test === null ? null : asRepoPath(test), open: named, quietMin: quietMs === null ? null : Math.floor(quietMs / MIN) }
     writeFileSync(need(given, 'out'), JSON.stringify(stop))
     say({ ...stop, kind, why })

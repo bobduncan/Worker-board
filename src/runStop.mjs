@@ -36,15 +36,17 @@ export function quietTime() {
  * could be read, or for the mod's own check, which has no test files). `changed`: every path the change touches, null when nobody can
  * tell. `quietMs`: how long no test or file had ended by then (quietTime), null when nobody can tell.
  * It is `own-gate` only when there are open files, the change touches each of them, and the run hung: a stall, or the main run's limit
- * after OWN_QUIET_MS without a test or file that ended. PURE.
+ * after OWN_QUIET_MS without a test or file that ended. `oldLook: 'read'` (tools/test.mjs lookAge, B1768): no time of the stop was
+ * given and the last look was old when read, so `quietMs` is unknown; the words say so. PURE.
  */
-export function stopKind({ main, by, open, changed, quietMs = null }) {
+export function stopKind({ main, by, open, changed, quietMs = null, oldLook = null }) {
   const same = one => asRepoPath(one).toLowerCase()
   const touched = new Set((Array.isArray(changed) ? changed : []).map(same))
   const named = open.length === 0 ? 'none named' : open.map(asRepoPath).join(', ')
   const own = open.length > 0 && open.every(one => touched.has(same(one)))
   const quiet = main === true && by === 'limit' && Number.isFinite(quietMs) && quietMs >= OWN_QUIET_MS
-  if (!own || !(by === 'stall' || quiet)) return { kind: 'could-not-check', why: `could not check: the PC was slow or a test hung; files still open: ${named}` }
+  const aged = main === true && by === 'limit' && oldLook === 'read' ? '; how old the last look was is measured when it was read, as no time of the stop was given' : ''
+  if (!own || !(by === 'stall' || quiet)) return { kind: 'could-not-check', why: `could not check: the PC was slow or a test hung; files still open: ${named}${aged}` }
   const after = quiet ? `, and no test or test file had ended for ${Math.floor(quietMs / 60000)} minutes` : ''
   return { kind: 'own-gate', why: `a test of the change hung: the change touches every file still open (${named})${after}` }
 }
