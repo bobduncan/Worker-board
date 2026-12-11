@@ -1019,6 +1019,7 @@ function drawBoardSettings(state) {
       button.disabled = shown.canSet !== true || sending.has('setting') || atEnd
     }
   }
+  drawOverLimit(state, pendingOr('maxWorkers'))
   for (const button of $('settings').querySelectorAll('[data-setting]:not([data-step])')) {
     const key = button.dataset.setting
     const value = settingPending !== null && settingPending.key === key ? settingPending.value : shown[key]
@@ -1140,6 +1141,105 @@ $('code-jobs-task').addEventListener('click', () => {
   ).finally(() => drawCodeJobs(board))
 })
 
+// over-limit:start
+/**
+ * B1619 (the person, 2026-11-30: "reduce the workers back to 6 ... finish their current work but dont pick up new things"): when
+ * "Workers at most" is below the workers on the board, one box says how many are extra and lets the person tick which go: the extra
+ * ones ticked (free ones first, then the highest numbers). Its one button removes each ticked free worker now and marks each busy one
+ * "Finish its task, then remove", as its row's buttons do. Closed unused it changes nothing but the limit; the line "N more than your
+ * limit" opens it again. A worker that already leaves counts as gone.
+ */
+let overLimit = { open: false, ticked: null, touched: false }
+const workerNumber = name => Number(String(name).match(/(\d+)\s*$/)?.[1] ?? 0)
+
+/** The workers that could be taken off for the limit, each `{ name, isFree }`; those leaving already are left out. */
+function limitWorkersOf(state) {
+  return (state.chats ?? []).filter(lane => !lane.isMain && !lane.isLeftover && !Number.isFinite(lane.removedAt) && (lane.leaving ?? null) === null && lane.removal?.isOpen !== true)
+    .map(lane => ({ name: lane.name, isFree: removalView(lane, state.workers?.mainTitle ?? '', state.readAt).reasons.length === 0 }))
+}
+
+/** The suggestion: free workers first, then the highest numbers. */
+const suggestedOf = (workers, extra) => [...workers].sort((a, b) => Number(b.isFree) - Number(a.isFree) || workerNumber(b.name) - workerNumber(a.name)).slice(0, Math.max(0, extra)).map(one => one.name)
+
+function drawOverLimit(state, limit) {
+  const box = $('over-limit')
+  const workers = limitWorkersOf(state)
+  const extra = Number.isInteger(limit) ? workers.length - limit : 0
+  box.hidden = extra <= 0
+  box.replaceChildren()
+  if (extra <= 0) {
+    overLimit = { open: false, ticked: null, touched: false }
+    return
+  }
+  const names = new Set(workers.map(one => one.name))
+  // The suggestion follows every click of the limit until the person ticks a worker themselves.
+  const ticked = new Set((overLimit.touched && overLimit.ticked !== null ? overLimit.ticked : suggestedOf(workers, extra)).filter(name => names.has(name)))
+  overLimit.ticked = [...ticked]
+  const head = el('button', 'over-limit-line', `${extra} more than your limit${overLimit.open ? '' : ': choose which go'}`)
+  head.type = 'button'
+  head.dataset.overLimitToggle = ''
+  head.setAttribute('aria-expanded', String(overLimit.open))
+  box.append(head)
+  if (!overLimit.open) return
+  const list = el('ul', 'over-limit-list')
+  for (const one of [...workers].sort((a, b) => workerNumber(a.name) - workerNumber(b.name))) {
+    const item = el('li')
+    const label = el('label')
+    const tick = document.createElement('input')
+    tick.type = 'checkbox'
+    tick.checked = ticked.has(one.name)
+    tick.dataset.overLimitTick = one.name
+    label.append(tick, ` ${one.name} `, el('small', '', one.isFree ? 'free: goes now' : 'busy: finishes its task first'))
+    item.append(label)
+    list.append(item)
+  }
+  const go = el('button', 'over-limit-go', ticked.size === 0 ? 'Tick the workers that go' : `Take off ${ticked.size} (${ticked.size === extra ? 'as many as are extra' : `${extra} are extra`})`)
+  go.type = 'button'
+  go.dataset.overLimitGo = ''
+  go.disabled = ticked.size === 0 || sending.has('over-limit')
+  const problem = problems.get('over-limit') ?? null
+  box.append(list, go, ...(problem === null ? [] : [el('span', 'leaving-problem', ` ${problem}`)]))
+}
+
+$('over-limit').addEventListener('click', async event => {
+  if (board === null) return
+  if (event.target.closest('[data-over-limit-toggle]') !== null) {
+    overLimit.open = !overLimit.open
+    return drawBoardSettings(board)
+  }
+  const tick = event.target.closest('[data-over-limit-tick]')
+  if (tick !== null) {
+    const ticked = new Set(overLimit.ticked ?? [])
+    if (tick.checked) ticked.add(tick.dataset.overLimitTick)
+    else ticked.delete(tick.dataset.overLimitTick)
+    overLimit.ticked = [...ticked]
+    overLimit.touched = true
+    return drawBoardSettings(board)
+  }
+  if (event.target.closest('[data-over-limit-go]') === null || sending.has('over-limit')) return
+  const workers = limitWorkersOf(board)
+  const main = board.workers?.main ?? null
+  sending.add('over-limit')
+  problems.delete('over-limit')
+  drawBoardSettings(board)
+  const failed = []
+  for (const one of workers.filter(worker => (overLimit.ticked ?? []).includes(worker.name))) {
+    if (one.isFree) {
+      if (main === null) failed.push(`${one.name}: no main chat`)
+      else await send({ to: main, command: 'remove', chat: one.name }, `remove:${one.name}`)
+    } else {
+      await sendWork({ action: 'leave-after', chat: one.name, origin: 'limit' }, `leave:${one.name}`, { reread: false })
+      const problem = problems.get(`leave:${one.name}`) ?? null
+      if (problem !== null) failed.push(`${one.name}: ${problem}`)
+    }
+  }
+  sending.delete('over-limit')
+  if (failed.length > 0) problems.set('over-limit', failed.join('; '))
+  overLimit = { open: failed.length > 0, ticked: null, touched: false }
+  await read()
+})
+// over-limit:end
+
 $('settings').addEventListener('click', async event => {
   const button = event.target.closest('[data-setting]')
   if (button === null || button.disabled || board === null || sending.has('setting') || board.boardSettings?.canSet !== true) return
@@ -1147,6 +1247,8 @@ $('settings').addEventListener('click', async event => {
   // B-max: "Workers at most" sends a number (the stepper's `data-value`), the others a word or a flag.
   const value = key === 'approveRebuilds' || key === 'autopilot' || key === 'handOutBeyondFocus' ? button.dataset.value === 'true' : STEPPERS.some(one => one[0] === key) ? (button.dataset.value === 'null' ? null : Number(button.dataset.value)) : button.dataset.value
   if (board.boardSettings[key] === value) return
+  // B1619: a lower limit than the workers on the board opens the box that says which go.
+  if (key === 'maxWorkers' && Number.isInteger(value) && value < limitWorkersOf(board).length) overLimit.open = true
   settingPending = { key, value }
   sending.add('setting')
   problems.delete('setting')
@@ -2539,6 +2641,7 @@ function fillSimpleColumns(steps, workers) {
     if (row.task !== null && askLink !== null) end.append(askLink)
     const chip = drawRunChip(row.run ?? null)
     if (chip !== null) end.append(chip)
+    if (typeof row.leaving === 'string') middle.append(el('small', 'simple-leaving muted', `leaves after ${row.leaving}`))
     line.append(el('b', 'simple-name', row.name), middle, end)
     return line
   }
@@ -3587,7 +3690,8 @@ function simpleIdle(lane, now = Date.now()) {
 function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [], chatOf = () => null) {
   const all = chatsCounted(counts)
   // F9's review: a row that waits because its chat asks there carries where "Open its chat" leads (`chatOf`: askChatHref).
-  const rowOf = lane => ({ ...plainRowOf(lane), ...(chatOf(lane) === null ? {} : { chat: chatOf(lane) }) })
+  // B1619: a worker that leaves after its last step says so, quietly, under its row.
+  const rowOf = lane => ({ ...plainRowOf(lane), ...(chatOf(lane) === null ? {} : { chat: chatOf(lane) }), ...(typeof lane.leaving?.lastStep === 'string' ? { leaving: lane.leaving.lastStep } : {}) })
   const plainRowOf = lane => {
     // Signals change 7: a worker's row is its held step: id and title, the bar of its size used, the time left of it.
     if (isHeldRow(lane)) {
@@ -4249,6 +4353,10 @@ function drawLane(lane, state) {
 
   row.append(who, what, progress, isQuietOff ? el('div', 'eta is-muted') : drawEta(lane, state.readAt), queue, menu)
   card.append(row)
+  // B1619: a worker that leaves after its last step: one plain line with Undo. A "Finish its task, then remove" the board refused, or one on
+  // its way, says so on the row (chat 1's review, finding 9).
+  if ((lane.leaving ?? null) !== null) card.append(drawLeavingLine(lane))
+  else if (sending.has(`leave:${lane.name}`) || problems.has(`leave:${lane.name}`)) card.append(el('div', 'leaving-line', sending.has(`leave:${lane.name}`) ? 'Finish its task, then remove: sending…' : `Finish its task, then remove: ${problems.get(`leave:${lane.name}`)}`))
   if (isWarned) {
     card.classList.add('has-warning')
     card.append(drawRemoveWarning(lane, removal, main))
@@ -5006,8 +5114,41 @@ function drawRemoveWarning(lane, removal, main) {
   keep.type = 'button'
   keep.dataset.removeKeep = lane.name
   const actions = el('div', 'remove-actions')
-  actions.append(sure, keep, el('small', '', `The board asks the main chat, ${main}, to stop it at a safe point, take it out of the list and close it.`))
+  // B1619: a busy worker can also finish its step first: it gets nothing new, and the board removes it once that step is done.
+  const finish = (lane.leaving ?? null) === null ? el('button', 'remove-finish', 'Finish its task, then remove') : null
+  if (finish !== null) {
+    finish.type = 'button'
+    finish.dataset.leaveAfter = lane.name
+    finish.title = 'It gets nothing new, keeps its last task through its check and fixes, and the board removes it once that is done'
+  }
+  actions.append(...(finish === null ? [] : [finish]), sure, keep, el('small', '', `Remove anyway: the board asks the main chat, ${main}, to stop it at a safe point, take it out of the list and close it.`))
   box.append(el('b', '', `Remove ${lane.name}? It is not free.`), list, actions)
+  return box
+}
+
+/**
+ * B1619: the line under a worker that leaves after its last step: "Last step: B1601 · <what it waits for>" and Undo, in plain colours;
+ * once the board filed its remove word, "Being removed".
+ */
+function drawLeavingLine(lane) {
+  const leaving = lane.leaving
+  const box = el('div', 'leaving-line')
+  const words = leaving.lastStep === null ? 'Leaves now' : `Last task: ${leaving.lastStep}`
+  // Chat 1's review, finding 8: "removes it now" only when the board files it now; else what it waits for (the leave pass's own why).
+  const waits = leaving.filing === true ? 'done: the board removes it now' : leaving.waits
+  box.append(el('span', 'leaving-words', `${words} · ${waits}`))
+  // Chat 1's review, finding 10: Undo stays while the remove word still waits; once a hand or the main chat holds it, it is being removed.
+  if (lane.removal?.isOpen === true && lane.removal.state !== 'waiting') box.append(el('span', 'leaving-words', ' · being removed'))
+  else {
+    const undo = el('button', 'leaving-undo', 'Undo')
+    undo.type = 'button'
+    undo.dataset.leaveUndo = lane.name
+    undo.title = 'It stays, and gets work again'
+    undo.disabled = sending.has(`leave:${lane.name}`)
+    box.append(' ', undo)
+  }
+  const problem = problems.get(`leave:${lane.name}`) ?? null
+  if (problem !== null) box.append(el('span', 'leaving-problem', ` ${problem}`))
   return box
 }
 
@@ -5172,6 +5313,18 @@ $('details').addEventListener('click', event => {
   // The person, 2026-10-30: the window's "Add to queue" or "Remove", as a Backlog row's.
   const queue = event.target.closest('[data-queue-add], [data-queue-remove]')
   if (queue !== null) queueClick(queue)
+})
+
+// B1619: "Finish its task, then remove" and its Undo, through the work store (the mark is written before the answer).
+$('lanes').addEventListener('click', async event => {
+  const button = event.target.closest('[data-leave-after], [data-leave-undo]')
+  if (button === null || board === null) return
+  const name = button.dataset.leaveAfter ?? button.dataset.leaveUndo
+  button.disabled = true
+  await sendWork(button.dataset.leaveAfter !== undefined ? { action: 'leave-after', chat: name, origin: 'button' } : { action: 'leave-undo', chat: name }, `leave:${name}`)
+  // The warning stays open until the board took the mark: a refusal shows on the row, and the person can still Remove anyway.
+  if (button.dataset.leaveAfter !== undefined && !problems.has(`leave:${name}`)) warned.delete(name)
+  drawLanes(board)
 })
 
 // B143: "✕ Remove" asks at once for a free worker with nothing queued, else opens (or closes) the warning;

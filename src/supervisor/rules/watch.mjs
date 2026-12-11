@@ -22,7 +22,8 @@ import { INCIDENT_EVIDENCE_CHARS, askFiledMs, openBlockersOf, sinceMs, valueOf }
 import { boardCheckOf, cameBackAt, doneMoveAt, givenToOf, moveOf, queuedTakeOf, wordsOf as lineWordsOf, writerOf } from '../../work/reportLines.mjs'
 import { overlapIn } from '../../work/guards.mjs'
 import { GO_WAIT_MOVES_MS, goWaitedMs } from '../../work/goliveLine.mjs'
-import { isBarred } from '../../work/handOut.mjs'
+import { isBarred, leaverMay } from '../../work/handOut.mjs'
+import { takesNothing } from '../../work/leaving.mjs'
 import { afterPause as afterPauseOf, checkpointOf, heldMs, holdEndOf, isHolding, pauseEndOf as pauseEnd } from '../../work/pause.mjs'
 import { isFailedForGood, stoppedChats, whyClosed } from '../../work/outboxSweep.mjs'
 import { FIRST_SAYING, chatsByRole, oldModFinding } from '../../oldMods.mjs'
@@ -202,18 +203,24 @@ const GIVEN_OR_UNDER_WAY = ['queued', 'taken', 'in progress', 'waiting on you', 
  * task waits by design while only the chats in its `notBy` (the builders) are free. One finding per free worker (key `ready-while-free <worker>`), its waiting tasks in the text and evidence, never one per task. Not while the
  * person pauses or a limit is full.
  */
+/** B1619: the marks of the leaving workers as the view's lanes carry them (state.mjs `lane.leaving`, from the same read of the store). */
+const marksOfView = view => ({ marks: workersOf(view).map(lane => lane.leaving ?? null).filter(mark => mark !== null && typeof mark.chat === 'string') })
+
 function readyWhileFree(view, ctx) {
   if (isPaused(view) || isFull(view)) return []
   // T8.5 step 6 (R7 for good, X111, X112): free is the hand-over's own FREE, the one place: nothing in flight, not held, not
   // checking, idle by its mod's report and running. A worker not on the sequence is handed nothing, so it is never free here.
   const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE)
   if (free.length === 0) return []
+  // B1619 (chat 1's review, finding 87): a worker that leaves could have been given only what the one rule allows (handOut.mjs `leaverMay`).
+  const leaving = marksOfView(view)
   const found = []
   for (const lane of free) {
     const mine = plain(lane.name, view.prefix)
     // The tasks this worker could have been given: not one it is named off (notBy), a kept task only for its own worker, no Touches overlap.
     const waiting = view.ready.filter(one => {
       if (isBarred(one, lane, view.prefix)) return false
+      if (!leaverMay(one, lane, { items: view.items, prefix: view.prefix, leaving })) return false
       if ((one.keptFor ?? null) !== null && plain(one.keptFor, view.prefix) !== mine) return false
       const item = view.items.get(one.id)
       return item !== undefined && overlapIn(view.items, item, GIVEN_OR_UNDER_WAY) === null
@@ -288,7 +295,9 @@ export const OVERLAP_IDLE_MINUTES = 30
  */
 function overlapIdle(view, ctx) {
   if (isPaused(view) || isFull(view)) return []
-  const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE)
+  // B1619: a worker that leaves takes no held new step: it idles by design.
+  const leaving = marksOfView(view)
+  const free = workersOf(view).filter(lane => lane.onSequence === true && lane.handover?.state === STATES.FREE && !takesNothing(lane, leaving, view.prefix))
   const waiting = (view.held ?? []).filter(one => typeof one?.overlap === 'string')
   if (free.length === 0 || waiting.length === 0 || (view.ready ?? []).length > 0) return []
   const key = 'overlap-idle board'

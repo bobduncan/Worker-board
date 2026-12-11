@@ -341,7 +341,8 @@ board switches the partner to high effort and asks it for a fundamental evaluati
 it brings you 2 or 3 other ways to pick (with `approveRebuilds` on, it goes ahead with its advised way and gives you a
 recap); the Focus page shows the count, the evaluation, and a rebuild that waits for you.
 It is also the board's ⚙ panel (B361): "Approve rebuilds by itself" (Off,
-On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
+On); B-max adds "Workers at most" (`maxWorkers`, 5 unless set: a "−", the number and a "+", 1 to 10; B1619: set below the workers on the board, a box
+under it says how many are extra and takes the ticked ones off: a free one at once, a busy one after its last step, "Finish its task, then remove"). "Test runs at once" (`testSlots`, 1 unless set, 1 to 3) is
 in the panel of the PC's first board only, and the CPU line says how many go at once now. Low is always 1, and a go-live check or a
 measurement runs alone. "Test runs at once while Away" (`testSlotsAway`, 1 to 3) is the number while Away is on, until its end time;
 "Same as normal", or not set, is the normal number. The CPU line and the panel say which one counts and why. A click there writes the setting into config.json, every other setting kept, and the board runs on it at once.
