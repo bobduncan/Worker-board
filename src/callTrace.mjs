@@ -323,6 +323,49 @@ export function sentOf(request) {
   return found === null ? null : Number(found[1])
 }
 
+/** B1767: a call's count in its chat's session, from its request id (`<session>-<ms>-<count>`): 1 is the mod's first call after its start. */
+export function countOf(request) {
+  const found = /-\d{12,14}-(\d+)$/.exec(typeof request === 'string' ? request : '')
+  return found === null ? null : Number(found[1])
+}
+
+/** B1767: the board took another call this soon after its send meanwhile: it was taking calls. */
+export const QUICK_TAKE_MS = 100
+/** B1767: the loop held under this meanwhile: it was free. */
+export const FREE_LOOP_MS = 1000
+/** B1767: the board's own part of a held call (from taking it to its answer) is at most this: all its time was before the board took it. */
+export const HELD_OWN_MS = 1000
+
+/**
+ * B1767 (X93 after Resume all, 2026-12-05: Worker 5's first `next` waited 27 s, all of it before the board took it, while the board took
+ * Main's calls within 11 ms and its loop held at most 0.2 s; Worker 6's 5.5 s alike): whether a work call was held in the chat's own
+ * process, never by the board. Held when all its time was before the board took it (`beforeBoard` over its own part, and its own part, from
+ * `arrived` to `answered`, at most HELD_OWN_MS), while the board took another call within QUICK_TAKE_MS of that call's send
+ * (`arrivals`: `[{ arrived, beforeBoard }]` of the other calls; one that arrived between this call's send and its arrival) and the loop
+ * held under FREE_LOOP_MS (`loopMax` over that time). A blocked loop, or a held call with no quick arrival meanwhile (the board took
+ * nothing: its process gone or hung), is the board's. 'first' when it was the chat's first call after its start (`count` 1), 'chat'
+ * otherwise, null when the board held it. The one test of board-slow (server.mjs: a held call is no late call), slowCause and its words. PURE.
+ */
+export function heldInChat({ sent, arrived, answered, count = null, loopMax = null, arrivals = [] }) {
+  if (!finite(sent) || !finite(arrived) || !finite(answered) || arrived < sent) return null
+  const before = arrived - sent
+  const own = answered - arrived
+  if (own > HELD_OWN_MS || before <= own) return null
+  if (!finite(loopMax) || loopMax >= FREE_LOOP_MS) return null
+  const isQuick = one => finite(one?.arrived) && finite(one?.beforeBoard) && one.arrived > sent && one.arrived < arrived && one.beforeBoard <= QUICK_TAKE_MS
+  if (!(Array.isArray(arrivals) ? arrivals : []).some(isQuick)) return null
+  return count === 1 ? 'first' : 'chat'
+}
+
+/** B1767: `heldInChat` of a trace line among the lines of its time (its `loopMax` spans its whole call: a hold after its arrival counts too). PURE. */
+export const heldOfLine = (line, lines) => heldInChat({
+  sent: line?.sent, arrived: line?.arrived, answered: finite(line?.total) && finite(line?.sent) ? line.sent + line.total : null,
+  count: countOf(line?.request), loopMax: line?.loopMax, arrivals: (Array.isArray(lines) ? lines : []).filter(one => one !== line && one?.request !== line?.request),
+})
+
+/** B1767: the words of a held call, the one place board-slow and the cause name it with. */
+export const HELD_WORDS = { chat: "held in the chat's own process", first: "its first call after its start, held in the chat's own process" }
+
 /**
  * The largest reading of `probes` (`[{ at, ms }]`, `at` the probe's end) that overlaps `from`..`to`, with a probe still running at
  * `to` (`pending`: its start) counted as its age then. Null for none.
@@ -417,6 +460,8 @@ export function callTracer({
   const kept = []
   /** Per request id: how many arrivals were seen (a repeat of the mod is the second). */
   const arrivals = new Map()
+  /** B1767: every arrival of the last minutes as `{ arrived, beforeBoard, request }`, also of calls still in flight (heldInChat's quick arrivals). */
+  const taken = []
 
   const push = (list, one) => {
     list.push(one)
@@ -535,6 +580,10 @@ export function callTracer({
     const cpuBefore = typeof boardCpu === 'function' ? boardCpu() : null
     const rebuildsBefore = typeof rebuildsNow === 'function' ? rebuildsNow() : null
     const flight = inFlight
+    const sentAt = sentOf(id)
+    push(taken, { arrived, beforeBoard: sentAt !== null && sentAt <= arrived ? arrived - sentAt : null, request: id })
+    /** B1767: whether this call was held in its chat's own process, answered at `at` (heldInChat, its loop probes from its send to its arrival). */
+    const heldAt = at => (sentAt === null || sentAt > arrived ? null : heldInChat({ sent: sentAt, arrived, answered: at, count: countOf(id), loopMax: probeMax(loop, sentAt, arrived), arrivals: taken.filter(one => one.request !== id) }))
     let isEnded = false
     // B1718: what the call's action and decide waited for (the head of this file).
     const waits = waitsRecorder({
@@ -558,6 +607,8 @@ export function callTracer({
       set(more) {
         if (!isEnded && more !== null && typeof more === 'object') Object.assign(fields, more)
       },
+      /** B1767: whether the call, answered now, was held in its chat's own process (first, chat) or by the board (null). */
+      held: () => heldAt(now()),
       /** B1718: `work()` as this call: every wait it awaits counts for it. */
       within: work => current.run(waits, work),
       end({ isCut = false } = {}) {
@@ -585,6 +636,11 @@ export function callTracer({
           request: id, attempt, sent, arrived, ...(isCut && rebuildsBefore !== null ? { rebuilds: rebuildsNow() - rebuildsBefore } : {}), ...fields, ...(isCut ? { cut: true } : {}), marks,
           total: sent === null ? null : at - sent, beforeBoard: sent === null ? null : arrived - sent,
           inFlight: flight,
+          // B1767: a call held in its chat's own process says so (heldInChat); none for the board's.
+          ...(() => {
+            const held = heldAt(at)
+            return held === null ? {} : { held }
+          })(),
           loopMax: probeMax(loop, from, at), fsMax: fileProbes.fsMax, cpuMax: probeMax(cpu, from, at),
           ...(typeof poolProbe === 'function' ? { poolMax: probeMax(pool, from, at, poolPending), fsWhy: fileProbes.fsWhy } : {}),
           boardCpuMs: used === null ? null : Math.round(((used.user - cpuBefore.user) + (used.system - cpuBefore.system)) / 1000),
@@ -786,8 +842,15 @@ function mostOf(calls, key) {
  * decideWhys (`decideWhysOf`: hand-over decisions that read the state anew, and why) }`; null with no slow call. PURE.
  */
 export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc = null, stalls = [] } = {}) {
-  const calls = slowCalls(Array.isArray(lines) ? lines : [], { overMs, from })
-  if (calls.length === 0) return null
+  const all = Array.isArray(lines) ? lines : []
+  const slow = slowCalls(all, { overMs, from })
+  if (slow.length === 0) return null
+  // B1767: a call held in its chat's own process (heldInChat) is no call of the board's: it is counted apart (`held`, and `first`: its
+  // chat's first call after its start), never in the calls, their parts or shares.
+  const heldOf = slow.map(call => heldOfLine(call, all))
+  const calls = slow.filter((call, index) => heldOf[index] === null)
+  const held = { calls: heldOf.filter(one => one !== null).length, first: heldOf.filter(one => one === 'first').length }
+  if (calls.length === 0) return { calls: 0, from: slow[0].arrived, parts: [], boardShare: null, cpuMax: null, loopMax: null, pc: null, holders: [], slow: [], decideWhys: [], fsWhys: { threads: 0, disk: 0 }, held }
   const shares = sharesOf(calls)
   const whole = Object.values(shares).reduce((a, b) => a + b, 0)
   const parts = whole <= 0 ? [] : Object.entries(shares).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([part, ms]) => [part, Math.round((ms / whole) * 100)])
@@ -798,7 +861,14 @@ export function slowCause(lines, { from = -Infinity, overMs = SLOW_CALL_MS, pc =
   return { calls: calls.length, from: first, parts, boardShare, cpuMax: mostOf(calls, 'cpuMax'), loopMax: mostOf(calls, 'loopMax'), pc: reading, holders: holdersOf(stalls, first),
     slow: slowActionsOf(calls), decideWhys: decideWhysOf(calls),
     // B1718: how many of them saw node's file threads full, and how many a file held, by the two probes (fsWhyOf).
-    fsWhys: { threads: calls.filter(call => call.fsWhy === 'threads').length, disk: calls.filter(call => call.fsWhy === 'disk').length } }
+    fsWhys: { threads: calls.filter(call => call.fsWhy === 'threads').length, disk: calls.filter(call => call.fsWhy === 'disk').length }, held }
+}
+
+/** B1767: the held calls of a cause in words, or '' with none: "2 more held in the chat's own process (2 its first call after its start)". PURE. */
+export function heldCallWords(held, { more = true } = {}) {
+  if (!(held?.calls > 0)) return ''
+  const first = held.first > 0 ? ` (${held.first === held.calls && held.calls === 1 ? 'its first call after its start' : `${held.first} its first call after its start`})` : ''
+  return `${held.calls}${more ? ' more' : ''} slow call${held.calls === 1 ? '' : 's'} ${HELD_WORDS.chat}${first}, not the board's`
 }
 
 /**

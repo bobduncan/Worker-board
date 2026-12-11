@@ -39,7 +39,7 @@ import { BOARD_TRIES } from '../../refineGate.mjs'
 import { rebuildHoldOf } from '../../goalGuard.mjs'
 import { DEAF_KEEP_MS, deafNotOffMs } from '../../hearing.mjs'
 import { isSleep, stallWords } from '../../stallWords.mjs'
-import { PART_WORDS, callWaitWords } from '../../callTrace.mjs'
+import { PART_WORDS, callWaitWords, heldCallWords } from '../../callTrace.mjs'
 import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
@@ -1593,7 +1593,10 @@ function boardSlow(view) {
  * busiest programs then, and where the state was built. Null without slow calls in the trace.
  */
 function causeWords(cause) {
-  if (cause === null || !(cause.calls > 0)) return null
+  if (cause === null || cause === undefined) return null
+  // B1767: the slow calls held in the chats' own processes (callTrace.mjs heldInChat) are named apart, never as the board's.
+  if (!(cause.calls > 0)) return cause.held?.calls > 0 ? `cause: no slow call of the board's since ${secondsOf(cause.from)}; ${heldCallWords(cause.held, { more: false })}` : null
+  const held = cause.held?.calls > 0 ? `; ${heldCallWords(cause.held)}` : ''
   const share = cause.boardShare
   const verdict = !Number.isFinite(share) ? null : share >= 70 ? 'the board computed' : share <= 30 ? 'the board waited for the PC or the disk' : 'the board computed part of it'
   return `cause: ${cause.calls} slow call${cause.calls === 1 ? '' : 's'} since ${secondsOf(cause.from)}`
@@ -1607,6 +1610,7 @@ function causeWords(cause) {
     + holderWords(cause.holders)
     // B1718: the two probes: node's file threads full, or a file held (callTrace.mjs `fsWhyOf`).
     + fsWhyWords(cause.fsWhys)
+    + held
 }
 
 /** B1718: how many slow calls saw node's file threads full, and how many a held file, by the two probes. */

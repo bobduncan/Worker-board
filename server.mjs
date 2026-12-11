@@ -4836,7 +4836,9 @@ async function main(args) {
         return await requests.answer(session, request, () => bridgeWorkOnce(asked, checked, trace))
       } finally {
         stall.done()
-        hearing?.answered(request, clock())
+        // B1767 (X93 after Resume all): a call held in its chat's own process (callTrace.mjs heldInChat: all its time before the board took
+        // it, while the board took others at once and its loop ran free) is no late answer of the board's, so board-slow never counts it.
+        if ((trace?.held?.() ?? null) === null) hearing?.answered(request, clock())
         // B1631: from its begin to its handler's end, never to its close: its answer may start a read after it, which is not the call's.
         // A call cut off before this gets the tracer's count instead (callTrace.mjs `rebuildsNow`: from its arrival to its cut).
         trace?.set({ rebuilds: rebuilds - rebuildsAt })
