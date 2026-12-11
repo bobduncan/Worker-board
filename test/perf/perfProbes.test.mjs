@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { counterRows, latenessStats, loadStats, quantile, samplerScript, startSampler, tickLoop } from '../../tools/perf/lag-probe.mjs'
+import { spawn } from 'node:child_process'
+import { constants, getPriority, setPriority } from 'node:os'
+import { counterRows, fullMask, holderRows, holderScript, latenessStats, loadStats, probe, quantile, samplerScript, startHolder, startSampler, tickLoop } from '../../tools/perf/lag-probe.mjs'
 import { CASES, MASKS, caseOf, folderOf, loadCommand, queuedCaseArgs, tableOf, unfenceSelf, withoutFence } from '../../tools/perf/matrix.mjs'
 import { gateResults, gatesOf, groupOf, parseRuns, perDay, readAll, report, shareOf, stepShare, unionMs } from '../../tools/perf/run-share.mjs'
 import { clipArgs, edgeArgs, frameStats, serveProbe } from '../../tools/perf/video-probe/video-probe.mjs'
@@ -50,6 +52,44 @@ test('lag probe: a short real loop ticks 60 times a second and stops when asked'
   let calls = 0
   const stopped = await tickLoop(5, { stopped: () => ++calls > 3 })
   assert.equal(stopped.lates.length, 3)
+})
+
+test('B1831: the holder sets the probe and itself back to Normal on every core, and its lines say how often and to what it was lowered', () => {
+  assert.equal(fullMask(24), 'FFFFFF')
+  assert.equal(fullMask(4), 'F')
+  const script = holderScript(4242, 'FFFFFF', 100)
+  assert.match(script, /Get-Process -Id 4242/)
+  assert.match(script, /\$mask = \[int64\]0xFFFFFF/)
+  assert.match(script, /foreach \(\$q in @\(\$p, \$me\)\)/, 'the holder holds itself too')
+  assert.match(script, /\$q\.PriorityClass = "Normal"; \$q\.ProcessorAffinity = \[IntPtr\]\$mask/)
+  assert.match(script, /Start-Sleep -Milliseconds 100/)
+  assert.deepEqual(holderRows('noise\r\nlowered 1 BelowNormal FFFFFF\r\nlowered 2 Idle C00000\r\n'), { lowered: 2, loweredTo: 'BelowNormal FFFFFF' })
+  assert.deepEqual(holderRows(''), { lowered: 0, loweredTo: '' })
+})
+
+test('B1831: a probe says how often it was lowered (none where there is no holder)', async () => {
+  const run = await probe({ seconds: 0.2, platform: 'linux' })
+  assert.deepEqual([run.lowered, run.loweredTo], [0, ''])
+})
+
+test('B1831, the real case of 2026-12-11: a process lowered beside the probe is set back to Normal, each time, and counted', { skip: process.platform === 'win32' ? false : 'Windows only', timeout: 60_000 }, async () => {
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 50000)'], { stdio: 'ignore', windowsHide: true })
+  try {
+    setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL)
+    const holder = startHolder({ pid: child.pid, everyMs: 50 })
+    const normal = async (what) => {
+      for (const end = Date.now() + 30_000; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 50))) if (getPriority(child.pid) === constants.priority.PRIORITY_NORMAL) return
+      assert.fail(`not set back to Normal ${what}`)
+    }
+    await normal('the first time')
+    setPriority(child.pid, constants.priority.PRIORITY_LOWEST)
+    await normal('the second time')
+    const held = await holder.stop()
+    assert.ok(held.lowered >= 2, `lowered ${held.lowered} times`)
+    assert.match(held.loweredTo, /^BelowNormal [0-9A-F]+$/)
+  } finally {
+    child.kill()
+  }
 })
 
 test('video probe: dropped frames and the gaps between shown frames; the server serves the page, the clip by range, and takes the result', async t => {
