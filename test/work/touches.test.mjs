@@ -103,6 +103,7 @@ test('B1887: steps that share only the shared docs do not hold each other', () =
   for (const doc of docs) assert.equal(held(`worker-board/src/a.mjs, ${doc}`, `worker-board/src/b.mjs, ${doc}`), null, doc)
   // Only one side names the doc, the other the whole repository; and a step left with only docs.
   assert.equal(held('worker-board', 'worker-board DESIGN.md'), null)
+  assert.equal(held('worker-board DESIGN.md', 'worker-board'), null)
   assert.equal(held('DESIGN.md', 'DESIGN.md'), null)
 })
 
