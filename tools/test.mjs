@@ -17,7 +17,9 @@
 // back the results of the files after the open one. The watchdog also ends what the run started outside its tree that names its
 // folder (on a path boundary; never in a folder that is or holds a board's, nor when the list of boards cannot be read).
 // One check (2026-11-30): `GOLIVE_EVENTS=<file>` (land.ps1) keeps the reporter's lines in that file, and how long no test or test
-// file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean).
+// file has ended in <file>.quiet; `--stopped=<file>` reads both after a stop (src/runStop.mjs says what they mean). land.ps1 writes the time of
+// its stop to <file>.stopat (B1768), so how old the last look was is measured at the stop, not at the read (lookAge). Any other stop, also the
+// test queue's cap, writes none: the age is then measured at the read.
 // F135 (B422's go-live, 2026-12-01): whoever stops a run decides that it was stopped, never its lines: while a stop ends the test files, node's
 // runner may go on, to its whole summary. So what was open is written down before, in <file>.open (writeOpen), and --stopped goes by that.
 // F95 (2026-11-30): the 15 minutes are time awake (src/awakeClock.mjs): a run that spans a sleep of the PC goes on after it. Two full
@@ -442,15 +444,31 @@ function writtenOpen(eventsFile, lines) {
 }
 
 /**
+ * B1768: how old a look (`written`, writeOpen) was when the run was stopped, and whether it still tells how long nothing had ended. The one
+ * place of this rule. `stopAt` is the PC's clock at the stop (land.ps1 writes it to <file>.stopat): a slow teardown or a sleep of the PC between
+ * the stop and this read does not age the look. A look written up to one look after the stop (the run was being stopped) is a fresh one.
+ * Without a stop time (an older caller) the age is measured at `now`, the read. PURE.
+ */
+export function lookAge(written, stopAt, now) {
+  if (written === null) return { lookMs: null, known: true, oldLook: null }
+  const stopped = Number.isFinite(stopAt) && stopAt > 0
+  const since = (stopped ? stopAt : now) - written.at
+  const lookMs = stopped && since < 0 && since >= -written.everyMs ? 0 : since
+  const known = written.stopping || (lookMs >= 0 && lookMs <= OLD_LOOKS * written.everyMs)
+  return { lookMs, known, oldLook: !known && !stopped ? 'read' : null }
+}
+
+/**
  * One check: what a stopped run left in `eventsFile` (its reporter's lines) and beside it: `{ open, quietMs, lookMs }`, the files still open
  * with their tests, as paths from `cwd` with /, how long awake no test or file had ended at its last look (src/runStop.mjs stopKind reads
- * both), and how long ago (by the PC's clock) what was open was written down, null when it was not. Nothing that can be read: no file, and null.
+ * both), and how long before the stop (lookAge) what was open was written down, null when it was not. Nothing that can be read: no file, and null.
  * F135: ask it only of a run that was stopped. Its lines may go on after the stop, so it goes by what was written down before (writeOpen):
  * - by the run itself, right before it stopped itself: exactly that;
  * - at a look (something else stopped it): that, and every file that started after it. So none that was open is missing, though one that ended
  *   since may be named. That can only keep a stop from being the change's own fault (that needs every open file to be the change's). So one or
- *   two looks more change nothing. Older than OLD_LOOKS looks: the looks had stopped (the PC slept, the tool was held up), so how long
- *   nothing had ended is not known either (null), and a stop at the limit is never the change's own fault.
+ *   two looks more change nothing. Older than OLD_LOOKS looks at the stop (lookAge): the looks had stopped (the PC slept, the tool was held
+ *   up), so how long nothing had ended is not known either (null), and a stop at the limit is never the change's own fault. Without a stop
+ *   time the age is the one at the read, and an old look that way is marked `oldLook: 'read'`.
  * Without it: by the lines alone.
  */
 export function stoppedRun(eventsFile, cwd = process.cwd(), now = Date.now()) {
@@ -468,13 +486,15 @@ export function stoppedRun(eventsFile, cwd = process.cwd(), now = Date.now()) {
   if (written !== null && !written.stopping) {
     for (const file of startedFiles(lines.subarray(written.bytes))) if (!open.some(one => one.file === file)) open.push({ file, tests: [] })
   }
-  const lookMs = written === null ? null : now - written.at
-  const known = written === null || written.stopping || (lookMs >= 0 && lookMs <= OLD_LOOKS * written.everyMs)
+  const stopText = read(`${eventsFile}.stopat`).toString().trim()
+  const stopAt = /^\d+$/.test(stopText) ? Number(stopText) : null
+  const { lookMs, known, oldLook } = lookAge(written, stopAt, now)
   const quiet = read(`${eventsFile}.quiet`).toString()
   return {
     open: open.map(one => ({ file: relative(cwd, resolve(cwd, one.file)).replace(/\\/g, '/'), tests: one.tests })),
     quietMs: known && /^\d+$/.test(quiet) ? Number(quiet) : null,
     lookMs,
+    ...(oldLook === null ? {} : { oldLook }),
   }
 }
 
