@@ -27,7 +27,7 @@ import { boardLanes, isWakeWord, wakeWordOf, wakerOrder } from './say.mjs'
 import { envelopesOf } from './work/handover.mjs'
 import { isHolding } from './work/pause.mjs'
 import { CARRY_SEND_MS, CARRY_VERDICT_MS, COURIER, COURIER_WAIT_MS, carriedChats, carrierOf, carryWord, isSendRefusal, isSilentSend, noteHandRefused, plainWhy } from './wakeCarry.mjs'
-import { moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
+import { TORN, moveInPlace, readKept, stampOf, writeUnflushed } from './write.mjs'
 
 /** A wake attempt sent this long ago without the woken chat's report is failed. */
 export const WAKE_VERDICT_MS = 2 * 60_000
@@ -966,13 +966,16 @@ export function wakesOfFile(value) {
 /**
  * The record at the board's start: `{ record, setAside, unread }`, as `readReports`: no file is an empty record; a torn
  * file or one of another shape is moved aside as `<file>.broken-<time>`; one that could not be read or moved is `unread`.
+ * B1864: `keepAside` false: neither is moved, the read gives `code` TORN (src/write.mjs `readKept`).
  */
-export async function readWakes(file, now, fs = undefined) {
-  const read = await readKept(file, now, fs)
+export async function readWakes(file, now, fs = undefined, { keepAside = true } = {}) {
+  const read = await readKept(file, now, fs, { keepAside })
   // B1721: `code` for a file that is there but could not be read: the board owes its read and writes nothing over it until then.
   if (read.value === null) return { record: emptyWakes(), setAside: read.setAside, unread: read.unread, ...(typeof read.code === 'string' ? { code: read.code } : {}) }
   const record = wakesOfFile(read.value)
   if (record !== null) return { record, setAside: null, unread: null }
+  // B1864: a read that writes nothing (`keepAside` false) leaves a file of another shape where it is, owed.
+  if (!keepAside) return { record: emptyWakes(), setAside: null, unread: 'not wakes, not read yet', code: TORN }
   const aside = `${file}.broken-${stampOf(now)}`
   try {
     await moveInPlace(file, aside, fs)

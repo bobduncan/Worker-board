@@ -219,6 +219,9 @@ export const stampOf = ms => {
   return `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
 }
 
+/** B1864: the code of a torn file that a read which writes nothing left where it was (`readKept` with `keepAside` false). */
+export const TORN = 'torn'
+
 /**
  * A JSON file the board keeps and reads at its start: `{ value, setAside, unread }`. Not there: value null, nothing
  * else. One that does not parse (torn by a restart or a power cut) is kept aside as `<file>.broken-<time>` and the
@@ -227,8 +230,10 @@ export const stampOf = ms => {
  * (B1638: timed, for a file the Supervisor's sync reads). B1708: `missing` is true only for a file that is not there (ENOENT).
  * B1721: one that could not be read also gives `code`, its error's (EBUSY, EMFILE, ...). Its value null is no empty file: a caller
  * whose next write would replace the file reads it again first (server.mjs, the start's files), and writes nothing over it until then.
+ * B1864: `keepAside` false (the owed read of a board process that does not run the loops, which writes nothing): a torn file is not
+ * moved aside but is `code` TORN, so it stays owed and the process that runs the loops keeps it aside as before.
  */
-export async function readKept(file, now, fs = files, { parse = JSON.parse } = {}) {
+export async function readKept(file, now, fs = files, { parse = JSON.parse, keepAside = true } = {}) {
   let text
   try {
     text = await again(() => fs.readFile(file, 'utf8'))
@@ -239,6 +244,7 @@ export async function readKept(file, now, fs = files, { parse = JSON.parse } = {
   try {
     return { value: parse(text.replace(/^\uFEFF/, '')), setAside: null, unread: null }
   } catch {
+    if (!keepAside) return { value: null, setAside: null, unread: 'torn, not read yet', code: TORN }
     const aside = `${file}.broken-${stampOf(now)}`
     try {
       await moveInPlace(file, aside, fs)
