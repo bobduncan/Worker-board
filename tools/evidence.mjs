@@ -182,6 +182,8 @@ export const CLEAN_RUN = runHere
 /** F160 (chat 1's review, 4): the limits of closeLeft's two calls; src/cpu.mjs and src/keeperStart.mjs cap their calls the same way. */
 const KILL_LIMIT_MS = 20_000
 const SWEEP_LIMIT_MS = 30_000
+/** Chat 1, 2026-12-11: how long closeLeft looks for the browser's end after a taskkill that answered 255 (it looks every 100 ms). */
+const ENDED_WAIT_MS = 10_000
 
 /**
  * Ends what is left of the browser started with this profile: the first process's tree, then any by its profile. A browser node has
@@ -193,13 +195,19 @@ const SWEEP_LIMIT_MS = 30_000
  * not, in a few words: a retry starts only after a clean-up that finished.
  * F163 (small 1): the sweep knows the profile quoted too (user-data-dir="<profile>"), as Chromium writes its children's command lines
  * (src/supervisor/browsers.mjs profileOf): those outlive their parent.
+ * Chat 1, 2026-12-11 (B1643's gate, the PC on Low): taskkill /T answers 255 when it could not end some process of the tree, also one that
+ * ended by itself meanwhile (a browser's children end with it). That counts as finished once node sees the browser itself ended
+ * (`endedWithin`, up to `endedWaitMs`): every process of a real Edge or Chrome holds its profile, so the sweep after it ends the rest.
+ * Another code, or a browser still running, stays why it did not finish. Measured that evening: 2 of 8 real Edge trees ended this way
+ * answered 255, each with the browser ended and nothing of its profile left.
  */
-export async function closeLeft(child, profile, run = CLEAN_RUN) {
+export async function closeLeft(child, profile, run = CLEAN_RUN, endedWaitMs = ENDED_WAIT_MS) {
   let why = null
   if (child.exitCode === null && child.signalCode === null) {
     if (process.platform === 'win32') {
       const killed = await run('taskkill', ['/F', '/T', '/PID', String(child.pid)], { timeoutMs: KILL_LIMIT_MS })
-      if (!finished(killed, [0, 128])) why = `taskkill ${unfinished(killed, KILL_LIMIT_MS)}`
+      const partly = finished(killed, [255]) && await endedWithin(child, endedWaitMs)
+      if (!finished(killed, [0, 128]) && !partly) why = `taskkill ${unfinished(killed, KILL_LIMIT_MS)}`
     } else child.kill('SIGKILL')
   }
   if (process.platform !== 'win32') return why
@@ -209,6 +217,11 @@ export async function closeLeft(child, profile, run = CLEAN_RUN) {
   const swept = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', query], { timeoutMs: SWEEP_LIMIT_MS })
   if (why === null && !finished(swept, [0])) why = `the profile's sweep ${unfinished(swept, SWEEP_LIMIT_MS)}`
   return why
+}
+/** Whether node sees `child` ended (its exit code or signal) within `ms`, looking every 100 ms. */
+const endedWithin = async (child, ms) => {
+  for (const end = Date.now() + ms; child.exitCode === null && child.signalCode === null && Date.now() < end;) await sleep(100)
+  return child.exitCode !== null || child.signalCode !== null
 }
 /** Whether a runHere answer finished with one of `codes`; and, when it did not, why in a few words. PURE. */
 const finished = (answer, codes) => answer?.error === null && codes.includes(answer.code)
