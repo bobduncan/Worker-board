@@ -13420,6 +13420,14 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   no browser is left. The stand-in's own child is detached, as a real browser's are: node's job ends the children it starts with their
   parent, so a taskkill without /T went unseen. The /json case has a bound of its own (within, 15 s): node's timeout of a test is no
   answer for a mutant.
+- **F163b, a fast evidence test** (2026-12-11, chat 2 on chat 1's ask: 150 s of a gate): the end of a shot waits up to 2 s for the
+  browser's own exit only after Browser.close was sent; after a stall or a failure nothing asked it to end, so closeLeft runs at once
+  (2 s less per failed shot in real use too). In the tests: the stand-in shots and "it renders" run four at a time in one group
+  (none moves TEMP; each checks its own shot folders are gone); a try meant to stall has a 1.5 s deadline, a try that must succeed a
+  load-safe 15 s (perTry), so a busy gate never turns one red; point 11 scaled (7 s lost, a 0.5 s page, a 5.5 s budget: 5 s to
+  spare). Real Edge in three cases: "it renders", the checked case, and chat 4's start-retry, which also holds F153's "nothing in
+  TEMP" (a 2 s page) and "no browser left" (review 5's; a stall's clean-up is pinned on the stand-ins). The sweep's case pins that
+  another case's browser, its profile in a folder beside it, is never swept.
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the
@@ -13429,4 +13437,6 @@ answers (review 4); a stall whose taskkill is cut, one whose folder stays (EBUSY
 start (the delta check). F163: a browser that ignores the close frame (the deadline ends the shot, the browser and its folder still go); a
 DevTools error answer, a screenshot with no data and a layout error answer, none tried again; a stand-in browser's own child gone with it
 (taskkill /T); a /json that never answers ("The browser has no page." within the start's bound); quoted and unquoted leftovers swept
-through the default runner; closeLeft waiting for each call; the command's lines.
+through the default runner; closeLeft waiting for each call; the command's lines. F163b: a browser asked to close ends by itself and
+gets no taskkill; a stalled one gets its taskkill at once after the deadline (well under the 2 s wait); another case's leftovers are not
+swept.

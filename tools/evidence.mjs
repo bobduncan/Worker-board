@@ -306,6 +306,8 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
   let deadline
   // F160: whether the shot's own limit ended it.
   let timedOut = false
+  // F163b: whether the browser was asked to close (Browser.close): only then does it end by itself.
+  let closing = false
   try {
     let port
     for (let attempt = 1; attempt <= 2 && port === undefined; attempt++) {
@@ -391,6 +393,7 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
     if (shot.result?.data === undefined) throw shotError(`No picture: ${shot.error?.message ?? 'the browser sent none'}`, shot.error?.stalled === true)
     await mkdir(dirname(resolve(out)), { recursive: true })
     await writeFile(out, Buffer.from(shot.result.data, 'base64'))
+    closing = true
     await send('Browser.close')
     return { out, layout }
   } catch (error) {
@@ -399,7 +402,8 @@ async function shootOnce({ browser = findBrowser(), html, url, layoutScript, vie
   } finally {
     clearTimeout(deadline)
     socket?.close()
-    for (let i = 0; i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
+    // F163b: a browser asked to close gets up to 2 s to end by itself; after a stall or a failure nothing asked it, so it is ended at once.
+    for (let i = 0; closing && i < 20 && child.exitCode === null && child.signalCode === null; i++) await sleep(100)
     const left = await clearOut()
     if (left !== null && failure instanceof Error) failure.leftover = left
   }
