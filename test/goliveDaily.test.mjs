@@ -607,6 +607,10 @@ test('the real commands land.ps1 uses: daily-due, daily-own, daily-run and stop-
   writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: 300_000 }))
   assert.equal(stop('main', 'limit', at('stopped')).kind, 'own-gate')
   assert.equal(stop('rerun', 'limit', at('stopped'), '--test', 'test\\own.test.mjs').kind, 'could-not-check')
+  // B1768: the words of an age measured at the read reach the refusal.
+  writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: null, oldLook: 'read' }))
+  assert.match(stop('main', 'limit', at('stopped')).why, /measured when it was read, as no time of the stop was given$/)
+  writeFileSync(at('stopped'), JSON.stringify({ open: [{ file: 'test/own.test.mjs', tests: [] }], quietMs: 300_000 }))
   const rerun = stop('rerun', 'stall', at('gone'), '--test', 'test\\own.test.mjs')
   assert.deepEqual([rerun.kind, rerun.open, rerun.file, rerun.quietMin], ['own-gate', ['test/own.test.mjs'], 'test/own.test.mjs', null], 'its own file was the open one')
   assert.equal(ask('stop-kind', '--run', 'main', '--by', 'stall', '--changed', at('gone'), '--stopped', at('stopped'), '--out', at('stop.json')).kind, 'could-not-check', 'an unread change')

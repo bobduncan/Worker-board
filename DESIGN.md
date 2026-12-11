@@ -11299,7 +11299,7 @@ passed alone), hours after the decision. A go-live lands exactly the commit it t
   All of it is time awake. tools/test.mjs writes its reporter's lines where `GOLIVE_EVENTS` says and leaves them there (no test sees
   the variable), and at each look of the stall watchdog (30 s) how long no test or file has ended, to `<that file>.quiet`. That is at most a
   look or two too short, never too long. What was open then is written down with it (F135, the next part). After the stop the gate worktree's own
-  `node tools/test.mjs --stopped=<file>` gives both as JSON: `{ open: [{ file, tests }], quietMs, lookMs }`. When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
+  `node tools/test.mjs --stopped=<file>` gives both as JSON: `{ open: [{ file, tests }], quietMs, lookMs }` (and `oldLook: 'read'`, B1768, when the look was old and no stop time was given). When it cannot, no file is named. Tests: test/runStop.test.mjs, test/landingKind.test.mjs
   (every refusal of land.ps1) and test/landScriptFull.test.mjs (the real script).
 - **What was open when a run was stopped** (F135, 2026-12-01). Whoever stops a run decides that it was stopped, never its lines. In B422's go-live the stall
   watchdog's `taskkill` ended a hanging file, and node's runner still wrote its whole summary before it was ended itself. The verdict

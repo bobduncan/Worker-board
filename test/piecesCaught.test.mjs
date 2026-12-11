@@ -190,11 +190,13 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     assert.match(got.piece.text, /a test file failed whole: .*list\.test\.mjs \(.+\)/)
   })
 
-  it('B1768: a failing case whose name holds ") # " is caught; a failing todo with a reason is not', () => {
+  it('B1768: a failing case whose name holds a bracket, a space and a hash is caught and named whole; a failing todo with a reason is not', () => {
     const run = text => caught(answerOf({ status: 1, stdout: text, stderr: '' }))
     const failing = (mark, name) => `✖ failing tests:\n\ntest at test\\a.test.mjs:1:1\n${mark} ${name} (0.5ms)\n  AssertionError [ERR_ASSERTION]: no\n  { code: 'ERR_ASSERTION' }\n`
     const summary = '✖ reads f(x) # twice (0.5ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n'
-    assert.equal(run(summary + failing('✖', 'reads f(x) # twice')).ok, true)
+    const hit = run(summary + failing('✖', 'reads f(x) # twice'))
+    assert.equal(hit.ok, true)
+    assert.match(hit.text, /failed assertion in "reads f\(x\) # twice": /)
     assert.equal(run(summary + failing('⚠', 'later one (todo) # reason')).ok, false)
   })
 
@@ -205,6 +207,15 @@ describe('what a pieces job counts as proof', { concurrency: 6 }, () => {
     assert.match(run(fail('', 1, 'one')).text, /failed assertion in "one"/)
     assert.match(run(`# Subtest: s\n${fail('    ', 1, 'inner')}\n    1..1\nnot ok 1 - s\n  ---\n  type: 'suite'\n  ...`).text, /failed assertion in "inner"/)
     assert.equal(run(fail('', 1, 'one', '  # cancelled by the test\n')).answer, false)
+  })
+
+  it('B1768: tap: a parent that only says its subtest failed is no failure of its own; a subtest\'s plan line does not cut a case', () => {
+    const run = body => caught(answerOf({ status: 1, stdout: `TAP version 13\n${body}\n1..1\n# tests 1\n# pass 0\n# fail 1\n# cancelled 0\n`, stderr: '' }))
+    const nested = error => `# Subtest: s\n    not ok 1 - inner\n      ---\n      error: '${error}'\n      code: 'ERR_ASSERTION'\n      ...\n    1..1\nnot ok 1 - s\n  ---\n  type: 'suite'\n  failureType: 'subtestsFailed'\n  error: '1 subtest failed'\n  ...`
+    assert.equal(run(nested('timed out')).answer, false)
+    assert.match(run(nested('no')).text, /failed assertion in "inner"/)
+    const planned = "not ok 1 - one\n  ---\n  error: 'no'\n    1..1\n  code: 'ERR_ASSERTION'\n  ..."
+    assert.match(run(planned).text, /failed assertion in "one"/)
   })
 
   it('B1768: an empty describe() beside only a skipped and a todo case is "no case ran", in every reporter', async () => {

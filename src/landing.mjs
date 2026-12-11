@@ -123,15 +123,17 @@ export function failuresOf(output) {
     }
     return blocks.map(block => block.join('\n'))
   }
-  // B1768: a block also ends at a plan line (`1..N`) and at a column-0 `# ` line (the summary), or the last failing case would take in
+  // B1768: a block also ends at a plan line of the top level (`1..N`) and at a column-0 `# ` line (the summary), or the last failing case would take in
   // the summary's `# cancelled 0`, which reads as a word of a time limit. A case's own lines are indented.
   const tap = []
   for (const line of lines) {
     if (/^\s*not ok \d+/.test(line)) tap.push([line])
-    else if (tap.length > 0 && /^(?:\s*(?:ok \d+|# Subtest|\d+\.\.\d+\s*$)|# )/.test(line)) tap.push(null)
+    else if (tap.length > 0 && /^(?:\s*(?:ok \d+|# Subtest)|\d+\.\.\d+\s*$|# )/.test(line)) tap.push(null)
     else if (tap.length > 0 && tap.at(-1) !== null) tap.at(-1).push(line)
   }
-  return tap.filter(block => block !== null).map(block => block.join('\n'))
+  // B1768: tap prints the parent of a failing subtest as a failure of its own (`subtestsFailed`), which the spec list leaves out; its
+  // children are listed themselves. Counted, it would read 'real' beside only unsure ones.
+  return tap.filter(block => block !== null).map(block => block.join('\n')).filter(text => !/^\s*failureType: 'subtestsFailed'/m.test(text))
 }
 
 /** Whether every failure a run lists is `unsure` by its text alone (which cannot tell node's own timeout from a test that says so); false when it lists none. */

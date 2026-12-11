@@ -10,7 +10,7 @@
 // folder: the worktree (its top); results: a folder outside it, on the same drive, of this job alone; script: its file, or a list with each
 // other file it reads. A piece that must make a test fail (a mutant) uses caught(), never `ok: !got.ok`: that counts a test file that cannot load
 // (a typing error) as a catch, and names no case. caught() is right only when a case failed by an assertion (or by its own named time limit) and
-// its words name that case (with an async tests(): `caught(await tests())`, a promise is refused); answerOf gives no answer for a green run in which no case ran (a --test-name-pattern that no case has; give it `{ cwd: folder }` so that the file is known by its path). Known limit: a case whose name has no space and ends like a file's path (`a.mjs`), or is the very name of a file in the folder the tests ran in ('package.json'), is read as a file: such a run has no answer (safe). A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
+// its words name that case (with an async tests(): `caught(await tests())`, a promise is refused); answerOf gives no answer for a green run in which no case ran (a --test-name-pattern that no case has, or an empty describe() beside only skipped or todo cases: node's own pass and fail count 0; give it `{ cwd: folder }` so that the file is known by its path). Known limit: a case whose name has no space and ends like a file's path (`a.mjs`), or is the very name of a file in the folder the tests ran in ('package.json'), is read as a file: such a run has no answer (safe). A piece's run (and the control) gives `{ answer, ok, text, limit }`: whether it has an answer at all, whether that is
 // right, its words, and whether a test's own time limit gave it (answerOf says when; never that of a subtest of a test()). Anything else, also an
 // error, is no answer.
 // - A result is saved only with an answer, whole (a new file, moved into place), and counts only for exactly the same commit, script texts,
@@ -512,7 +512,7 @@ const failureOfCase = (block) => {
   const lines = block.split('\n')
   const at = lines.findIndex(line => /^[✖⚠] /.test(line))
   // A todo case that fails shows as ⚠ (spec) or with a mark after its name (tap): it is no failure of the run, and no catch.
-  if (at >= 0) return { name: /^[✖⚠] (.+?)(?: \([\d.]+ms\))?(?: # .*)?$/.exec(lines[at])?.[1], error: lines[at + 1]?.trim() ?? '', todo: lines[at].startsWith('⚠') }
+  if (at >= 0) return { name: /^[✖⚠] (.+?)(?: \([\d.]+ms\)(?: # .*)?)?$/.exec(lines[at])?.[1], error: lines[at + 1]?.trim() ?? '', todo: lines[at].startsWith('⚠') }
   const name = /^\s*not ok \d+ - (.+?)(?: # .*)?$/.exec(lines[0])?.[1]
   const todo = / # /.test(lines[0].replace(/^\s*not ok \d+ - /, ''))
   const from = lines.findIndex(line => /^\s*error:/.test(line))
