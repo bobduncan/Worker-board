@@ -13242,6 +13242,12 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   Point 11 (B1880's gate, 2026-12-11): the real-browser start-retry test keeps the shot's own 60 s (a real page overran 12 s under load
   and F160's second try made a third start); the page's budget starting at the connection is pinned on the stand-in (10 s lost, a 5 s
   page, a 14 s budget, no second try).
+  The round's mutants (2026-12-11, chat 1: a fault that removes a bound fails the test within its own bound, never by a hang): a test
+  that starts a real browser takes its folder from browserTemp, whose first after() ends whatever holds that folder before the removal
+  (with a left browser still writing, rm's retries re-walk the tree at each level and the test never ended); the late page asserts that
+  no browser is left. The stand-in's own child is detached, as a real browser's are: node's job ends the children it starts with their
+  parent, so a taskkill without /T went unseen. The /json case has a bound of its own (within, 15 s): node's timeout of a test is no
+  answer for a mutant.
 Tests: test/evidence.test.mjs, a browser stand-in (a waiting node process and a small DevTools socket; killed or counted as running
 only while node has seen no end of it, review 1): a screenshot that never answers starts over once with the first browser ended and its
 folder gone before the second launch, and says so; a second stall, a layout error, a browser that closes the connection (during the

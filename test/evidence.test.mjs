@@ -179,7 +179,7 @@ test('F153: the browser\'s temporary folder is inside the shot\'s own folder', (
 })
 
 test('F153: a shot leaves no browser files in the temporary folder it was started under', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
-  const temp = await tempDir(t, 'f153-shot-')
+  const temp = await browserTemp(t, 'f153-shot-')
   const keep = { TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR }
   t.after(() => {
     for (const [key, value] of Object.entries(keep)) {
@@ -218,7 +218,7 @@ const until = async (found, tries = 80) => {
 }
 
 test('F149b, a checked case: what a fresh browser leaves (Cr24 packages, cv_debug.log, Importer_*, msedge*BITS) lands in its own folder, which goes', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
-  const temp = await tempDir(t, 'f149b-left-')
+  const temp = await browserTemp(t, 'f149b-left-')
   tempFor(t, temp)
   const { work, profile, env } = await browserFolder('f149b-browser-')
   assert.equal(dirname(work), temp)
@@ -254,8 +254,30 @@ const marked = async (mark, stop = false) => {
   return answer.error === null ? Number(answer.stdout.trim().split(/\s+/).at(-1)) : null
 }
 
+/**
+ * F163 (chat 1, p2b): the folder of a test that starts a real browser (tempDir). Its first after() ends whatever still holds the folder in
+ * its command line (marked: the folder is new to this run), before the removal runs. A fault that leaves a browser then fails the test by
+ * its assertions: with a live browser holding and writing its folder, rm's retries walk the tree again at each level, without end in
+ * practice, and the test never ended (2026-12-11, 6 min at ~2.7 cores; node's timeout of a test does not cover its after()).
+ */
+const browserTemp = async (t, prefix) => {
+  let temp = null
+  t.after(async () => { if (temp !== null) await marked(temp, true) })
+  temp = await tempDir(t, prefix)
+  return temp
+}
+
+/**
+ * F163 (chat 1): `promise`'s end (null, or its error), or 'no end' once `ms` passed: a test's own bound on one wait, so a fault that
+ * hangs fails by an assertion within it; an end by node's timeout of the test is no answer for a mutant.
+ */
+const within = (promise, ms) => {
+  let timer
+  return Promise.race([promise.then(() => null, error => error), new Promise(done => { timer = setTimeout(done, ms, 'no end') })]).finally(() => clearTimeout(timer))
+}
+
 test('F149b (chat 4\'s finding): a start that fails is tried once more in a fresh folder, the first one ended', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 120_000 }, async t => {
-  const temp = await tempDir(t, 'f149b-start-')
+  const temp = await browserTemp(t, 'f149b-start-')
   tempFor(t, temp)
   const profiles = []
   let first = null
@@ -279,9 +301,11 @@ test('F149b (chat 4\'s finding): a start that fails is tried once more in a fres
 })
 
 test('F149b review 5: a page past its budget ends the shot with why', { skip: browser === null && 'no Edge or Chrome on this PC', timeout: 90_000 }, async t => {
-  const temp = await tempDir(t, 'f149b-late-')
+  const temp = await browserTemp(t, 'f149b-late-')
   tempFor(t, temp)
   await assert.rejects(shootPage({ browser, html: '<p>late</p>', layoutScript: 'new Promise(() => {})', out: join(temp, 'late.png'), timeoutMs: 3000 }), /took too long/)
+  // F163 (chat 1, b): past the deadline the browser is still ended (a stand-in in 'small 2' pins the same on a frozen one).
+  assert.equal(await until(async () => (await marked(temp)) === 0, 4), true, 'no browser left')
   assert.deepEqual(await readdir(temp), [])
 })
 
@@ -409,7 +433,10 @@ const standIn = async (t, answer, { ignoreClose = false, grandchild = null } = {
     mkdirSync(profile, { recursive: true })
     writeFileSync(join(profile, 'DevToolsActivePort'), `${server.address().port}\n/devtools/browser/x`)
     const grand = grandchild === null ? null : `require('node:fs').writeFileSync(${JSON.stringify(grandchild.ranFile)}, ''); setTimeout(() => {}, 60000)`
-    const code = grand === null ? 'setTimeout(() => {}, 60000)' : `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}, '--', ${JSON.stringify(grandchild.mark)}], { stdio: 'ignore', windowsHide: true }); setTimeout(() => {}, 60000)`
+    // Detached, as a real browser's children are: node puts each child it starts in a job that ends it with its parent (libuv's, kill on
+    // close), so a child started without it died with the stand-in, and a taskkill without /T went unseen (F163's p4, 2026-12-11). A
+    // browser starts its children itself, outside any job.
+    const code = grand === null ? 'setTimeout(() => {}, 60000)' : `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grand)}, '--', ${JSON.stringify(grandchild.mark)}], { stdio: 'ignore', windowsHide: true, detached: true }); setTimeout(() => {}, 60000)`
     const child = spawn(process.execPath, ['-e', code], options)
     children.push(child)
     const own = children.length
@@ -614,9 +641,10 @@ test('F163 (small 6): a /json that never answers ends within the start\'s bound,
     children.push(child)
     return child
   }
-  const began = Date.now()
-  await assert.rejects(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 8 }), /^Error: The browser has no page\.$/m)
-  assert.ok(Date.now() - began < 15_000, `took ${Date.now() - began} ms (bound: 2 s of /json, then the clean-up)`)
+  // The test's own bound (within): 2 s of /json, then the clean-up; a /json without its bound fails here, not by node's timeout.
+  const ended = await within(shootPage({ browser: 'stand-in', html: '<p>x</p>', layoutScript: '({ width: 1, height: 1 })', out: join(temp, 'x.png'), launch, startTries: 8 }), 15_000)
+  assert.notEqual(ended, 'no end', 'the shot ended within 15 s')
+  assert.match(String(ended), /^Error: The browser has no page\.$/m)
   assert.ok(held.length >= 1, 'the /json request reached the stand-in')
   assert.deepEqual(await readdir(temp), [])
 })
