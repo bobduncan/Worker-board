@@ -60,7 +60,7 @@ import { assetsOf, backlogViewOf, chatFile, chatHomeOf, storedOfChatPath, chatsF
 import { REFERENCE_BYTES, ideasFolder, referencesFolder, checkDesign, designActivity, designState, picturesActivity, inTurn, parseDesignSettings, promptFor } from './src/design.mjs'
 import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
-import { boardView, exitAt, keptStart, lastStopOf, stopWhy, writeStop } from './src/boardSelf.mjs'
+import { REST_LIMIT_MS, boardView, guardedRun, keptStart, lastStopOf, leavingNoticeMs, openWork, restLine, stopWhy, waitedWork, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
 import { isShutdownDue, shutdownSign, shutdownView } from './src/shutdown.mjs'
 import { boardAddress, gamePortFor, workerPort, boardsFile, readBoards, recordingBoardPort, launchEntry, registerHome, resolvePort, withEntry } from './src/ports.mjs'
@@ -176,7 +176,7 @@ import { findGameFile } from './src/gameFile.mjs'
 import { absentAs, readKept, sweepBeside, writeAtomic, writeUnflushed } from './src/write.mjs'
 import { readOwed } from './src/owedRead.mjs'
 import { claimUntilWritten } from './src/bridgeClaim.mjs'
-import { afterError, failingLine, fileLog, loopRecord, settleWithin } from './src/loops.mjs'
+import { afterError, failingLine, fileLog, loopRecord, restBeforeEnd, settleWithin } from './src/loops.mjs'
 import { fileHolders } from './src/work/holders.mjs'
 import { isNoBranch } from './src/work/noBranch.mjs'
 
@@ -274,6 +274,8 @@ const leaveHold = async () => {
   console.log(`F156: the leave hold was never let go (${LEAVE_HOLD} is still there after ${HOLD_CAP_MS / 1000} s); the board ends with ${LEAVE_HOLD_FAILED}.`)
   process.exit(LEAVE_HOLD_FAILED)
 }
+/** B1726: a test's slow run after an answer, for the running-board checks and the measure: 0 (none) on a real board. */
+const AFTER_ANSWER_DELAY_MS = Number(process.env.WORKER_BOARD_AFTER_ANSWER_DELAY_MS) > 0 ? Number(process.env.WORKER_BOARD_AFTER_ANSWER_DELAY_MS) : 0
 /**
  * B934: a test's state rebuild that holds the event loop this long (as the stalls of 2026-11-02 did, X93), so a copy of the
  * board shows end to end that its stall log names the rebuild. 0 (none) on a real board.
@@ -516,6 +518,9 @@ export function createBoard({
   track = (words, fn) => fn(),
   // B1139: a chat's work call's trace (src/callTrace.mjs `open`), by its request id; null when the board traces none.
   traceCall = () => null,
+  // B1726: `openCall(name)` counts a call that writes until its handler ends (also when its page or chat is gone), answering
+  // its end; a restart waits for it. A call the closing board refuses (below) is not counted, nor is a read.
+  openCall = () => () => {},
 }) {
   // B529: what the page or a chat's mod writes into the project or sends to the chats is taken only by the board process
   // that runs the loops; another one on the project names where that one is. B539: the routes say it in POST_ROUTES.
@@ -839,7 +844,10 @@ export function createBoard({
   }
 
   return createServer((req, res) => {
-    track(`${req.method} ${String(req.url ?? '').split('?')[0].slice(0, 60)}`, () => handle(req, res)).then(() => {
+    const path = String(req.url ?? '').split('?')[0]
+    const isCounted = req.method === 'POST' && WRITES.has(path) && !(isClosing() && (routeKind(path) === 'bridge' || path === '/api/work'))
+    const ended = isCounted ? openCall(`the call ${path}`) : () => {}
+    track(`${req.method} ${path.slice(0, 60)}`, () => handle(req, res)).finally(ended).then(() => {
       try { onAnswered() } catch { /* the record is no reason to fail the answer */ }
     }, error => {
       // B404: the error goes to the board's log; the answer has no details, as the error may quote a chat.
@@ -913,8 +921,8 @@ function lateStart(port, timeoutMs) {
   process.exit(1)
 }
 
-/** B404: how long a restart waits for the reconciler's pass and the running checks before the board ends. */
-const RESTART_WAIT_MS = 10_000
+/** B404: how long a shutdown gives Away's end (B1726: the board's own wait for its work is REST_LIMIT_MS, boardSelf.mjs). */
+const AWAY_END_MS = 10_000
 /** The restart route's answer while the board leaves already: one restart at a time. */
 export const RESTART_UNDER_WAY = 'The board restarts already: one restart at a time; it comes back by itself.'
 
@@ -1096,11 +1104,17 @@ async function main(args) {
   let afterQueue = Promise.resolve()
   /** A run that has not settled after this long no longer holds the queue (the core review: one hung guard would hold every later wake). */
   const AFTER_ANSWER_MS = 2 * 60_000
-  const afterAnswer = run => {
+  /**
+   * B1726: `what` names the run for the restart's line: it counts as open from here until it really ends, also past the 2
+   * minutes after which the queue goes on (`onLate` says so then). A restart that comes first waits for it, REST_LIMIT_MS at most.
+   */
+  const afterAnswer = (what, run, onLate = () => {}) => {
+    const ended = restOpen.begin(what)
     const timedRun = () => new Promise(settle => {
-      const late = setTimeout(() => settle(loops.failed('after-answer', new Error(`a run after an answer did not settle within ${AFTER_ANSWER_MS / 60_000} min; the queue went on`))), AFTER_ANSWER_MS)
+      const late = setTimeout(() => { onLate(); settle(loops.failed('after-answer', new Error(`a run after an answer did not settle within ${AFTER_ANSWER_MS / 60_000} min; the queue went on`))) }, AFTER_ANSWER_MS)
       late.unref?.()
-      Promise.resolve().then(run).then(() => { clearTimeout(late); settle() }, error => { clearTimeout(late); settle(loops.failed('after-answer', error)) })
+      Promise.resolve().then(() => AFTER_ANSWER_DELAY_MS > 0 ? new Promise(done => setTimeout(done, AFTER_ANSWER_DELAY_MS)) : undefined).then(run)
+        .then(() => { clearTimeout(late); settle() }, error => { clearTimeout(late); settle(loops.failed('after-answer', error)) }).finally(ended)
     })
     // B1718: work after the answer is no part of the call that queued it (callTrace.mjs `outsideCall`).
     afterQueue = outsideCall(() => afterQueue.then(() => new Promise(next => setImmediate(next))).then(timedRun, timedRun).catch(error => loops.failed('after-answer', error)))
@@ -1114,6 +1128,8 @@ async function main(args) {
   const runLater = runLaterOf(loops)
   /** B404: the checks after a report that run now, by step id; a restart waits for them, the stuck-check pass skips them. */
   const runningChecks = new Map()
+  /** B1726: the calls being answered and the runs after an answer, by name: what a restart waits for beside the above. */
+  const restOpen = openWork()
   /** B404: set once a restart was asked: the board takes no more work and its loops start nothing new. */
   let isClosing = false
   /** B404: the reconciler's pass that runs now, for the restart to wait on. */
@@ -2268,6 +2284,11 @@ async function main(args) {
       }),
     }
   }
+  /** B1726: the goal guard after a check or an answer (`what`), run after the answer (boardSelf.mjs `guardedRun`: its log lines). */
+  const guardAfter = (what, id) => {
+    const guarded = guardedRun({ what, id, goalOf: goalOfChecked, guard: guardNow, log: line => console.log(line), afterMs: AFTER_ANSWER_MS })
+    afterAnswer(`the guard after ${what}`, () => loops.run('guard', guarded.run), guarded.late)
+  }
   /** B359: the goal a checked item counts for: the goal itself (G<n>), or the step's Goal in the store. */
   const goalOfChecked = async id => {
     const plain = String(id ?? '').trim()
@@ -2403,9 +2424,9 @@ async function main(args) {
     // T9.1.1: a result check is a Quality Assurance task the work API makes itself (api.mjs `qaStep`): no word to the Advisor.
     // B359: a failed check counts an attempt of its goal: the guard looks whether it fires.
     // board-fast-answer: the guard runs after the answer (`afterAnswer`, in order): it is eventual, the store's truth is the call's write.
-    if (done.ok && body?.action === 'checked' && (done.result.fix !== undefined || done.result.ticked === false)) afterAnswer(() => loops.run('guard', async () => guardNow(await goalOfChecked(body.id))))
+    if (done.ok && body?.action === 'checked' && (done.result.fix !== undefined || done.result.ticked === false)) guardAfter(`the check of ${body.id}`, body.id)
     // B450: and your no to a look of one of its steps counts an attempt too.
-    if (done.ok && body?.action === 'answer') afterAnswer(() => loops.run('guard', async () => guardNow(await goalOfChecked(body.id))))
+    if (done.ok && body?.action === 'answer') guardAfter(`the answer to ${body.id}`, body.id)
     if (done.ok && done.result.changed !== false) {
       work.reset?.()
       readState.reset()
@@ -4056,12 +4077,14 @@ async function main(args) {
     // B760: by the state the board has, as the check of the call: work health's answer never waits for a whole read.
     if (supervisor !== null && ['health', 'incident', 'turn-ended'].includes(body?.action) && done.ok && laneRole(readState.last() ?? await readState(), checked.chat) === 'supervisor') {
       // Workers mod 0.32.0, point 5: `word`, the outbox id of the word the turn ran on, so the judge word that ended is the named one.
-      afterAnswer(() => loops.run('supervisor-heard', () => supervisor.heard({ action: body.action, ok: true, session: typeof body.session === 'string' ? body.session : null, since: body.since ?? null, word: typeof body.word === 'string' ? body.word : null })))
+      afterAnswer('the supervisor\'s record of a chat\'s action', () => loops.run('supervisor-heard', () => supervisor.heard({ action: body.action, ok: true, session: typeof body.session === 'string' ? body.session : null, since: body.since ?? null, word: typeof body.word === 'string' ? body.word : null })))
     }
     // Partner answers (2026-10-19): the partner's answer wakes the chat that asked, as the person's answer on the page does.
     // And the partner's hand-over of a look that Autopilot keeps for the recap: the worker its blocking ask held goes on (`wake`).
     // board-fast-answer: the wake of the chat the answer frees goes after the answer (the wake path itself is unchanged).
-    if (WAKES_AFTER.has(body?.action)) afterAnswer(() => loops.run('wake-after-answer', () => sendWakes(done)))
+    // B1726: its name: the action and, when the call names one, the item's id.
+    const itemId = /^[BQGIX]\d+$/.test(body?.id ?? '') ? ` of ${body.id}` : ''
+    if (WAKES_AFTER.has(body?.action)) afterAnswer(`the wake after ${body.action}${itemId}`, () => loops.run('wake-after-answer', () => sendWakes(done)))
     // T8.5: a worker on the sequence: its turn end is the trigger. The board decides once and answers the envelope (or, while
     // its set is on its way, that it comes with a take); the mod clears only when an envelope says so. No pull line.
     if (body?.action === 'turn-ended' && done.ok && await sequenceLane(checked.chat, mod) !== null) {
@@ -4090,7 +4113,7 @@ async function main(args) {
     if (workerNames(readState.last() ?? await readState()).has(checked.chat)) return { ok: true, result: body?.action === 'pull' ? none : { ...done.result, pull: none } }
     // board-fast-answer (chat 1's review): the main chat's line goes into the outbox after the answer (`pullFor`, with the state read
     // anew then), and the main chat takes it at its next take, within about 5 s; the answer carries no text and waits for no rebuild.
-    afterAnswer(() => loops.run('pull-after-answer', async () => {
+    afterAnswer('the main chat\'s line', () => loops.run('pull-after-answer', async () => {
       readState.reset()
       const answered = await pullFor({
         dir: workDir, result: pulled, state: await readState(), outbox: store, now: clock(), maxChars: config.maxMessageChars,
@@ -4118,26 +4141,45 @@ async function main(args) {
     if (projectProblem !== null) return { ok: false, status: 409, why: `The project's settings file ${basename(projectSettings)} is broken: ${projectProblem}. Fix it first; this board keeps running.` }
     const check = await loads(join(HERE, 'server.mjs'))
     if (!check.ok) return { ok: false, status: 500, why: `The new version does not start: ${check.why}` }
-    // B404: the board stops taking work and waits up to 10 s for the reconciler's pass and the running checks.
+    // B404: the board stops taking work; B1726: it waits, REST_LIMIT_MS at most, for what still runs or is not on file.
     isClosing = true
     leaving = { at: clock(), why: 'new-version' }
     return { ok: true, result: { at: clock() }, after: async () => {
-      const inTime = await settleWithin([reconciling, ...runningChecks.values()], RESTART_WAIT_MS)
-      if (!inTime) console.log('Restart: the board did not wait longer than 10 s for its running work; the next start checks again.')
-      // T13: the last reports are on disk before the new board reads them.
-      await reportsSave?.flush()
-      // board-fast-answer: the day's work-call figures are on disk before the new board reads them.
-      await workCalls.flush()
-      await tracer?.flush()
-      await wakesSave?.flush()
-      // Gap 2 of the live proof: the page asks every refreshSeconds, so the board keeps answering `leaving` for one refresh
-      // and a second before it ends (in parallel with the wait above, not after it).
-      const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
-      if (wait > 0) await new Promise(done => setTimeout(done, wait))
-      // F156: a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
-      await leaveHold()
+      await restBeforeExit('Restart')
       process.exit(START_ANEW)
     } }
+  }
+  /** B1726: what a restart or a shutdown still waits for, by name (boardSelf.mjs `waitedWork`). */
+  const pendingWork = waitedWork({
+    isReconciling: () => reconciling !== null, checks: () => [...runningChecks.keys()], open: restOpen, now: clock,
+    keptCount: () => store?.keptCount?.() ?? 0, writeKept: () => void loops.run('kept-words', () => store.writeKept()),
+  })
+  /**
+   * B1726: from deciding to leave to the exit: waits for the open work and the page's notice (Gap 2 of the live proof: the
+   * page asks every refreshSeconds, so the board answers `leaving` for one refresh and a second at least), then puts on file
+   * what the work changed, and writes one line saying what it waited for and cut. `before` runs once, before the first flush.
+   * The caller exits right after.
+   */
+  const restBeforeExit = async (lead, before = async () => {}) => {
+    let isBeforeDone = false
+    const rest = await restBeforeEnd({
+      pending: pendingWork, from: leaving.at, notBefore: leavingNoticeMs(config.refreshSeconds), limitMs: REST_LIMIT_MS, now: clock,
+      flush: async () => {
+        if (!isBeforeDone) {
+          isBeforeDone = true
+          await before()
+        }
+        // T13: the last reports are on disk before the new board reads them.
+        await reportsSave?.flush()
+        // board-fast-answer: the day's work-call figures are on disk before the new board reads them.
+        await workCalls.flush()
+        await tracer?.flush()
+        await wakesSave?.flush()
+        // F156: a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
+        await leaveHold()
+      },
+    })
+    console.log(restLine({ lead, ...rest }))
   }
   // Shut down (2026-11-21, src/shutdown.mjs): Pause all first, then the board ends once the pause is safe, after SHUTDOWN_WAIT_MS at
   // the latest, or at once for "Shut down now"; its stop sign (`by: 'command'`) holds it down until the person starts it again.
@@ -4155,18 +4197,7 @@ async function main(args) {
     isClosing = true
     leaving = { at: clock(), why: 'shutdown' }
     console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
-    const inTime = await settleWithin([reconciling, ...runningChecks.values()], RESTART_WAIT_MS)
-    if (!inTime) console.log('Shut down: the board did not wait longer than 10 s for its running work.')
-    await endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: RESTART_WAIT_MS, log: line => console.log(line) })
-    await reportsSave?.flush()
-    await workCalls.flush()
-    await tracer?.flush()
-    await wakesSave?.flush()
-    // The page sees `leaving` once before the board ends, as for a restart (Gap 2 of the live proof).
-    const wait = exitAt({ leavingAt: leaving.at, workSettledAt: clock(), refreshSeconds: config.refreshSeconds, waitMs: RESTART_WAIT_MS }) - clock()
-    if (wait > 0) await new Promise(done => setTimeout(done, wait))
-    // F156: as for a restart, a test's hold keeps the board `leaving` until the test has seen it (nothing on a real board).
-    await leaveHold()
+    await restBeforeExit('Shut down', () => endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: AWAY_END_MS, log: line => console.log(line) }))
     stopBy = 'command'
     process.exit(0)
   }
@@ -4772,6 +4803,7 @@ async function main(args) {
     onAnswered: () => loops.succeeded('request'),
     track: (words, fn) => stalls.track('request', words, fn),
     traceCall: request => tracer?.open({ request, arrived: clock() }) ?? null,
+    openCall: name => restOpen.begin(name),
     isClosing: () => isClosing,
     heardActive: header => pagesActive.heard(header, clock()),
     check: async () => {

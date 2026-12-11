@@ -2630,8 +2630,20 @@ step on "check pending" for good.
   failed check it told (so none is sent again). A re-run whose start stands over 2 minutes without an outcome is stuck like a pending
   check (`stuckChecks`). Tests: `test/supervisor/faultsGone.test.mjs`; real cases `fixtures/faults-gone/` (B1042, B1071).
 - **A restart** stops taking work (the Workers mod gets 503 "The board restarts: try again in a moment."), starts no
-  new look, pass or check, and waits up to 10 s for the reconciler's pass and the running checks before it ends; it
-  also ends when the page's connection drops before the answer is out.
+  new look, pass or check; it also ends when the page's connection drops before the answer is out.
+- **What a restart or a shutdown waits for** (B1726): up to 30 s in all (`REST_LIMIT_MS`, from deciding to leave), only
+  while something is open, asked anew each 0.1 s until nothing is and the page's notice (one refresh and a second) is
+  over: the reconciler's pass, the running checks, the runs after an answer (the goal guard, a wake, the main chat's line,
+  the supervisor's record), calls to the routes that write (`POST_ROUTES` with `guard: 'lock'`, until their handler ends,
+  also when their page or chat is gone; never a read, the restart's own call or a call the closing board refuses), and
+  kept words not on file (B1668, written again at most once a second). Then the reports, work calls, trace and wakes are
+  flushed; what starts during a flush is waited for too while time is left. A shutdown gives Away's end its own 10 s.
+  A crash or a killed board still loses what is open, and a restart still loses what the 30 s cut.
+- **The lines in the board's log** (`data/board.log`), for finding real cases:
+  - `Restart: nothing was open.` / `Restart: waited <s> s for <names>; nothing cut.` / `...; cut: <names>.` (at most ten
+    names, then `and <n> more`); `Shut down:` the same.
+  - `The goal guard after the check of B<n> (goal G<n>) failed: <error>` (also `after the answer to Q<n>`; no goal when it
+    is not known), and `... is not done after 2 min`.
 - **No remote** (`src/work/check.mjs`): origin/<base> unread passes as "has no remote" only when `git remote` names no
   origin; git not answering, or an origin whose base cannot be read, is a fault. A repository with an origin whose base
   was never pushed now fails the check, as it should.

@@ -32,12 +32,90 @@ export function stopWhy({ code }) {
 export const leavingNoticeMs = refreshSeconds => (Number.isFinite(refreshSeconds) ? refreshSeconds : 30) * 1000 + 1000
 
 /**
- * The moment the board ends for a restart: not before its running work settled (`workSettledAt`) and not before the notice
- * has lasted (`leavingAt` plus the notice), whichever is later, but never later than the work's wait (`waitMs`) plus the notice.
+ * B1726: how long a planned restart or a shutdown waits in all, from the moment the board decided to leave, for what still
+ * runs or is not on file (loops.mjs `restWork`). The page's notice (`leavingNoticeMs`) is over before the board ends in any case.
  */
-export function exitAt({ leavingAt, workSettledAt, refreshSeconds, waitMs }) {
-  const notice = leavingNoticeMs(refreshSeconds)
-  return Math.min(Math.max(workSettledAt, leavingAt + notice), leavingAt + waitMs + notice)
+export const REST_LIMIT_MS = 30_000
+
+/**
+ * B1726: what runs now that a restart waits for and that no other list holds: calls being answered and the runs after an
+ * answer. `begin(name)` answers the end to call once; `names()` what is still open.
+ */
+export function openWork() {
+  const open = new Map()
+  let last = 0
+  return {
+    begin(name) {
+      const key = ++last
+      open.set(key, name)
+      return () => { open.delete(key) }
+    },
+    names: () => [...open.values()],
+  }
+}
+
+/**
+ * B1726: the names of what a restart or a shutdown still waits for, asked anew at each look: the reconciler's pass, the
+ * running checks (`checks()`: step ids), calls and runs after an answer (`open`, `openWork`), and kept words that are not
+ * on file (`keptCount()`), which `writeKept()` is asked to write again at most once a second.
+ */
+export function waitedWork({ isReconciling, checks, open, keptCount, writeKept, now }) {
+  let triedAt = -Infinity
+  return () => {
+    const names = []
+    if (isReconciling()) names.push('the reconciler\'s pass')
+    for (const id of checks()) names.push(`the check of ${id}`)
+    names.push(...open.names())
+    if (keptCount() > 0) {
+      names.push('words not on file yet')
+      if (now() - triedAt >= 1000) {
+        triedAt = now()
+        writeKept()
+      }
+    }
+    return names
+  }
+}
+
+/**
+ * B1726: a goal guard run after a check or an answer (`what`), for `afterAnswer`: `run()` reads the goal and runs the guard,
+ * `late()` is called when it is not done in time (`afterMs`). A failed or late run writes one line (`log`) naming it and its
+ * goal; a failed one still throws, so its loop shows it as before.
+ */
+export function guardedRun({ what, id, goalOf, guard, log, afterMs }) {
+  let goal = null
+  return {
+    async run() {
+      try {
+        goal = await goalOf(id)
+        await guard(goal)
+      } catch (error) {
+        log(guardLine({ what, goal, why: `failed: ${String(error?.message ?? error).split('\n')[0].slice(0, 300)}` }))
+        throw error
+      }
+    },
+    late: () => log(guardLine({ what, goal, why: `is not done after ${afterMs / 60_000} min` })),
+  }
+}
+
+/** B1726: at most ten names, then how many more. */
+export function nameList(names) {
+  const unique = [...new Set(names)]
+  return `${unique.slice(0, 10).join(', ')}${unique.length > 10 ? ` and ${unique.length - 10} more` : ''}`
+}
+
+/** B1726: the one line each restart and shutdown writes to the board's log (DESIGN.md lists its fixed first words). */
+export function restLine({ lead, ms, waited, cut }) {
+  if (waited.length === 0) return `${lead}: nothing was open.`
+  return `${lead}: waited ${(ms / 1000).toFixed(1)} s for ${nameList(waited)}; ${cut.length === 0 ? 'nothing cut' : `cut: ${nameList(cut)}`}.`
+}
+
+/**
+ * B1726: the board's log line for a goal guard run after a check or an answer that failed, or is not done in time
+ * (`what`: "the check of B12", "the answer to Q3"); `goal` null when it is not known.
+ */
+export function guardLine({ what, goal, why }) {
+  return `The goal guard after ${what}${goal ? ` (goal ${goal})` : ''} ${why}`
 }
 
 /** The shape of the page's token and the chats' key: 32 random bytes as hex. */

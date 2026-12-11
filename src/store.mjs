@@ -536,7 +536,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
     /**
      * B1668: for a caller that never sends again, as its own work is done (an answer, a word to the partner). A word whose
      * write fails stays in the outbox, so no rule makes another, but nobody can take it until it is on file: `writeKept`
-     * writes it again at each look. It never throws. A board that restarts before that has lost the word.
+     * writes it again at each look. It never throws. A restart waits for it, 30 s at most
+     * (B1726); a board that is killed or crashes before it is on file has lost the word.
      */
     async sayKept(added) {
       hold(added)
@@ -559,6 +560,8 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
       if (running === null && next === null && kept.size === 0) return 0
       return (running ?? (next === null ? begin() : { result: next })).result
     },
+    /** B1726: how many kept words are not on file yet: a restart waits for their write. */
+    keptCount: () => kept.size,
     /**
      * B1668: whether a word is on file. For the ways a word leaves the board without a take: the task stop word (`tell`)
      * and a carry word the courier asks for (server.mjs `wakesDue`).

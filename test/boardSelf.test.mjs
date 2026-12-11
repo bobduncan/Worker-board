@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { LAST_STOP_SHOWN_MS, boardView, exitAt, keptStart, lastStopOf, leavingNoticeMs, parseStop, stopWhy, takeStop, writeStop } from '../src/boardSelf.mjs'
+import { LAST_STOP_SHOWN_MS, boardView, keptStart, lastStopOf, parseStop, stopWhy, takeStop, writeStop } from '../src/boardSelf.mjs'
 import { GAP_MS, gapsOf, startGap } from '../src/history.mjs'
 import { START_ANEW } from '../src/keeper.mjs'
 import { fileStore, tick } from '../src/store.mjs'
@@ -84,21 +84,6 @@ test('fileStore and tick: the second outage of a board whose chats write no line
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
-})
-
-test('exitAt: the board keeps answering "leaving" for one refresh and a second, in parallel with the wait for its work', () => {
-  assert.equal(leavingNoticeMs(10), 11_000)
-  assert.equal(leavingNoticeMs(undefined), 31_000, 'the default refresh is 30 s')
-  const at = 1_000_000
-  const wait = 10_000
-  // Nothing runs: the work settled at once, the notice decides.
-  assert.equal(exitAt({ leavingAt: at, workSettledAt: at, refreshSeconds: 10, waitMs: wait }), at + 11_000)
-  // Work that settles after the notice decides (in parallel, not added).
-  assert.equal(exitAt({ leavingAt: at, workSettledAt: at + 20_000, refreshSeconds: 10, waitMs: wait }), at + 20_000)
-  assert.equal(exitAt({ leavingAt: at, workSettledAt: at + 4_000, refreshSeconds: 2, waitMs: wait }), at + 4_000, 'work still running at 4 s, notice 3 s')
-  // Never later than the wait plus the notice.
-  assert.equal(exitAt({ leavingAt: at, workSettledAt: at + 500_000, refreshSeconds: 10, waitMs: wait }), at + wait + 11_000)
-  assert.equal(exitAt({ leavingAt: at, workSettledAt: at, refreshSeconds: 0, waitMs: wait }), at + 1_000, 'a refresh of 0 still gives the second')
 })
 
 test('gapsOf: gap lines with a why read as before', () => {
