@@ -1365,7 +1365,8 @@ nothing queued). The pictures are in `art-inbox/worker-board/b143`.
 
 - *The board only asks; the main chat removes.* The word it types into the main chat: `remove worker`, then
   `Name: <the name in the list of chats>`, `State: <what the lane says it does>` and `Why: removed with the button`
-  (`removeWords` and `workerState` in `src/say.mjs`). The main chat stops the worker at a safe point if it works,
+  (`removeWords` and `workerState` in `src/say.mjs`; B1619: the board's own leave word says `Why: finished its last step B<n>
+  (Finish its step, then remove)`, or names "Workers at most" when the mark came from the limit box). The main chat stops the worker at a safe point if it works,
   takes it out of the list, closes its chat and hands its queued steps on.
 - *The control.* "✕ Remove" under the state of every worker's lane; the main chat's lane has none, nor a leftover.
   A worker that is free and has nothing queued is asked for on the one click.
@@ -1383,6 +1384,51 @@ nothing queued). The pictures are in `art-inbox/worker-board/b143`.
   and is no worker for "No workers yet"; the rest of the list is made without it, so a new chat of its name is no
   leftover. For two minutes after the card was written its lane stays and says "Removed at HH:MM", then it goes; a
   card the board cannot date goes at once. A chat that joins again writes a new card and shows again.
+- *A hand removes it only at rest (B1619).* hands.mjs `stopStep` gives a remove to a hand once the chat is off, or rests now (`atRest`:
+  idle, no background work, not compacting, a fresh report; asking the person is no rest) and rested since the word, or is still in the
+  rest the board stamped on its own word (`restSince`). Before, a worker already at rest when the word came was never removed by a hand
+  (Main took it after 15 minutes), and one with background work was.
+
+**Finish its step, then remove (B1619).** The person, 2026-11-30: "i want to reduce the workers back to 6. so worker 7,8,9,10 need
+to finish their current work but dont pick up new things so i can remove them", and "i think we will face this issue everytime we
+want to reduce workers that are busy". Chat 1 had to message Workers 7 to 10 one by one; a clear or a put-down could lose the message.
+The design and chat 1's review: `.claude/plans/review-b1619-design-2026-12-11.md` (in the project's folder).
+
+- *Where the person asks for it.* Remove's warning on a busy worker has a third button, "Finish its step, then remove", beside "Remove
+  anyway" and "Keep it". Lowering "Workers at most" below the workers on the board changes the limit at once, as before, and opens
+  one box in the ⚙ panel: "N more than your limit", the workers with the extra ones ticked (free ones first, then the highest
+  numbers); its button removes each ticked free worker now (today's Remove) and marks each busy one, as its row's button does.
+  Closed unused it changes only the limit; the line "N more than your limit" opens it again. Raising the limit undoes no mark.
+- *The mark.* `<work>/leaving.json` beside pause.json, `{ marks: [{ chat, lastStep, at, by, origin, appSession, filed }] }`, written
+  only by the work API in the store's one queue (`leave-after` and `leave-undo` the person's, `leave-filed` and `leave-end` the
+  board's), before the click is answered; so it survives a clear, a mod restart, Pause all, Resume all and a board, app or PC
+  restart. `lastStep` is the step the worker holds at the click (else its step in the go-live line, else its step in review that owes
+  a check or is back with it); a worker that holds none is refused (Remove takes it out at once). At the click a step given to it and
+  not taken goes back to the list and every step pinned to it is unpinned, each with a History line. A leaving.json the board can't
+  read is a problem line on top: the hand-out holds and nothing writes over it, never "no marks".
+- *The one rule, `src/work/leaving.mjs`.* `mayGet`: a marked worker may still get only its last step while it owns it (held, in the
+  go-live line, returned by the line, back after a failed report check) and a fix ROUND of it that a failed result check made
+  (resultCheck.mjs `isCheckFix`, also read by handOut.mjs `isNearlyFinished`); never a Send back fix, a pin, a follow-up or a Quality
+  Assurance task, and nothing at all once its removal is open. `leaveDue`: its last step is done or dropped with no round open, moved
+  away (given back, not taken, another Owner: "it has none left"), or in review waiting only for the person (resultCheck.mjs
+  `waitsForPerson`). `keptForLeaving`: a step it may still get is kept for it, as a pin, unless it can't be woken now.
+- *Every reader goes by it.* handOut.mjs `match` (its `may`: decide, its peers, stability's minute), `idleWorkers` (never the idle
+  worker that stops a start, never "free"), `placesOf` (an off leaving worker still holds its place: no replacement above the
+  limit), `startFor` and `pinnedStart` (never started for new work; started for its own kept step without the limit check),
+  `nobodyMay`; handover.mjs `decide` (FREE, "leaves after B<n>", from the marks of the hand-over's own fresh read: factsOf);
+  handoverBoard.mjs `peersOf`; reconcile.mjs (the keeps, the start, the hold); the work API's give, take, pin, put-down, `work next`
+  and rename (the mark follows the name); the Supervisor's `ready-while-free`, `overlap-idle` and `closed-worker`; wake.mjs (no wake
+  for a chat whose removal is open); the head's counts (a leaving worker is no "free" one).
+- *The leave.* Once a look of the board that runs the loops finds it due, the worker at rest, no removal open, the board running two
+  minutes and nothing held (Pause all, a full limit: the FILING waits), it files today's remove word through `sayNow` (the one
+  byCode rule; say.mjs's "an earlier ask is still open" is the guard against a second). A word that ended without the worker leaving
+  is filed again 15 minutes after it ended. The mark ends only on a positive leave: its left card, or a remove word about it
+  delivered after the mark (Remove anyway and Main's count too); a lane merely missing keeps it. After its last step has ended, a
+  lane of its name on another app chat id is a new worker: its mark ends.
+- *Undo.* The row's line "Last step: B<n> · <what it waits for>" has Undo. Undo closes a remove word still waiting for it first; one
+  a hand or the main chat holds is refused ("being removed now").
+- *Not in it.* The direct Remove of a free worker, how Remove closes a chat, which worker gets a step otherwise, a new status, Main and
+  the other chats that are no workers, any change of the limit by itself.
 
 **The timeline looks ahead.** It runs from two hours before now to at least six hours after it, and further when
 more is planned (`hoursBack` and `hoursAhead` in `config.json`). What was is of little use to the person; what is

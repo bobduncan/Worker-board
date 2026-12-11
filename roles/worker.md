@@ -548,6 +548,14 @@ and when that check leaves it for the person again it makes no more and asks the
 saying "its checker filed no ask point"; when that one's check does the same, the board makes no more, the step reads "its
 checker filed no ask point", and the partner is asked to file or name it.
 
+## When the person lets you finish, then removes you
+
+The person may mark you "Finish its step, then remove" (B1619: from your Remove warning, or by lowering "Workers at most"). Your
+`work next` then opens with "You leave after B<n>". Finish that step as always: report it, and fix it when its check fails (a fix round
+of it comes back to you, and only that). The board gives you nothing new: a take, pin or give of another step is refused, and your waiting
+step is not put down. Once the step is done, or waits only for the person, the board removes you by itself at your next rest: end your turn
+with nothing in the background. Ask nobody to remove you, and take no other step.
+
 ## Pausing for the limit
 
 A worker that stops because the limit runs low first brings its work to a safe point (committed, and pushed where its
