@@ -142,11 +142,11 @@ const runRank = one => (one.state === 'running' ? 0 : one.idle === true ? 2 : 1)
 const aheadOf = one => (Number.isFinite(one?.ahead) ? one.ahead : 0)
 
 /**
- * B1643 (moved here from watch.mjs `testQueueOf`, which calls it, so the Supervisor and the worker rows match runs by one rule): a step's
- * run of the queue (`runs`, as `readTestQueue` gives them) by its folder or label (`isRunOf`, `ids`: the step's own id and the one its
- * Quality Assurance task checks), or null: one that holds a slot first, then the first in the line (the fewest runs ahead of it; before
- * B1643 the oldest one waiting, which is the same run unless one gave way and came back), then one that waits for an idle PC; the oldest
- * of equals. PURE.
+ * B1643: the run a worker's row shows of its step (`runs`, as `readTestQueue` gives them), matched as the Supervisor's `testQueueOf` matches
+ * them (`isRunOf`, `ids`: the step's own id and the one its Quality Assurance task checks), or null: one that holds a slot first, then the
+ * first in the line (the fewest runs ahead of it, so its place is the one it has), then one that waits for an idle PC; the oldest of equals.
+ * The Supervisor keeps its own pick (the oldest waiting run, chat 1's review: an alarm's behaviour does not change for a display step);
+ * the two differ only for a run that gave way and came back. PURE.
  */
 export function stepRunOf(runs, ids) {
   const named = (ids ?? []).filter(id => typeof id === 'string' && id.trim() !== '')

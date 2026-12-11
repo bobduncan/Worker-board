@@ -257,3 +257,31 @@ test('a read that fails keeps nothing (no row guesses), says so once, and is tim
   fails = false
   assert.deepEqual(keeper.look(), { runs: [], at: NOW })
 })
+
+test('chat 1: a read that hangs never delays a build: the build takes the kept read only, and once it is over 60 s old no row shows a test status', () => {
+  let reads = 0
+  let hangs = false
+  const keeper = testQueueKeeper({ read: () => { reads += 1; if (hangs) throw new Error('never answers'); return QUEUE.runs }, now: () => NOW - 30 * SEC, clock: () => 0 })
+  keeper.look()
+  assert.equal(reads, 1)
+  hangs = true
+  // the builds read only what the keeper kept: no read of their own, however often they run
+  const kept = keeper.view()
+  const builtAt = when => lanes(buildStateAt(when, kept))
+  assert.equal(builtAt(NOW)['Worker 1'].testStatus?.status, STATUSES.RUNNING_TESTS, '30 s old: still shown')
+  assert.equal(builtAt(NOW + 31 * SEC)['Worker 1'].testStatus, undefined, 'over 60 s old: Working as before')
+  assert.equal(builtAt(NOW + 31 * SEC)['Worker 1'].status, STATUSES.WORKING)
+  assert.equal(reads, 1, 'no build read the queue')
+})
+
+/** The state built at `when` with the kept read `queue`, the reports as REPORTS (aged with it). */
+function buildStateAt(when, queue) {
+  const work = storeFromText('## Work\n', { now: when - 60 * MIN })
+  for (const [id, owner] of [['B41', 'Worker 1'], ['B42', 'Worker 2'], ['B43', 'Worker 3']]) work.items.set(id, step(id, owner))
+  const raw = { listText: '{"prefix":"Studio · ","main":"Lead"}', appChatTexts: NAMES.map(app), tails: {}, planLineTexts: {}, work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt: when - 5 * 60 * MIN }
+  const reports = REPORTS.map(([name, one]) => [name, { ...one, at: when - 2 * SEC }])
+  return buildState(raw, {
+    lines: [], outbox: [], runs: [], now: when, config, seen: { shown: Object.fromEntries(NAMES.map(name => [name, when - 5 * SEC])), other: {} }, board: { startedAt: when - 30 * MIN, offSince: null },
+    reports: new Map(reports), mods: Object.fromEntries(NAMES.map(name => [name, '0.48.0'])), testQueue: queue,
+  })
+}
