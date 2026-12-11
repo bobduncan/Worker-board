@@ -11,7 +11,7 @@ import { restBeforeEnd, restWork } from '../src/loops.mjs'
 function world() {
   let now = 0
   const timers = []
-  const at = (ms, work) => timers.push({ at: now + ms, work })
+  const at = (ms, work) => timers.push({ at: now + Math.max(1, ms), work })
   return {
     now: () => now,
     at,
@@ -197,6 +197,8 @@ test('the server hands each kind of open work to the wait: the pass, the checks,
   assert.match(server, /isReconciling: \(\) => reconciling !== null, checks: \(\) => \[\.\.\.runningChecks\.keys\(\)\], open: restOpen, now: clock,\n/)
   assert.match(server, /keptCount: \(\) => store\.keptCount\(\), writeKept: \(\) => runLater\('kept-words', \(\) => store\.writeKept\(\)\),/)
   assert.match(server, /openCall: name => restOpen\.begin\(name\),/)
+  // The shutdown's look starts after its own call's answer, so it does not wait for that call.
+  assert.match(server, /setImmediate\(\(\) => void shutdownLook\(\)\)/)
   assert.match(server, /const ended = restOpen\.begin\(what\)/)
   assert.match(server, /pending: pendingWork, before, from: leaving\.at, notBefore: leavingNoticeMs\(config\.refreshSeconds\), limitMs: REST_LIMIT_MS, now: clock,/)
   assert.match(server, /cut: namedCut\(rest\.cut, store\.keptTo\(\)\)/)
