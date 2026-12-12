@@ -14,3 +14,29 @@ export async function waitFor(check, what, within) {
     await new Promise(done => setTimeout(done, Math.max(0, Math.min(gap, end - Date.now()))))
   }
 }
+
+// B1907: the wait for one whole pass of a loop of the board, in place of a fixed wait that is "a pass and a bit": a test that proves
+// something does NOT happen (no word twice, nothing handed out) is only sure once a pass that would have done it has run AFTER the test
+// acted. It needs the state's `loops.passes` (src/loops.mjs `passes`; the board copy's /api/state): `markPass` before the test acts,
+// `waitForPass` after it. A run that began before the mark read the old data and never counts, also when runs overlap, and a run that
+// failed never counts; the loop's pass interval is the board's own (a test copy shortens it by its env: WORKER_BOARD_TICK_MS for the
+// look, a refresh of 5 s at the least for the reconcile pass), so a pass the board never makes ends in the timeout.
+
+/** What the state `read()` says of loop `loop` now: the mark to give `waitForPass`, taken BEFORE the test acts. */
+export async function markPass(read, loop) {
+  const state = await read()
+  return { loop, started: state?.loops?.passes?.[loop]?.started ?? 0 }
+}
+
+/** Ends once a run of the marked loop that began after the mark has ended ok; throws `Not within N s: ...` naming the loop and its last error. */
+export async function waitForPass(read, mark, within) {
+  let seen = null
+  try {
+    await waitFor(async () => {
+      seen = (await read())?.loops?.passes?.[mark.loop] ?? null
+      return seen !== null && seen.okRun > mark.started
+    }, `a run of the loop ${mark.loop} that began after the mark ended ok`, within)
+  } catch (error) {
+    throw new Error(`${error.message} (runs begun ${seen?.started ?? 'none'}, at the mark ${mark.started}; ended ${seen?.ended ?? 'none'}; last error: ${seen?.lastError ?? 'none'})`, { cause: error })
+  }
+}

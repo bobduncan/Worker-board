@@ -154,8 +154,22 @@ export function loopRecord({ now = Date.now, write = () => {}, track = (name, fn
   // B446: the words (without their random part) of each loop's last line in the log, until it succeeds again.
   const logged = new Map()
   const of = name => {
-    if (!loops.has(name)) loops.set(name, { name, lastOk: null, lastError: null, errorAt: null, failingSince: null, busySince: null, busyAt: null, failures: 0, runs: 0 })
+    if (!loops.has(name)) loops.set(name, { name, lastOk: null, lastError: null, errorAt: null, failingSince: null, busySince: null, busyAt: null, failures: 0, runs: 0, ended: 0, okRun: 0 })
     return loops.get(name)
+  }
+
+  /**
+   * B1907: counts a pass of `name` without judging its health (the reconcile pass keeps its own succeeded/failed): `runs` counts it
+   * when it begins, and the answer, called when the pass ends (`ok` true when it ran through), counts it ended and, when ok, makes
+   * it the newest ok run (`okRun`, the highest index of a run that ended ok, also when an older run ends after it).
+   */
+  function pass(name) {
+    const one = of(name)
+    const index = ++one.runs
+    return ok => {
+      one.ended += 1
+      if (ok === true) one.okRun = Math.max(one.okRun, index)
+    }
   }
 
   // B1049: `holders(files)` (holders.mjs fileHolders: read-only) names what holds the files a busy loop fails on. The lookups
@@ -219,13 +233,15 @@ export function loopRecord({ now = Date.now, write = () => {}, track = (name, fn
 
   /** Runs `fn` as loop `name`: its outcome is recorded; it never throws. Answers fn's value, or undefined on an error. */
   async function run(name, fn) {
-    of(name).runs += 1
+    const end = pass(name)
     try {
       const value = await track(name, fn)
       succeeded(name)
+      end(true)
       return value
     } catch (error) {
       failed(name, error)
+      end(false)
       return undefined
     }
   }
@@ -279,10 +295,20 @@ export function loopRecord({ now = Date.now, write = () => {}, track = (name, fn
     })
     .sort((a, b) => a.since - b.since)
 
+  /**
+   * B1907: what a test's wait for a pass reads (the state's `loops.passes`): per loop `{ started, ended, okRun, lastOk, lastError }`.
+   * `started` counts a run when it begins (loops.run does that before its function), so a wait must never read it as "ran":
+   * a run began after a mark when its index is above the `started` read at the mark, and it counts once `okRun` (the highest
+   * index of a run that ended ok) is above that. The check after a report (`check:<id>`, one loop per step) is left out.
+   */
+  const passes = () => Object.fromEntries([...loops.values()].filter(one => !one.name.startsWith('check:')).map(one => [one.name, {
+    started: one.runs, ended: one.ended, okRun: one.okRun, lastOk: one.lastOk, lastError: one.lastError,
+  }]))
+
   /** B1049: the holder lookups that run now settle (a test awaits it). */
   const lookups = () => Promise.allSettled([...looking]).then(() => undefined)
 
-  return { run, single, failed, succeeded, all, failing, lookups }
+  return { run, single, pass, failed, succeeded, all, failing, passes, lookups }
 }
 
 /** The head's one line for the failing loops, or null when none fails: "Delivery failing since 23:10 (…)". */

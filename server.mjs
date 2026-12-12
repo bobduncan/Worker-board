@@ -4351,7 +4351,7 @@ async function main(args) {
       // the supervisor's own view of this moment, so a card's "Not picked up" and rule 8's alarm read one function.
       const { waits, asOf: waitsAsOf } = await waitsNow(state, stored ?? (workDir === null ? undefined : await work()), supervised)
       // Light state (2026-10-31): the finished steps go light to the page (src/state.mjs lightState); `step` gives one whole.
-      return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf) }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { ...versionOwn(), ...(await versionNow()), selfUpdate: updateShown },
+      return lightTimed({ ...state, advisor, talkPartner, waits, waitsAsOf, waitAgain: !isDemo && !isShowOnly && bridgeKey !== null, stuckTalks: stuckTalksOf({ state, outbox: store.outbox(), now: clock() }), forYou: oldMods === null ? state.forYou : [oldMods, ...(state.forYou ?? [])], design, bugs, goalsEdit, cpu: cpu?.view() ?? null, loops: { failing: loops.failing(), line: failingLine(loops.failing(), timeOf), passes: loops.passes() }, supervisor: supervised ?? (isDemo ? demoSupervisor(clock(), SUPERVISOR_RULES, incidentCards) : null), boardSettings: boardSettingsNow(), obsolete: await obsoleteNow(state), autopilotCleared: await autopilotClearedNow(), version: { ...versionOwn(), ...(await versionNow()), selfUpdate: updateShown },
         // Signals change 1: the board's own clock, its work loop's last run, a restart on its way, and why it was off.
         board: { ...boardView({ now: clock(), startedAt, aliveAt: store.aliveAt?.() ?? null, leaving, waiting: updateShown?.state === 'waiting' ? updateShown : null, lastStop: lastStopOf(store.startedGap ?? null, startedAt) }), unread: owedNow() }, mod: await modNow(),
         // Shut down: the shutdown on its way (`{ at, until, isNow }`), and whether this board can be shut down from the page.
@@ -6062,6 +6062,9 @@ async function main(args) {
       if (isClosing) return
       let finish = () => {}
       reconciling = new Promise(done => { finish = done })
+      // B1907: the pass is counted (loops.pass: its health stays with the succeeded/failed below), ok only when it ran to its end.
+      const endPass = loops.pass('reconcile')
+      let ranThrough = false
       try {
         // B488: only the board process that runs the loops reconciles (a refused one leaves it to the next refresh)
         if (!(await ownsLoops())) return
@@ -6206,10 +6209,12 @@ async function main(args) {
           if (!stuck.ok) throw new Error(stuck.why ?? 'recheck-stuck was refused')
           for (const check of stuck.result.checks ?? []) void runCheck(check)
         })
+        ranThrough = true
       } catch (error) {
         // Tried again at the next refresh; B404: recorded, so the page shows a delivery that keeps failing.
         loops.failed('reconcile', error)
       } finally {
+        endPass(ranThrough)
         reconciling = null
         finish()
       }
