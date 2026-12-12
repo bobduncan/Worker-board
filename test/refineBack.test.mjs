@@ -1028,3 +1028,51 @@ test('rounds that were made ready use up none of the three tries', () => garden(
   await g.open(id)
   assert.deepEqual(await leftOpen(g), [[id, 360]])
 }))
+
+
+// B1885 (B1687's remark 9): Autopilot's "took the advice" after a round ends B1691's wait, as the person's answer does; ANSWERED stays the
+// person's own. What failing looks like: the gate's word 5 minutes after Autopilot answered, when Autopilot's own word did not go.
+/** A new step whose round 1 asks an advised question; Autopilot takes the advice `after` the round. Seconds from the round to each word. */
+async function advised(g, { after = 70 * SEC, ownWord = false } = {}) {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  g.typed(await g.look())
+  toSecond(g, 5)
+  const from = g.now
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+  g.pass(after)
+  const pass = await g.do('server', { action: 'autopilot', on: true })
+  assert.deepEqual(pass.refines.map(one => [one.step, one.back]), [[id, false]], 'Autopilot took the advice')
+  assert.ok((await g.item(id)).sections.get('History').some(one => /server: autopilot: took the advice: Q\d+$/.test(one)))
+  // Its own refine word, as the board types it after the pass (when it goes).
+  if (ownWord) g.outbox.push({ id: `own-${id}`, command: 'refine', about: id, to: 'Advisor', at: g.now, state: 'delivered', takenAt: g.now, deliveredAt: g.now, round: 2, text: 'refine step' })
+  const words = []
+  while (g.now - from < 20 * MIN) {
+    const word = await g.lookTyped()
+    if (word !== null) words.push(Math.round((g.now - from) / SEC))
+    g.pass(10 * SEC)
+  }
+  return { id, words, all: g.outbox.filter(one => one.command === 'refine' && one.about === id && one.round !== 1) }
+}
+
+test('B1885: Autopilot takes the advice 70 s after the round and its own word does not go: the gate\'s word goes at once, once', () => garden(async g => {
+  const { words } = await advised(g)
+  assert.deepEqual(words, [70], 'at once after the answer, not after the 5 minutes')
+}))
+
+test('B1885: Autopilot takes the advice and its own word goes: one word in all', () => garden(async g => {
+  const { words, all } = await advised(g, { ownWord: true })
+  assert.deepEqual(words, [], 'the gate sends none beside it')
+  assert.equal(all.length, 1)
+}))
+
+test('B1885: a "took the advice" line from before the round ends no wait; a send-back is not this rule', () => {
+  const until = (...history) => justWrittenUntil({ refined: {}, item: { history } })
+  const end = at => Date.parse(at) + MIN - 1 + JUST_WRITTEN_MS
+  assert.equal(until('2026-11-30 09:00 server: autopilot: took the advice: Q1', '2026-11-30 09:05 Advisor: refined, round 2'), end('2026-11-30T09:05'), 'an older one holds the wait')
+  assert.equal(until('2026-11-30 09:05 Advisor: refined, round 2', '2026-11-30 09:06 server: autopilot: took the advice: Q1'), null, 'a later one ends it')
+  assert.equal(until('2026-11-30 09:05 Advisor: refined, round 2', '2026-11-30 09:06 Worker 1: checkpoint · autopilot: took the advice: Q1'), end('2026-11-30T09:05'), 'only the line\'s own words')
+  // The cap of three board words counts from the person's answers only: Autopilot's advice is none of them (ANSWERED unchanged).
+  const step = { id: 'B9', refined: {}, item: { history: ['2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 11:00 server: autopilot: took the advice: Q1'] } }
+  const board = [1, 2, 3].map(n => ({ command: 'refine', about: 'B9', board: true, at: Date.parse('2026-11-30T09:00') + n * 20 * MIN, state: 'delivered', takenAt: 1 }))
+  assert.notEqual(refineStop(step, board), null, 'still stopped after Autopilot\'s advice')
+})
