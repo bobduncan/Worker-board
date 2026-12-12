@@ -207,7 +207,7 @@ test('the launcher serves the folder on this machine only; the game stays while 
   // What the folder's vite was asked to serve, and where it was told to listen.
   const asked = await (await fetch(url)).json()
   assert.deepEqual([asked.root, asked.host, asked.cacheDir], [folder, '127.0.0.1', join(folder, 'cache', folder.replace(/\\/g, '/').split('/').pop().toLowerCase())])
-  await new Promise(done => setTimeout(done, 2_500))
+  await new Promise(done => setTimeout(done, 2_500)) // real time on purpose: past the runner's 1 s idle time the game must still be up
   assert.equal(hasExited, false, 'it stays while a tab is open')
 
   tab.destroy()

@@ -117,14 +117,14 @@ test('the typed route says the mod too: a chat first heard on a typed call is kn
   await until(async () => (await modOf('Known')) === NEW, 'the mod said by a whoami call')
   assert.equal((await post('Known', 'known-id', NEW)).status, 200)
   assert.equal((await post('Known', 'known-id', undefined)).status, 200)
-  await new Promise(done => setTimeout(done, 6_000))
+  await new Promise(done => setTimeout(done, 6_000)) // real time on purpose: the board's own refresh (every 5 s) runs, and the version must not be erased
   assert.equal(await modOf('Known'), NEW, 'a typed call that said no version erased nothing')
   assert.equal((await lane('Known')).onSequence, true)
 
   // Old: a mod that never says a version (older than 0.16.0) stays unknown, take or typed.
   assert.equal((await ping('Old', 'old-id', undefined)).status, 200)
   assert.equal((await post('Old', 'old-id', undefined)).status, 200)
-  await new Promise(done => setTimeout(done, 6_000))
+  await new Promise(done => setTimeout(done, 6_000)) // real time on purpose: the board's own refresh (every 5 s) runs, and no version may appear
   assert.equal(await modOf('Old'), null)
   assert.equal((await lane('Old')).onSequence, false)
 })

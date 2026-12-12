@@ -203,7 +203,7 @@ test('two board processes on one project: each line goes out once, and the other
   assert.equal(loopLines.length, 1, `one start line about the loops: ${other.out()}`)
   assert.ok(START_LINES.includes(loopLines[0]), `the start line is one of the two: ${loopLines[0]}`)
   // Everything the loops do has had its turns in both processes by now (the reconciler's refresh is 5 s).
-  await wait(11_000)
+  await wait(11_000) // real time on purpose: the board's own passes (every 5 s) in both processes, and nothing may go out twice
   assert.equal((await sent(isRound)).length, 1, 'the round went out once')
   assert.equal((await sent(isLineOf('B13'))).length, 1, 'the line of B13 went out once')
   assert.equal((await sent(isRefineOf('B14'))).length, 1, 'the refine of B14 went out once')
@@ -243,7 +243,7 @@ test('two board processes on one project: each line goes out once, and the other
   // Its own first look (once a minute): it writes when it last ran.
   await until(async () => ((await readJsonForWait(join(board, 'data', 'alive.json')))?.at ?? 0) > endedAt, 'the first look of the one that took over', 40_000)
   await until(async () => (await sent(isRefineOf('B16'))).length > 0, 'the refine of B16', 10_000)
-  await wait(6_000)
+  await wait(6_000) // real time on purpose: the board's own passes go on, and no line or refine may be sent again
   assert.equal((await sent(isLineOf('B15'))).length, 1, 'the line of B15 went out once')
   assert.equal((await sent(isLineOf('B14'))).length, 0, 'no line of B14: its worker gets it in its hand-over')
   assert.equal((await sent(isLineOf('B13'))).length, 1, 'the line of B13 was not sent again')

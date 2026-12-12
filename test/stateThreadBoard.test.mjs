@@ -208,7 +208,7 @@ test('the 19:50 and 19:55 cases: while a build of 10 s runs in its thread, other
   // 19:50: Digger's turn ends; its hand-over's decide reads the state anew, a build of 10 s.
   const turnFrom = Date.now()
   const turn = work('Digger', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(INTO_MS)
+  await pause(INTO_MS) // real time on purpose: the calls must come while the 10 s build runs
   // Meanwhile: Delver's note and the Lead's pause-state are answered from the kept state, each within QUICK_MS.
   const note = work('Delver', { action: 'note', to: 'main', text: 'a note while the board builds' })
   const noted = await timed(() => note.done)
@@ -225,7 +225,7 @@ test('the 19:50 and 19:55 cases: while a build of 10 s runs in its thread, other
 
   // 19:55: a next sent while a build runs is taken at once (before, 39 s passed before the handler began); it may await the build.
   const busyTurn = work('Delver', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(INTO_MS)
+  await pause(INTO_MS) // real time on purpose: the next must be sent while a build runs
   const next = work('Lead', { action: 'next' })
   const nexted = await next.done
   assert.equal(nexted.status, 200, JSON.stringify(nexted.body))
@@ -257,7 +257,7 @@ test('chat 1\'s check: a hung thread (16 s, its hang limit 8 s) holds nobody: ca
   // the kept state), and the turn end's own repeat or the next call reads anew, in the loop.
   const turnFrom = Date.now()
   const turn = work('Digger', { action: 'turn-ended', since: Date.now() - MIN })
-  await pause(INTO_MS)
+  await pause(INTO_MS) // real time on purpose: the note must come while the thread hangs
   const noted = await timed(() => work('Delver', { action: 'note', to: 'main', text: 'a note while the thread hangs' }).done)
   assert.equal(noted.answered.status, 200, JSON.stringify(noted.answered.body))
   assert.ok(noted.ms < HUNG_QUICK_MS, `a work note waited ${noted.ms} ms while the thread hung`)

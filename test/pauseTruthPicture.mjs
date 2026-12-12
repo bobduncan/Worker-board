@@ -15,6 +15,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { shootPage } from '../tools/evidence.mjs'
+import { waitFor } from './waitFor.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const [publicDir, out, mode] = process.argv.slice(2)
@@ -51,7 +52,8 @@ const { port } = server.address()
 try {
   // The page draws from its first answer; Main's details are opened (the "Last" line), and the pause's notes too.
   const layoutScript = `(async () => {
-    await new Promise(done => setTimeout(done, 2500))
+    ${waitFor}
+    await waitFor(() => document.querySelector('#lanes > *'), 'the page drawn from its first answer', 2500)
     document.querySelector('#overview-mode [data-overview-mode="details"]')?.click()
     await new Promise(done => setTimeout(done, 600))
     document.querySelector('.lane-menu[data-lane="Main"]')?.click()

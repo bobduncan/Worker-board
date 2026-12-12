@@ -12058,6 +12058,11 @@ only showed in the full gate's result after the slot's wait and the whole run.
   A guard file that is red refuses the go-live in its first seconds, with no comparison with main (and, since B1752, a second run alone only for a
   file that failed as a whole with every case green), so it must not depend on time. In 302 go-live logs the eight were red three times, each time on such a rule (boundary twice, pickRuleWording once).
 
+- **B1905 (2026-12-11):** test/fixedWaits.test.mjs is on the list too: it reads every test file as text and refuses a fixed wait over 1 s in the
+  integration tests unless its line says `// real time on purpose: <why>` (nothing must happen, or the board's own timer). A wait for something
+  that will happen is a poll instead (test/waitFor.mjs: at once, then after 0.1 s, doubling to 1 s, failing at the old time). The files
+  B1905 left alone sit in its `KNOWN` list, which may only shrink. Its header says what a read of text cannot see.
+
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
 B1582's go-live check failed once on "S, G, S, X" (test/oneAtATime.test.mjs): X, which came later, went before S, which had given way
