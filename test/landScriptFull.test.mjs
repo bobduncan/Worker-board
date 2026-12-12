@@ -10,7 +10,7 @@
 // thread: a synchronous child call in one stops all of them (see test/landWorld.mjs), which held back the runs at once more than the PC did.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { cp, rm } from 'node:fs/promises'
 import { get } from 'node:http'
 import { tmpdir } from 'node:os'
@@ -1126,6 +1126,47 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(written.at(-1).result, 'refused')
     assert.match(written.at(-1).why, /cannot be read/)
     assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before, 'nothing was touched')
+  })
+
+  // B1689 (chat 1's proof): the go-live that brings src/startedDirectly.mjs, and the one after it. A made-up main starts with the
+  // go-live files as they were before B1689 (made here from today's by undoing exactly its change); its own land.ps1 takes today's
+  // files live; then its new land.ps1, started through a folder link, takes a second small change live. Mutants: land.ps1 does not
+  // copy the helper (the second go-live is refused at its lock); landing.mjs keeps its own question (through the link it answers nothing).
+  test('B1689: two go-lives in a row by the made-up main\'s own script: the one that brings the started-directly helper, then one through a folder link', LONG, async t => {
+    const world = await makeWorld(t)
+    await world.boards()
+    const HELPER = 'src/startedDirectly.mjs'
+    const today = Object.fromEntries([['tools/land.ps1', readFileSync(SCRIPT, 'utf8')], ...copiedAside().map(({ from }) => [from, readFileSync(join(ROOT, from), 'utf8')])])
+    assert.ok(HELPER in today, 'land.ps1 copies the helper aside')
+    const undo = (text, from, to) => {
+      assert.equal(text.split(from).length, 2, `the change to undo is there once: ${from.slice(0, 60)}`)
+      return text.replace(from, () => to)
+    }
+    const before = { ...today }
+    delete before[HELPER]
+    before['tools/land.ps1'] = undo(before['tools/land.ps1'], today['tools/land.ps1'].match(/\r?\n  # B1689: landing\.mjs asks[\s\S]*?startedDirectly\.mjs'\)/)[0], '')
+    before['tools/landing.mjs'] = undo(undo(before['tools/landing.mjs'], "import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule\n", "import { fileURLToPath } from 'node:url'\n"),
+      'if (ranDirectly(import.meta)) {', 'if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {')
+    world.mainHas(before)
+    const first = world.branch('bring-helper', today)
+    world.branch('after-helper', { 'second.txt': 'a second small change\n' })
+    const link = join(world.root, 'main-link')
+    symlinkSync(world.main, link, 'junction')
+    const ownLand = (folder, branch) => runTree('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', join(folder, 'tools', 'land.ps1'), branch, '-Config', world.configFile],
+      { cwd: world.root, env: { ...cleanEnv(), ...world.env } }, { lateMs: 380_000, runs: world.runs })
+    const one = await ownLand(world.main, 'bring-helper')
+    assert.equal(one.status, 0, one.out)
+    assert.match(lines(one.out).at(-1), /^landed: bring-helper by /)
+    assert.equal(git(world.main, 'show', `HEAD:${HELPER}`).length > 0, true, 'main holds the helper now')
+    assert.equal(git(world.main, 'merge-base', '--is-ancestor', first, 'HEAD'), '')
+    // The link alone goes first, never through the world's recursive delete.
+    const two = await ownLand(link, 'after-helper').finally(() => (process.platform === 'win32' ? rmdirSync(link) : unlinkSync(link)))
+    assert.equal(two.status, 0, two.out)
+    assert.match(lines(two.out).at(-1), /^landed: after-helper by /)
+    assert.deepEqual(world.landings().map(line => line.result), ['landed', 'landed'])
+    t.diagnostic(`first: ${lines(one.out).at(-1)}`)
+    t.diagnostic(`second: ${lines(two.out).at(-1)}`)
+    assertCleanedUp(world)
   })
 
   test('a rollback whose revert cannot be pushed restarts both boards on the local revert first: exit 3, the boards up, the line says exactly that', LONG, async t => {
