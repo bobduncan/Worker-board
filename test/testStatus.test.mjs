@@ -13,7 +13,7 @@ import {
 import { parseConfig } from '../src/config.mjs'
 import { HOLD_WORDS, holderWords } from '../src/rebuildMarks.mjs'
 import { buildState } from '../src/state.mjs'
-import { TEST_READ_JOB, TEST_READ_WORDS, placeOf, stepRunOf, testQueueKeeper, workerRunsOf } from '../src/testQueue.mjs'
+import { TEST_READ_EVERY_MS, TEST_READ_JOB, TEST_READ_SLOW_MS, TEST_READ_WORDS, placeOf, readMeasure, runIdsOf, stepRunOf, testQueueKeeper, workerRunsOf } from '../src/testQueue.mjs'
 import { wordJudge } from '../src/supervisor/index.mjs'
 import { waitLineOf } from '../src/waitLine.mjs'
 import { parseItem } from '../src/work/item.mjs'
@@ -285,6 +285,80 @@ test('chat 1: a read that hangs never delays a build: the build takes the kept r
   assert.equal(builtAt(NOW + 31 * SEC)['Worker 1'].testStatus, undefined, 'over 60 s old: Working as before')
   assert.equal(builtAt(NOW + 31 * SEC)['Worker 1'].status, STATUSES.WORKING)
   assert.equal(reads, 1, 'no build read the queue')
+})
+
+// --- B1916 (B1643's check: these three did not bite) ---
+
+/** The state with the steps `steps` (`[[id, owner, more head lines]]`), the reports and the kept read `queue`. */
+function buildWith({ steps, reports, queue }) {
+  const work = storeFromText('## Work\n', { now: NOW - 60 * MIN })
+  for (const [id, owner, more = ''] of steps) work.items.set(id, parseItem(`Id: ${id}\nKind: step\nTitle: Step ${id}\nState: in progress\nOwner: ${owner}\nSince: ${stamp(NOW - 60 * MIN)}\n${more}`))
+  const raw = { listText: '{"prefix":"Studio · ","main":"Lead"}', appChatTexts: NAMES.map(app), tails: {}, planLineTexts: {}, work, adviceText: null, folders: null, askTexts: [], pictureLists: {}, appStartedAt: NOW - 5 * 60 * MIN }
+  return lanes(buildState(raw, {
+    lines: [], outbox: [], runs: [], now: NOW, config, seen: { shown: Object.fromEntries(NAMES.map(name => [name, NOW - 5 * SEC])), other: {} }, board: { startedAt: NOW - 30 * MIN, offSince: null },
+    reports: new Map(reports), mods: Object.fromEntries(NAMES.map(name => [name, '0.48.0'])), testQueue: queue,
+  }))
+}
+
+test('B1916 (mutant G): the state asks the pause\'s rule whether a turn runs: a run that waits stays Working in the turn, shows once it ended', () => {
+  const queue = { at: NOW - 4 * SEC, runs: [waiting(folder('B41'), 1, 5), waiting(folder('B42'), 2, 3)] }
+  const by = buildWith({
+    steps: [['B41', 'Worker 1'], ['B42', 'Worker 2']],
+    reports: [report('Lead', 'idle'), report('Worker 1', 'busy'), report('Worker 2', 'idle', { background: true }), report('Worker 3', 'idle'), report('Worker 4', 'idle')],
+    queue,
+  })
+  assert.equal(by['Worker 1'].status, STATUSES.WORKING, 'Worker 1 runs a turn and works')
+  assert.equal(by['Worker 1'].testStatus, undefined, 'in its turn a run that waits leaves it Working')
+  assert.equal(by['Worker 2'].testStatus?.status, STATUSES.TEST_WAIT, 'its turn ended: Waiting for a test slot')
+  // a run that holds a slot shows also in the turn
+  const runs = buildWith({ steps: [['B41', 'Worker 1']], reports: [report('Lead', 'idle'), report('Worker 1', 'busy')], queue: { at: NOW - 4 * SEC, runs: [running(folder('B41'), 2)] } })
+  assert.equal(runs['Worker 1'].testStatus?.status, STATUSES.RUNNING_TESTS)
+})
+
+test('B1916 (mutant H): a Quality Assurance task\'s row shows the run of the step it checks, through the state', () => {
+  const qa = ['B50', 'Worker 4', 'Checks: B44\n']
+  const reports = [report('Lead', 'idle'), report('Worker 4', 'idle', { background: true })]
+  const by = buildWith({ steps: [qa], reports, queue: { at: NOW - 4 * SEC, runs: [waiting('C:\\Work\\check-b44', 1, 2)] } })
+  assert.equal(by['Worker 4'].testStatus?.status, STATUSES.TEST_WAIT, 'found by its checked step\'s folder')
+  assert.equal(by['Worker 4'].testStatus.place, 1)
+  const label = buildWith({ steps: [qa], reports, queue: { at: NOW - 4 * SEC, runs: [running('C:\\Work\\project', 3, { label: 'yield:check-b44' })] } })
+  assert.equal(label['Worker 4'].testStatus?.status, STATUSES.RUNNING_TESTS, 'and by a label naming its checked step')
+  // the Supervisor matches by the same ids (one matching, no copy)
+  assert.deepEqual(runIdsOf(parseItem('Id: B50\nKind: step\nChecks: B44\n')), ['B50', 'B44'])
+  assert.deepEqual(runIdsOf(parseItem('Id: B51\nKind: step\n')), ['B51', null])
+})
+
+test('B1916 (mutant E): the server reads the queue only on its own timer; the build and the work calls take the kept read', async () => {
+  const { readFile } = await import('node:fs/promises')
+  const server = await readFile(new URL('../server.mjs', import.meta.url), 'utf8')
+  const looks = [...server.matchAll(/testReads\.look\(\)/g)].map(one => one.index)
+  assert.equal(looks.length, 2, 'two reads: the first one, and the 15 s timer')
+  const timer = server.indexOf("import('./tools/one-at-a-time.mjs').then(tool => {")
+  const timerEnd = server.indexOf('}).catch(', timer)
+  assert.ok(timer > 0 && looks.every(at => at > timer && at < timerEnd), 'both stand in the timer\'s block')
+  assert.match(server.slice(timerEnd - 200, timerEnd), /setInterval\(\(\) => testReads\.look\(\), TEST_READ_EVERY_MS\)/)
+  assert.match(server, /\n {6}testQueue: testReads\.view\(\),\n/, 'the build takes the kept read')
+  assert.equal(TEST_READ_EVERY_MS, 15_000)
+})
+
+test('B1916: the measure: median and longest of the first 20 reads, said once per start in the board\'s log; a read over 300 ms is said', () => {
+  assert.deepEqual(readMeasure([5, 1, 3]), { count: 3, median: 3, longest: 5 })
+  assert.deepEqual(readMeasure([4, 1, 3, 2]), { count: 4, median: 2.5, longest: 4 })
+  assert.equal(readMeasure([]), null)
+  const said = []
+  let ms = 60
+  let clock = 0
+  const keeper = testQueueKeeper({ read: () => { clock += ms; return [] }, now: () => NOW, clock: () => clock, log: line => said.push(line) })
+  for (let n = 0; n < 19; n += 1) keeper.look()
+  assert.deepEqual(said, [], 'nothing before the 20th read')
+  keeper.look()
+  assert.deepEqual(said, ['B1916: the test queue\'s first 20 reads in this board: median 60 ms, longest 60 ms (read every 15 s).'])
+  for (let n = 0; n < 20; n += 1) keeper.look()
+  assert.equal(said.length, 1, 'once per start')
+  ms = TEST_READ_SLOW_MS + 1
+  keeper.look()
+  assert.match(said[1], /took 301 ms, over 300 ms: it should leave the board's main thread/)
+  assert.equal(keeper.times().length, 20)
 })
 
 /** The state built at `when` with the kept read `queue`, the reports as REPORTS (aged with it). */
