@@ -2667,7 +2667,7 @@ step on "check pending" for good.
   `<project>/.claude/board-errors.log` (UTC time, the loop, the error's first line); at 1 MB the file moves to
   `board-errors.log.1`. Not for the demo.
 - **The page**: one note on top while a loop fails ("Delivery failing since 23:10 (EBUSY …); also …"); nothing else
-  changes. The state carries `loops: { failing, line, passes }`. B1907: `passes` (src/loops.mjs) is read by the tests only, the page shows nothing of it: per loop
+  changes. The state carries `loops: { failing, line, passes, since }` (`since`: the process's start, so a wait tells a restart; `passes` is read at each answer, never from the cached build). B1907: `passes` (src/loops.mjs) is read by the tests only, the page shows nothing of it: per loop
   `{ started, ended, okRun, lastOk, lastError }`. `started` counts a run when it BEGINS (`runs += 1` before its function), so it never says that a run
   has ended; `okRun` is the number of the newest run that ended ok (a run that ends late never lowers it). The reconcile pass is counted the
   same way (`loops.pass`, which leaves its health to its own succeeded and failed); the check of a step (`check:<id>`, one loop per step) is left out.
@@ -12095,7 +12095,7 @@ only showed in the full gate's result after the slot's wait and the whole run.
   `waitForPass(read, marks, within)` after it (test/waitFor.mjs, beside `waitFor`, which it is built on; `stateReader(base)` reads a board
   copy's state) wait until a run of each loop that BEGAN after the mark has ended ok: `loops.passes` of the state, by run numbers and never by
   clock (the test's and the board's clocks may differ). A run already going at the mark read old data and never counts, also when runs overlap;
-  a failed run never counts; the timeout names the loop, its counts and its last error. The loop is the one that does the thing: `look` (the
+  a failed run never counts; the timeout names the loop, its counts and its last error. The counts are the board process's: a mark holds the process (`since`), and after a restart any ok run of the new process counts. The loop is the one that does the thing: `look` (the
   board's tick, `WORKER_BOARD_TICK_MS`), `reconcile` (delivery and hand-out, every refresh of 5 s at the least), `opener` (the wake pass, F166's
   `WORKER_BOARD_OPEN_CHECK_MS`), `landed-waits`, `app-account`. A wait converts only when its loop passes sooner than the fixed wait took (the
   real-time cases of B1577 and the cases of the board's own 30 s and 60 s passes keep theirs). A board process without the loops (the second

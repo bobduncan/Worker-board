@@ -56,7 +56,7 @@ test('B1907: waitForPass ends at a run that began after the mark and ended ok, a
   await loops.run('look', async () => 'ok')
   const read = stateOf(loops)
   const mark = await markPass(read, 'look')
-  assert.deepEqual(mark, [{ loop: 'look', started: 1 }])
+  assert.deepEqual(mark, [{ loop: 'look', started: 1, since: null }])
   await assert.rejects(waitForPass(read, mark, 250), /Not within 0\.25 s: a run of the loop look that began after the mark ended ok/)
   await loops.run('look', async () => 'ok')
   await waitForPass(read, mark, 250)
@@ -81,7 +81,7 @@ test('B1907: a run that began before the mark and ends after it does not end the
 test('B1907: a wait on a loop the state does not have fails with the loop named, and starts counting only from the mark', async () => {
   const read = async () => ({ loops: { passes: {} } })
   const mark = await markPass(read, 'reconcile')
-  assert.deepEqual(mark, [{ loop: 'reconcile', started: 0 }])
+  assert.deepEqual(mark, [{ loop: 'reconcile', started: 0, since: null }])
   await assert.rejects(waitForPass(read, mark, 250), /the loop reconcile.*last error: none/)
 })
 
@@ -95,4 +95,18 @@ test('B1907: with two loops marked, the wait ends only when each has had its own
   await assert.rejects(waitForPass(read, marks, 250), /the loop reconcile/)
   await loops.run('reconcile', async () => 'ok')
   await waitForPass(read, marks, 250)
+})
+
+test('B1907: a restart between the mark and the wait (another process) counts any ok run of the new one, and the same process still needs a run after the mark', async () => {
+  const old = loopRecord({ now: () => 0 })
+  for (let run = 0; run < 5; run += 1) await old.run('look', async () => 'ok')
+  const marks = await markPass(async () => ({ loops: { passes: old.passes(), since: 1000 } }), 'look')
+  assert.deepEqual(marks, [{ loop: 'look', started: 5, since: 1000 }])
+  const fresh = loopRecord({ now: () => 0 })
+  const readFresh = async () => ({ loops: { passes: fresh.passes(), since: 2000 } })
+  await assert.rejects(waitForPass(readFresh, marks, 250), /Not within/, 'the new process has had no run yet')
+  await fresh.run('look', async () => 'ok')
+  await waitForPass(readFresh, marks, 250)
+  const readSame = async () => ({ loops: { passes: fresh.passes(), since: 1000 } })
+  await assert.rejects(waitForPass(readSame, marks, 250), /Not within/, 'the same process with 1 run (the mark says 5) is no run after the mark')
 })

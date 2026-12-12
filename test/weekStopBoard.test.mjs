@@ -166,3 +166,14 @@ test('the week at 97: B738 goes to Worker 4 as always, and nobody is told to sto
 test('the week at 98 with the stop line set to 99 in the settings: handed out as always', { timeout: 300_000 }, async t => {
   await handsOut(t, 98, 10, { weekStopAt: 99 })
 })
+
+test('B1907: the state\'s passes are the board\'s of this moment, not those of the cached build (a look runs each second, the state is rebuilt every 5 s)', { timeout: 300_000 }, async t => {
+  const { state } = await boardAt(t, 98)
+  const seen = new Set()
+  for (const end = Date.now() + 4_500; Date.now() < end;) {
+    seen.add((await state()).loops.passes.look.started)
+    await new Promise(done => setTimeout(done, 100))
+  }
+  // A state cached for 5 s shows at most two values in 4.5 s; a look a second shows more.
+  assert.ok(seen.size >= 3, `the look's count seen in 4.5 s: ${[...seen].join(', ')}`)
+})
