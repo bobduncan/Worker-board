@@ -308,9 +308,14 @@ if (mode === 'long') hold()
   assert.equal(given.idle, '1', 'it waits for a quiet PC')
   assert.equal(lower(given.cwd), lower(temp), 'in the temp folder, never the board\'s')
   assert.equal(lines.some((line) => line.startsWith('waiting for')), false, 'the queue\'s waiting lines stay out of the log')
-  // Its turn came before the end of its wait: never stopped by it; the files it finished are named. (The wait's end far off: a loaded PC
-  // may take seconds to start the made-up queue.)
-  const ran = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'turn' }, waitUntil: Date.now() + 30_000, hardEnd: Date.now() + 60_000 })
+  // The job's clock for the cases below: it stands still until this call's turn came, then jumps past the ends given (a loaded PC may take
+  // seconds to start the made-up queue, which a real clock would count).
+  const turnClock = (to) => {
+    const from = lines.length
+    return () => (lines.slice(from).some((line) => line.includes(`${LABEL} runs now`)) ? to : 0)
+  }
+  // Its turn came before the end of its wait, which passes while the turn runs: never stopped by it; the files it finished are named.
+  const ran = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'turn' }, waitUntil: 10, hardEnd: 1_000, now: turnClock(20) })
   assert.deepEqual(picked(ran), { done: ['test/a.test.mjs'], ranNow: true, gaveWay: false, timedOut: false })
   assert.equal(ran.code, 0)
   assert.ok(lines.includes('measuring test/b.test.mjs'), lines.join('\n'))
@@ -319,9 +324,8 @@ if (mode === 'long') hold()
   const gave = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'giveway' }, waitUntil: Date.now() + 60_000, hardEnd: Date.now() + 60_000 })
   assert.deepEqual(picked(gave), { done: [], ranNow: true, gaveWay: true, timedOut: false })
   assert.ok(Date.now() - began < 20_000)
-  // Review (cheap 3): a turn that still runs at the job's hard end is stopped with all it started. (Its turn comes well before both ends,
-  // also on a loaded PC.)
-  const hard = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'long' }, waitUntil: Date.now() + 4000, hardEnd: Date.now() + 4500 })
+  // Review (cheap 3): a turn that still runs at the job's hard end is stopped with all it started.
+  const hard = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'long' }, waitUntil: 10, hardEnd: 20, now: turnClock(30) })
   assert.deepEqual(picked(hard), { done: [], ranNow: true, gaveWay: false, timedOut: true })
 })
 
@@ -352,6 +356,7 @@ test('F169 (c), review 3: the job: after a give-way it waits again with the file
   let asked = 0
   const late = await runJob({ ...base, files: [a, b], queue: async () => {
     asked += 1
+    if (asked > 1) assert.fail('after a give-way past its wait\'s end it waited again')
     clock += WAIT_MS + 1
     return { done: [a], ranNow: true, gaveWay: true, timedOut: false, code: null }
   } })
