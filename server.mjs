@@ -46,7 +46,7 @@ import { checkSetting, panelSettings, rebuildsApproved, settingChanged, settingN
 import { mainAskWords } from './src/work/autopilot.mjs'
 import { askCardOf, notesToMain } from './src/work/lists.mjs'
 import { plainName } from './src/work/names.mjs'
-import { listRetros, mayRun, readRetro, retroWords, runView } from './src/retro.mjs'
+import { listRetros, mayRun, readRetro, retroWords, runView, strandedWord } from './src/retro.mjs'
 import { cpuLimiter, helperMask, levelWho, isFreshStart, logicalCores, powershell, sessionsOfCards, sessionsOfTranscripts, windowsProcesses } from './src/cpu.mjs'
 import { EVERY_MS as LAG_EVERY_MS, lagRecorder, nvidiaGpu, probeChild, threadsOf } from './src/lag.mjs'
 import { endAwayAtShutdown, keepers, leftoverFile, WORK_PAIR_NAME } from './src/away.mjs'
@@ -3526,8 +3526,10 @@ async function main(args) {
       if (main === null) return { ok: false, status: 409, why: 'No main chat on the board to run it.' }
       const now = await retroNow()
       if (!mayRun(now.run)) return { ok: false, status: 409, why: `A retrospective is ${now.run.state === 'requested' ? 'asked for' : 'running'} already, since ${timeOf(now.run.since)}.` }
-      const message = { id: randomBytes(8).toString('hex'), at: clock(), ...retroWords(main, RETRO_SKILL), state: 'waiting' }
-      await store.say(message)
+      // B1886: a word of its own that an earlier press left (the run file could not be written) is the one this press carries on with.
+      const stranded = strandedWord({ outbox: store.outbox(), pages: now.pages, now: clock() })
+      const message = stranded ?? { id: randomBytes(8).toString('hex'), at: clock(), ...retroWords(main, RETRO_SKILL), state: 'waiting' }
+      if (stranded === null) await store.say(message)
       await mkdir(dirname(RETRO_RUN), { recursive: true })
       await writeAtomic(RETRO_RUN, `${JSON.stringify({ requestedAt: message.at, by: typeof body?.by === 'string' ? body.by : null, to: main, wordId: message.id })}\n`)
       readState.reset()
@@ -4256,8 +4258,8 @@ async function main(args) {
     })
     console.log(restLine({ lead, ...rest, cut: namedCut(rest.cut, store.keptTo()) }))
   }
-  // Shut down (2026-11-21, src/shutdown.mjs): Pause all first, then the board ends once the pause is safe, after SHUTDOWN_WAIT_MS at
-  // the latest, or at once for "Shut down now"; its stop sign (`by: 'command'`) holds it down until the person starts it again.
+  // Shut down (2026-11-21, src/shutdown.mjs): Pause all first, then the board ends once the pause is safe and no chat's background
+  // work runs (isShutdownDue), after SHUTDOWN_WAIT_MS at the latest, or at once for "Shut down now"; its stop sign (`by: 'command'`) holds it down until the person starts it again.
   let shutdownTimer = null
   const shutdownLook = async () => {
     if (shutdown === null || leaving !== null) return
@@ -4271,7 +4273,7 @@ async function main(args) {
     clearInterval(shutdownTimer)
     isClosing = true
     leaving = { at: clock(), why: 'shutdown' }
-    console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
+    console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn and its background work' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
     await restBeforeExit('Shut down', () => endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: AWAY_END_MS, log: line => console.log(line) }))
     stopBy = 'command'
     process.exit(0)

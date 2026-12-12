@@ -698,7 +698,9 @@ test('B1638: a line that cannot be made or written never stops sync; each run of
     apply: async () => { told.push('filed'); return { ok: true, result: {} } }, wake: async () => null, noted: { load: async () => [], save: async () => {} }, now: () => AT,
   }
   const timers = { setInterval: (fn, ms) => { if (ms === 180_000) timers.sync = fn; return 1 }, clearInterval: () => {} }
-  const lines = { begin: () => { told.push('begin'); return () => told.push('end') } }
+  // B1886 (B1650 remark 3): `saved` is the real runs' write wait; a run must never call it (a write that hangs would hold the run), so a call
+  // of it is told, and 'end' must stay last.
+  const lines = { begin: () => { told.push('begin'); return () => told.push('end') }, saved: async () => { told.push('saved') } }
   const supervisor = createSupervisor({ ...ports, timers, runs: lines })
   supervisor.start()
   for (const run of [() => timers.sync(), () => supervisor.run({ asked: true }), () => supervisor.checkNow()]) {
@@ -706,6 +708,7 @@ test('B1638: a line that cannot be made or written never stops sync; each run of
     assert.notEqual(await run(), null)
     assert.deepEqual([told[0], told.at(-1)], ['begin', 'end'], JSON.stringify(told))
     assert.equal(told.filter(one => one === 'begin' || one === 'end').length, 2)
+    assert.ok(!told.includes('saved'), 'a run never waits for its line\'s write: ' + JSON.stringify(told))
   }
   // A run that fails has its line too, and is told as before.
   const failing = createSupervisor({ ...ports, runs: lines, state: async () => { throw new Error('no state') } })

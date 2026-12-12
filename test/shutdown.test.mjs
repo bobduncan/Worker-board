@@ -129,7 +129,7 @@ test('the page: while it shuts down, the line says until when, with Shut down no
   const page = await openPage({ state: stateWith({ shutdown: { at: AT, until, isNow: false } }) })
   try {
     assert.equal(page.find('#shut-down').hidden, true)
-    assert.match(page.text('#restart'), /Shutting down: every chat is paused, and the board stops once each has ended its turn, at 09:35 at the latest\./)
+    assert.match(page.text('#restart'), /Shutting down: every chat is paused, and the board stops once each has ended its turn and its background work, at 09:35 at the latest\./)
     await page.click('[data-restart="shutdown-now"]')
     assert.deepEqual(page.sent('/api/work').map(one => one.body), [{ action: 'shutdown', now: true }])
   } finally { await page.close() }

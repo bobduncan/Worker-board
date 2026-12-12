@@ -16,7 +16,7 @@
 //
 // PURE: the facts are passed in.
 
-/** How long a shutdown waits for the chats to end their turns before it stops the board anyway. */
+/** How long a shutdown waits for the chats to end their turns and their background work before it stops the board anyway (B1886). */
 export const SHUTDOWN_WAIT_MS = 5 * 60_000
 
 /** The flags of start-board.mjs that are the person's own start: they start a board although a held stop sign is there. */

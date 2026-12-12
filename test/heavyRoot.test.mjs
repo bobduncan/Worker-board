@@ -14,7 +14,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { modeFileOf } from '../src/cpuTopology.mjs'
-import { lockPath } from '../tools/one-at-a-time.mjs'
+import { lockPath, runLogPath } from '../tools/one-at-a-time.mjs'
 import { heavyRoot } from '../src/heavyRoot.mjs'
 import { runTests } from '../tools/test.mjs'
 
@@ -135,5 +135,21 @@ test('land.ps1 Get-HeavyRoot gives what heavyRoot gives, and is the default temp
     assert.equal(same(without), same(process.env.TEMP))
   } finally {
     for (const one of [made, bare]) rmSync(one.top, { recursive: true, force: true })
+  }
+})
+
+test('B1886 (B1824 remark 5): the lock, the mode file and the runs file sit side by side for HEAVY_RUN_LOCK, for HEAVY_RUN_LOCK_DIR and for neither', () => {
+  // tools/one-at-a-time.mjs is copied byte for byte into the game (no src/ there), so src/cpuTopology.mjs keeps its own written-out copy of
+  // the lock's place on purpose; this test holds the three places in one folder, so a place written out a second time that drifts fails here.
+  const far = join(os.tmpdir(), 'b1886-far')
+  const cases = [
+    ['HEAVY_RUN_LOCK', { HEAVY_RUN_LOCK: join(far, 'own.lock'), HEAVY_RUN_LOCK_DIR: '' }, join(far, 'own.lock')],
+    ['HEAVY_RUN_LOCK_DIR', { HEAVY_RUN_LOCK: '', HEAVY_RUN_LOCK_DIR: far }, join(far, 'one-heavy-run.lock')],
+    ['neither', { HEAVY_RUN_LOCK: '', HEAVY_RUN_LOCK_DIR: '' }, join(os.tmpdir(), 'one-heavy-run.lock')],
+  ]
+  for (const [what, env, lock] of cases) {
+    assert.equal(lockPath(env), lock, what)
+    assert.equal(modeFileOf(env), `${lock}.mode.json`, what)
+    assert.equal(runLogPath(env), `${lock}.runs.jsonl`, what)
   }
 })
