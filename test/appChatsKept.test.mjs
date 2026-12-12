@@ -294,11 +294,119 @@ test('the kept file is the board project\'s own: a test\'s board keeps it in its
   const { root, dir } = await appFolder(t)
   const config = { ...parseConfig('{}', {}), project: join(root, 'project'), appSessions: dir, transcripts: join(root, 'transcripts') }
   const keep = appChatsKeptOf(config)
-  assert.equal(keep, join(root, 'project', '.claude', 'app-chats-kept.json'), 'the keep lies in the temp project')
+  const { PARSE_VERSION } = await import('../src/appChats.mjs')
+  assert.equal(keep, join(root, 'project', '.claude', `app-chats-kept.${PARSE_VERSION}.json`), 'the keep lies in the temp project, named by its parse version (B1885)')
   assert.equal(appChatsKeptOf({ ...config, project: '' }), null)
   await readSources(config, async () => null, Date.now())
   const { appChatsKeptSaving } = await import('../src/appChats.mjs')
   await appChatsKeptSaving(keep)
   assert.equal(JSON.parse(await readFile(keep, 'utf8')).version, 1, 'the state read keeps it in the board\'s project')
   t.diagnostic(`this test's board keeps ${keep} (a temp project); the real project's file is never read or written here`)
+})
+
+// B1885 (B1797's remark 1): boards on two parser versions on one project keep a file each; another version's file goes only when old.
+/** A board on parser version `version`: its own copy of the module, its kept file named as appChatsKeptOf names it for that version. */
+async function versionBoard(version) {
+  const board = await start()
+  return { board, name: board.appChatsKeptName(version) }
+}
+
+test('B1885: two parser versions on one project restart in turn: each later restart finds its own kept file (no cold reads)', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const [a, b] = ['a'.repeat(16), 'b'.repeat(16)]
+  for (const round of [1, 2, 3]) {
+    for (const version of [a, b]) {
+      const { board, name } = await versionBoard(version)
+      await look(board, dir, join(folder, name))
+      assert.equal(board.appChatReads(), round === 1 ? 3 : 0, `round ${round}, version ${version.at(0)}: ${round === 1 ? 'cold the first time' : 'its own file'}`)
+    }
+  }
+  assert.deepEqual((await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort(), [`app-chats-kept.${a}.json`, `app-chats-kept.${b}.json`])
+})
+
+test('B1885: at a save, another version\'s file and the old name go once not written for KEPT_SWEEP_MS; a fresh one stays; once per process', async t => {
+  const { root, dir, home, put } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const own = 'c'.repeat(16)
+  const board = await start()
+  const old = new Date(Date.now() - board.KEPT_SWEEP_MS - 60_000)
+  const young = new Date(Date.now() - board.KEPT_SWEEP_MS + 60 * 60_000)
+  const files = { [`app-chats-kept.${'d'.repeat(16)}.json`]: old, 'app-chats-kept.json': old, [`app-chats-kept.${'e'.repeat(16)}.json`]: young, 'app-chats-kept.notes.json': old, 'other.json': old }
+  for (const [name, at] of Object.entries(files)) { await writeFile(join(folder, name), '{}'); await utimes(join(folder, name), at, at) }
+  let now = Date.now()
+  board.setKeepIo({ now: () => now })
+  const keep = join(folder, board.appChatsKeptName(own))
+  await look(board, dir, keep)
+  const left = async () => (await readdir(folder)).sort()
+  assert.deepEqual(await left(), ['app-chats-kept.notes.json', `app-chats-kept.${own}.json`, `app-chats-kept.${'e'.repeat(16)}.json`, 'other.json'].sort(), 'the old ones of other versions and the old name went; a fresh one and other files stay')
+  // Once per process: a file that grows old later goes at the next process's save, not at this one's next save.
+  await utimes(join(folder, `app-chats-kept.${'e'.repeat(16)}.json`), old, old)
+  await put(home, 'local_Digger', chat('Digger', 250), new Date(Date.now() - 9_000))
+  now += board.KEEP_EVERY_MS
+  await look(board, dir, keep)
+  assert.deepEqual(board.appChatsKeptCounts(keep), { saves: 2, failures: 0 })
+  assert.ok((await left()).includes(`app-chats-kept.${'e'.repeat(16)}.json`), 'not swept again in this process')
+  // A new process saves only when a file changed since its kept file: then it sweeps.
+  await put(home, 'local_Digger', chat('Digger', 251), new Date(Date.now() - 8_000))
+  await look(await start(), dir, keep)
+  assert.ok(!(await left()).includes(`app-chats-kept.${'e'.repeat(16)}.json`), 'the next process sweeps it')
+})
+
+test('B1885 (chat 1): today\'s version file is never swept, also when it is old; another version saved within the 7 days stays', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const board = await start()
+  const own = board.appChatsKeptName()
+  const old = new Date(Date.now() - 2 * board.KEPT_SWEEP_MS)
+  const within = new Date(Date.now() - board.KEPT_SWEEP_MS + 60_000)
+  // Today's file stays old: the writer of this board copy touches no file, so only the sweep could remove it.
+  await writeFile(join(folder, own), '{}')
+  await utimes(join(folder, own), old, old)
+  const other = `app-chats-kept.${'f'.repeat(16)}.json`
+  await writeFile(join(folder, other), '{}')
+  await utimes(join(folder, other), within, within)
+  board.setKeepIo({ write: async () => {} })
+  await look(board, dir, join(folder, own))
+  assert.deepEqual(board.appChatsKeptCounts(join(folder, own)), { saves: 1, failures: 0 }, 'a save ran, so the sweep ran')
+  assert.deepEqual((await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort(), [other, own].sort())
+})
+
+test('B1885 (chat 1\'s review, 2): the first start after the name changed reads the old app-chats-kept.json of this parse: no cold reads, saved under the new name', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const before = join(folder, 'app-chats-kept.json')
+  // The board before this change kept its file under the one old name, by this very parse.
+  await look(await start(), dir, before)
+  const board = await start()
+  const keep = join(folder, board.appChatsKeptName())
+  await look(board, dir, keep)
+  assert.equal(board.appChatReads(), 0, 'not cold')
+  const saved = await readFile(keep, 'utf8').catch(() => null)
+  assert.notEqual(saved, null, 'saved under the new name at its first look')
+  assert.equal(JSON.parse(saved).parse, board.PARSE_VERSION)
+  // The next start reads the new one.
+  const next = await start()
+  await look(next, dir, keep)
+  assert.equal(next.appChatReads(), 0)
+  // An old file of another parse is not carried: cold, as any other version.
+  await rm(keep)
+  await writeFile(before, JSON.stringify({ ...JSON.parse(await readFile(before, 'utf8')), parse: 'an older parser' }))
+  const other = await start()
+  await look(other, dir, keep)
+  assert.equal(other.appChatReads(), 3, 'another parse\'s old file is not used')
+})
+
+test('B1885 (chat 1\'s review, 3): a swept file\'s .tmp leftovers go with it; those of a file that stays are left to its own sweep', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const board = await start()
+  const old = new Date(Date.now() - 2 * board.KEPT_SWEEP_MS)
+  const gone = `app-chats-kept.${'9'.repeat(16)}.json`
+  const stays = `app-chats-kept.${'8'.repeat(16)}.json`
+  for (const name of [gone, `${gone}.4242.0badf00d.tmp`, 'app-chats-kept.json', 'app-chats-kept.json.77.cafe.tmp', stays, `${stays}.4343.0badf00e.tmp`]) await writeFile(join(folder, name), '{}')
+  for (const name of [gone, 'app-chats-kept.json']) await utimes(join(folder, name), old, old)
+  await look(board, dir, join(folder, board.appChatsKeptName()))
+  const left = (await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort()
+  assert.deepEqual(left, [board.appChatsKeptName(), stays, `${stays}.4343.0badf00e.tmp`].sort())
 })

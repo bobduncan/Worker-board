@@ -2,7 +2,7 @@
 // shape, so every field is checked and a file that does not fit is left out.
 
 import { createHash } from 'node:crypto'
-import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
 import { readHead } from './files.mjs'
@@ -298,8 +298,44 @@ const KEPT_VERSION = 1
  */
 const PARSE_PARTS = [text, number, parseAppChat, activeAt, CHAT_FILE_BYTES, readHead, chatFileOf]
 export const PARSE_VERSION = createHash('sha256').update(PARSE_PARTS.map(String).join('\n')).digest('hex').slice(0, 16)
+/**
+ * B1885 (B1797's remark 1, chat 1's): the kept file's name carries the parse version (`app-chats-kept.<PARSE_VERSION>.json`), so a board on
+ * another parser version (a branch board, a show-only copy) keeps its own file and never makes the other's next restart cold. Another
+ * version's file, and the one name of before (`app-chats-kept.json`), goes at a save only once it was not written for KEPT_SWEEP_MS: two
+ * boards that run beside each other keep each other's file. The sweep runs once per process and kept file, after its first save that worked.
+ */
+export const appChatsKeptName = (version = PARSE_VERSION) => APP_CHATS_KEPT.replace(/\.json$/, `.${version}.json`)
+export const KEPT_SWEEP_MS = 7 * 24 * 60 * 60_000
+/** The one name of before beside `file` (its versioned name), or null for a name without a version. */
+const unversionedOf = file => {
+  const own = /^(.*)\.([0-9a-f]{16})\.json$/.exec(file.split(/[\\/]/).at(-1))
+  return own === null ? null : join(dirname(file), `${own[1]}.json`)
+}
+/** The kept files of other parse versions beside `file` (its versioned name), and the old unversioned one; `[]` for a name without a version. */
+const otherVersionsOf = (file, names) => {
+  const own = /^(.*)\.([0-9a-f]{16})\.json$/.exec(file.split(/[\\/]/).at(-1))
+  if (own === null) return []
+  const isVersioned = name => name.startsWith(`${own[1]}.`) && /^[0-9a-f]{16}\.json$/.test(name.slice(own[1].length + 1))
+  return names.filter(name => name === `${own[1]}.json` || (isVersioned(name) && name !== `${own[1]}.${own[2]}.json`))
+}
+/** Removes the other versions' kept files beside `file` that were not written for KEPT_SWEEP_MS (best effort: a miss is no error). */
+async function sweepOtherVersions(file) {
+  const folder = dirname(file)
+  const names = await keepIo.list(folder)
+  for (const name of otherVersionsOf(file, names)) {
+    const path = join(folder, name)
+    try {
+      if (keepIo.now() - (await keepIo.stat(path)).mtimeMs < KEPT_SWEEP_MS) continue
+      await keepIo.remove(path)
+      // Chat 1's review, 3: and what a save of it cut off left beside it (`<name>.<pid>.<id>.tmp`, write.mjs).
+      for (const left of names.filter(one => one.startsWith(`${name}.`) && one.endsWith('.tmp'))) await keepIo.remove(join(folder, left))
+    } catch {
+      // gone meanwhile, or held: the next process tries again
+    }
+  }
+}
 /** The tests' seam (each module copy its own): the clock and the writer of the kept file. */
-const keepIo = { now: () => Date.now(), write: (file, data) => writeUnflushed(file, data) }
+const keepIo = { now: () => Date.now(), write: (file, data) => writeUnflushed(file, data), list: folder => readdir(folder), stat: path => stat(path), remove: path => rm(path, { force: true }) }
 export const setKeepIo = more => Object.assign(keepIo, more)
 let chatDrops = 0
 /** Per kept file: `{ loaded, reads, drops, savedAt, saving, saves, failures }` (the counts at its last save). */
@@ -311,20 +347,30 @@ const isChat = value => value === null || (value !== null && typeof value === 'o
 async function loadKept(file) {
   let state = keptFiles.get(file)
   if (state !== undefined) return state.loaded
-  state = { reads: chatReads, drops: chatDrops, savedAt: -Infinity, saving: null, loaded: null, saves: 0, failures: 0 }
+  state = { reads: chatReads, drops: chatDrops, savedAt: -Infinity, saving: null, loaded: null, saves: 0, failures: 0, swept: false }
   keptFiles.set(file, state)
   // Review 9: what a board killed mid-save left beside it (best effort, not awaited).
   void sweepBeside(file).catch(() => {})
   state.loaded = (async () => {
     let raw
-    try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { return }
+    // B1885 (chat 1's review, 2): no file under the versioned name yet (the first start after the name changed): the one name of before,
+    // when it was kept by this very parse, so that start is not cold; its first look saves it under the new name (the reads differ).
+    let carried = false
+    try {
+      raw = JSON.parse(await readFile(file, 'utf8'))
+    } catch (error) {
+      const before = unversionedOf(file)
+      if (error?.code !== 'ENOENT' || before === null) return
+      try { raw = JSON.parse(await readFile(before, 'utf8')) } catch { return }
+      carried = true
+    }
     if (raw?.version !== KEPT_VERSION || raw.parse !== PARSE_VERSION || raw.files === null || typeof raw.files !== 'object') return
     for (const [path, one] of Object.entries(raw.files)) {
       if (chatFiles.has(path) || !isMark(one?.mark) || !isChat(one.chat) || !Number.isFinite(one.at)) continue
       chatFiles.set(path, { mark: one.mark, racy: false, chat: one.chat, at: one.at })
     }
-    // What was loaded is no change to save.
-    state.reads = chatReads
+    // What was loaded is no change to save; what was carried from the old name is (saved under the new one at the first look).
+    state.reads = carried ? chatReads - 1 : chatReads
     state.drops = chatDrops
   })()
   return state.loaded
@@ -349,6 +395,11 @@ function saveKept(file, seen) {
       await mkdir(dirname(file)).catch(error => { if (error?.code !== 'EEXIST') throw error })
       await keepIo.write(file, JSON.stringify({ version: KEPT_VERSION, parse: PARSE_VERSION, files }))
       Object.assign(state, { reads, drops, saves: state.saves + 1 })
+      // B1885: once per process, the other parse versions' kept files that no board wrote for KEPT_SWEEP_MS.
+      if (!state.swept) {
+        state.swept = true
+        await sweepOtherVersions(file).catch(() => {})
+      }
     } catch {
       // Review 2: not kept this time (a full disk, a file held, no folder): only a miss, tried again KEEP_EVERY_MS later.
       state.failures += 1

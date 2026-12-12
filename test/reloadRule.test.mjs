@@ -816,6 +816,9 @@ async function ownPair(t, landed, held, { fails = false } = {}) {
 test("the review of B1717, R1: an own line still being written never loses to the same process's earlier line of the same field; once it lands the memory is the file's fold", async t => {
   const pairs = {
     'two notes': [A => A.update('x', { waitNote: 1 }), A => A.update('x', { waitNote: 2 }), word => word.waitNote, 2],
+    // B1885 (B1797's remark 3, chat 1's T2): two own lines landed after the other writer's unknown line, the third held: the own bound is
+    // the LAST own line before it (store.mjs mergeOutbox `findLastIndex`); the first would put 3 before 2, and 2 would win.
+    'three notes': [async A => { await A.update('x', { waitNote: 1 }); await A.update('x', { waitNote: 2 }) }, A => A.update('x', { waitNote: 3 }), word => word.waitNote, 3],
     "the courier's taken, then delivered": [A => A.update('x', { state: 'taken', takenBy: 'courier' }), A => A.update('x', { state: 'delivered' }), word => word.state, 'delivered'],
   }
   for (const [name, [landed, held, field, newest]] of Object.entries(pairs)) {
@@ -860,6 +863,43 @@ test("the review of B1717, R3: a failed endHandover undoes nothing once another 
   assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt], ['dropped', 2500], 'the other board\'s drop stays')
   await A.reload()
   assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt], ['dropped', 2500], 'a reload changes nothing')
+})
+
+// B1885 (B1797's remark 2, chat 1's T1): the close and netAt are undone each by its own time.
+test("B1885: a failed endHandover with why and netAt, after another board's close without netAt was merged in: the other's close stays, this call's netAt goes", async t => {
+  const dir = await folder(t)
+  const { store: A, io } = await stepped(dir)
+  await A.say(word('e', { command: 'handover' }))
+  const B = await fileStore(dir, 1500)
+  io.write = gate()
+  const ending = A.endHandover('e', { why: 'did not answer its hand-over', netAt: 2000 }, 2000)
+  await turns()
+  assert.equal(A.outbox()[0].netAt, 2000, 'set in memory first')
+  assert.equal(await B.endHandover('e', { why: 'did not answer its hand-over' }, 2500), true)
+  await A.reload()
+  io.fail = true
+  io.write.open()
+  io.write = null
+  await assert.rejects(ending)
+  io.fail = false
+  assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt], ['dropped', 2500], 'the other board\'s close stays')
+  assert.equal(A.outbox()[0].netAt, undefined, 'this call\'s netAt is undone')
+  await A.reload()
+  assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt, A.outbox()[0].netAt], ['dropped', 2500, undefined], 'as the file says')
+})
+
+// B1885 (chat 1's review, 4): a failed endHandover whose netAt replaced an earlier one puts the earlier value back.
+test('B1885: a failed endHandover that replaced an earlier netAt puts the earlier netAt back; the file keeps it too', async t => {
+  const dir = await folder(t)
+  const { store: A, io } = await stepped(dir)
+  await A.say(word('e', { command: 'handover' }))
+  assert.equal(await A.endHandover('e', { netAt: 1000 }, 1000), true)
+  io.fail = true
+  await assert.rejects(A.endHandover('e', { netAt: 2000 }, 2000))
+  io.fail = false
+  assert.equal(A.outbox()[0].netAt, 1000, 'the earlier netAt is back in memory')
+  await A.reload()
+  assert.equal(A.outbox()[0].netAt, 1000, 'as the file says')
 })
 
 test('the review of B1717, 3: a failed endHandover is undone on the word as it is now, after a reload put a new object in its place', async t => {
