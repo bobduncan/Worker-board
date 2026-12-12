@@ -2621,6 +2621,76 @@ test('last check 2026-12-05, 4: a step dropped while it lands: its Went live lin
   }
 })
 
+// B1885 (B1788's remark 1): Main's note of a landing while dropped failed once: the next look makes it, once; a third makes none.
+test('B1885: a step dropped while it lands whose note to Main fails: the item stays, the next look makes the note once, a third none', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    assert.equal((await store.keeper({ action: 'drop', id, why: 'no longer wanted' })).ok, true)
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    heads.delete('b1-lamps')
+    // Every note file's move into place fails while `failing` stands (a held file, a full disk).
+    let failing = true
+    const real = await import('node:fs/promises')
+    store.ctx.fs = { ...real, rename: async (from, to) => { if (failing && /[\\/]N\d+\.md$/.test(String(to))) throw Object.assign(new Error('held'), { code: 'EBUSY' }); return real.rename(from, to) } }
+    const told = async () => (await notesTo(store, 'main')).filter(one => one.includes(id) && /dropped while it landed/.test(one) && one.includes(hex(7).slice(0, 8)))
+    const first = await runner.pass()
+    assert.notEqual(first.did, 'landed', 'no note: the look is not done')
+    assert.ok(history(await item(store.dir, id)).some(one => /Went live/.test(one) && /dropped while it landed/.test(one)), 'the line is on the step')
+    assert.deepEqual(await told(), [])
+    assert.equal((await readLine(lineFileOf(data))).items.length, 1, 'the item stays for the next look')
+    failing = false
+    delete store.ctx.fs
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal((await told()).length, 1, 'the next look makes the note')
+    assert.equal(history(await item(store.dir, id)).filter(one => /Went live/.test(one)).length, 1, 'the line once')
+    assert.deepEqual((await readLine(lineFileOf(data))).items, [])
+    // A third look (a leftover item: the line's write failed after the record) says nothing again.
+    const again = await store.server({ action: 'line-landed', id, merged: hex(7), at: clock.now })
+    assert.equal(again.ok, true, again.why)
+    assert.equal(again.result.changed, false)
+    assert.equal((await told()).length, 1, 'a third makes none')
+  } finally {
+    await done()
+  }
+})
+
+// B1885 (chat 1's review, 4): the note's maker throws (no id could be claimed): a 503, the item stays, the next look makes the note.
+test('B1885: a dropped step\'s note to Main whose maker throws: the answer is a 503, the item stays, and the next look makes the note once', async () => {
+  const { store, data, remote, done } = await setUp()
+  try {
+    const [id] = await lined(store, remote, [['b1-lamps', hex(1)]])
+    const heads = new Map([['b1-lamps', hex(1)]])
+    const clock = { now: NOW + 10 * 60_000 }
+    const runner = runnerOf({ store, data, heads, clock, started: [], calls: [] })
+    assert.equal((await runner.pass()).did, 'started')
+    const kept = (await readLine(lineFileOf(data))).items[0]
+    assert.equal((await store.keeper({ action: 'drop', id, why: 'no longer wanted' })).ok, true)
+    await landLine(data, { at: new Date(clock.now).toISOString(), by: lineBy(kept), branch: 'b1-lamps', head: hex(1), result: 'landed', after: hex(7) })
+    // A note's id claim fails with a fault that is no clash (EACCES): nextId throws.
+    const real = await import('node:fs/promises')
+    store.ctx.fs = { ...real, writeFile: async (path, ...rest) => { if (/[\\/]N\d+\.claim$/.test(String(path))) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return real.writeFile(path, ...rest) } }
+    const answer = await store.server({ action: 'line-landed', id, merged: hex(7), at: clock.now }).catch(error => ({ ok: false, status: 'threw', why: String(error) }))
+    assert.deepEqual([answer.ok, answer.status], [false, 503], answer.why)
+    assert.match(answer.why, /note of its landing could not be made/)
+    delete store.ctx.fs
+    assert.equal((await readLine(lineFileOf(data))).items.length, 1, 'the item stays')
+    assert.equal(history(await item(store.dir, id)).filter(one => /Went live/.test(one)).length, 1, 'the line once')
+    const told = async () => (await notesTo(store, 'main')).filter(one => one.includes(id) && /dropped while it landed/.test(one))
+    assert.deepEqual(await told(), [])
+    heads.delete('b1-lamps')
+    assert.equal((await runner.pass()).did, 'landed')
+    assert.equal((await told()).length, 1, 'the next look makes it, once')
+  } finally {
+    await done()
+  }
+})
+
 test('last check 2026-12-05, 5: three looks without an origin answer after a landing, then the landing recorded, then one failed look: no loop error', async () => {
   const { store, data, remote, done } = await setUp()
   try {

@@ -64,7 +64,8 @@ async function until(check, what) {
     if (found) return found
     await new Promise(done => setTimeout(done, 200))
   }
-  throw new Error(`Not within 90 s: ${what}`)
+  // B1885: an assertion, so a mutant run counts a wait that never ended as caught (tools/pieces.mjs `caught`); the wait is the same.
+  assert.fail(`Not within 90 s: ${what}`)
 }
 
 test('a refine end to end: Send answers is Sent in the state, the refine written makes it Done "refined", kept on the word after the sweep dropped it', { timeout: 300_000 }, async t => {
