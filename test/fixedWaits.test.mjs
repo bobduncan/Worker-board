@@ -17,8 +17,8 @@ const MARK = /\/\/ real time on purpose: \S/
 
 /** The fixed waits of the files B1905 left alone (other work held them): how many each has. It may only shrink. */
 const KNOWN = {
-  'boardDeafLive.test.mjs': 1, 'oldLimitBoard.test.mjs': 4, 'oneAtATime.test.mjs': 2, 'rebuildsBoard.test.mjs': 3,
-  'reportedBackgroundBoard.test.mjs': 2, 'startBoard.test.mjs': 1, 'wakeCarryBoard.test.mjs': 12, 'wakeNoHandsBoard.test.mjs': 4,
+  'oldLimitBoard.test.mjs': 4, 'oneAtATime.test.mjs': 2, 'rebuildsBoard.test.mjs': 3,
+  'reportedBackgroundBoard.test.mjs': 2, 'startBoard.test.mjs': 1, 'wakeCarryBoard.test.mjs': 9, 'wakeNoHandsBoard.test.mjs': 4,
 }
 
 const TIME = String.raw`(\d[\d_]*(?:\s*\*\s*\d[\d_]*)*)`
