@@ -5297,7 +5297,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   `test/rebuildsBoard.test.mjs` (a copy of the board with its state kept an hour, `WORKER_BOARD_STATE_MS`, and one line per
   rebuild in `WORKER_BOARD_READ_LOG`): an Autopilot pass that changed nothing keeps the state, one that sent a word resets it;
   an unnamed session's whoami costs one rebuild a second for its first 30 s and one in 30 s after, and never throws away a
-  state read under a second ago.
+  state read under a second ago. F166 (2026-12-11): the test's board copy sets those 30 s (`FRESH_MS`) to 10 s by its env alone
+  (WORKER_BOARD_FRESH_MS); no config or land.ps1 sets it, so a real board keeps 30 s.
   F42 (X213, X214: a 47 h PC sleep in the middle of a state rebuild): a state built more than the gap time (`GAP_MS`) before its read
   ended is read once more (`src/afterSleep.mjs`). The hold's end takes its gaps at the call (`gapsNow`), and the Supervisor's health and
   sweep checks leave a kept state from before such a jump (`keptSinceJump`). Other readers of `readState.last()` can still see one until
@@ -6693,6 +6694,9 @@ timers. Now each chat says it (principle 3, know don't guess).
   least 1; principle 2: never wait for ever), "silent since HH:MM". Its `offSince` (which the rule working-not-running
   reads as a card left working) is set only when its last report said it worked: busy, asking, or idle with background
   work. An archived chat has no lane, as before.
+  F166 (2026-12-11): a board copy's env alone may set the off time in ms, below the settings' least minute
+  (WORKER_BOARD_OFF_AFTER_MS, src/state.mjs `OFF_AFTER_ENV_MS`, `offAfterMsOf`), for test/boardDeafLive.test.mjs; no config or
+  land.ps1 sets it, so a real board keeps `offAfterMinutes` (pinned in test/chatReport.state.test.mjs).
 - **When the board hears no chat (B736, X73, X87, X89):** on 2026-10-27 from 21:12 to 21:21 no chat's report was kept
   while every chat worked: each ping waited for a whole read of the board (a read takes 1 to 2 s idle, the store alone
   over a second, and each reset started another read beside the one under way), so every lane read Unknown, then Not
@@ -6783,6 +6787,10 @@ timers. Now each chat says it (principle 3, know don't guess).
   other character PowerShell reads) and the UUID; PowerShell starts detached with nothing redirected, so the program
   gets a console of its own (it refuses `--desktop` with redirected output). The server runs the check on its own timer
   (once a minute, once 10 s after its start, at once after Resume all; while a chat's hands claim, nothing is read),
+  F166 (2026-12-11): those times (`OPEN_FIRST_MS` 10 s, `OPEN_CHECK_MS` a minute) and the hands' 60 s (`HANDS_GONE_MS`) can be
+  shortened by a board copy's env only (WORKER_BOARD_OPEN_FIRST_MS, WORKER_BOARD_OPEN_CHECK_MS, WORKER_BOARD_HANDS_GONE_MS, as
+  WORKER_BOARD_TICK_MS the look's), for test/wakeCarryBoard.test.mjs; no config or land.ps1 sets them, so a real board keeps
+  the defaults (test/opener.test.mjs pins each).
   only on the board that delivers and runs the loops, on Windows; each open goes into board.log, the last ten in
   memory. The page says it where the restart banner is: "Opened <chat> at HH:MM to wake the chats." in a quiet line
   for 15 min; after two failed opens (point 3: a login whose guard keeps the mod from loading) the board opens nothing
@@ -6936,7 +6944,7 @@ decides on, **status** is what the pill shows.
   reads them (and the hand-over, the mod rollout, the pause and the moved card's `cleared.at`) and returns `{ status, why,
   since, reportAt, age }`; `state.mjs` puts those five on every chat of `/api/state.chats[]` and on the partner's, its
   helper's, the supervisor's and the Product owner's cards, and `counts` is one number per status (`countsOf`: the keys
-  working, waiting, checking, handing, offered, held, noanswer, paused, restarting, compacting, stopped, free, asleep, off, unknown).
+  working, tests, testwait (B1643: by the status the row shows), waiting, checking, handing, offered, held, noanswer, paused, restarting, compacting, stopped, free, asleep, off, unknown, linkgone).
   Nothing in `reportedOf`, `runningOf`, `decide`, `idleWorkers`, `reconcile`, the rules or `say.mjs` reads the status (a test
   holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
   person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); the day bar reads it, and
@@ -6990,8 +6998,48 @@ decides on, **status** is what the pill shows.
   (the board's own "Asked you a question in its chat" card stands).
   A real popup's hands entry, "Waiting for you" (the worker rows, the Advisor's, its helper's and the Product owner's cards, the
   Simple view: "Open its chat") and window link to its chat in the app.
-  A leftover has no status. Only Working counts busy:
+  A leftover has no status. Only Working (and B1643's Running tests and Waiting for a test slot, shown in its place) counts busy:
   "N of M workers busy" does not grow.
+- **Running tests and Waiting for a test slot (B1643, 2026-12-11; the person's pick B of 2026-11-30: "an additional green status
+  like running tests, or waiting for test spot ... if we scale it, back from 1 to 2-3 or even 5 the visual wont change much").** Two
+  statuses after Working, in Working's quiet green and busy: **Running tests · 4 min** while a run of the worker's step holds a slot
+  of the PC's test queue (also during its turn), **Waiting for a test slot · 2nd** while it waits in the line and its turn has ended
+  (in its turn it stays Working; whether a turn runs is pause.mjs `runsTurn`, shared). The place counts only the runs waiting in the
+  line: the next to start is 1st with any number of slots; a run of the idle room (it waits for an idle PC) changes nothing. A go-live's
+  gate (asLandingRun reads its folder as its branch) is Running tests with "for its go-live" beside it, no third status.
+  **Display only, beside the status:** the lane keeps its own `status` (and `state`), and everything that decides reads that one: the
+  hand-out, the wakes, the give-back, the holds, the rules, the wait line's pick-up (waitLine.mjs reads `lane.status`: a Paused lane
+  shown as Running tests is never "picked up"), and on the page the card's class, the bar, the time, the links, the window, the clicks
+  and the remove warning. The test status is a field of its own, `testStatus` `{ status, why, since, place, isGoLive }`
+  (chatStatus.mjs `testStatusOf`, state.mjs per worker lane): it replaces only a quiet Working (not one marked for attention) or a
+  Paused that is the worker's own wait on a chat (outside the person's pause) while its own go-live's gate runs or waits (the run the
+  landing lock names, asLandingRun; chat 1's review: any other run of the step, chat 1's own or a builder's on a checker's row, leaves
+  it Paused and not busy), with that status's words beside it (never "background"); every other status goes first (Waiting for you, Held, Did not answer, Stopped, Link gone, a limit, the person's
+  pause...). What shows it: the pill (board.js `shownStatus`), the simple row (its colour, and a quiet line under a Working row's
+  task, whose time stays), the head's counts (`countsOf` counts the shown status: each test status only when there is one), the busy
+  numbers (`isBusyStatus`, on the page `STATUS_VIEW`'s `busy`, held equal by a test) and the Workers pane: the take's `statuses` carry
+  it, "4 min" or "2nd" as its why, only to a chat whose mod says 0.48.0 or newer (`knowsTestStatus`, the take's `mod`); an older one
+  gets the chat's own status (its mark knows only Working).
+  **Which run is a worker's:** testQueue.mjs `workerRunsOf` over `readTestQueue`'s runs, by the run's folder or label and the step the
+  worker holds (handover.mjs `holdingOf`) with the step it checks: `stepRunOf`, matched by `isRunOf` as the Supervisor's `testQueueOf`
+  matches. The run that holds a slot counts, else the first in the line, so its place is its own. The Supervisor keeps its own pick, the
+  oldest waiting run (chat 1's review: an alarm does not change as a side effect of a display step); the two differ wherever the line's
+  order is not the order the runs came in: a run that gave way and came back, a gate's ticket of the same step that goes first within
+  its lead (FIRST_LEAD_MS), an old copy's ticket (not fair). A run that fits no worker (a chat's own, the big suite) or more than one shows on no row.
+  **The read:** the server keeps one read of the queue (testQueue.mjs `testQueueKeeper`), made on a timer of its own every 15 s
+  (`TEST_READ_EVERY_MS`), never inside a state build or a work call; the build takes the kept `{ runs, at }` as its option
+  `testQueue`. A read that failed keeps nothing, and one over 60 s old (`TEST_READ_FRESH_MS`) gives no test status: the rows show
+  Working, as before. The read is a job of the stall log ("test queue read") and its time on the main thread that job's block
+  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". B1916: the board's own log says
+  the median and longest of its first 20 reads once per start (`measureWords`), and every read over 300 ms (`TEST_READ_SLOW_MS`, the
+  line past which the read should leave the main thread). The rows and the Supervisor's `testQueueOf` know a step's runs by the same
+  ids (`runIdsOf`: its own and the step its check task checks). The page counts the minutes
+  itself from `since`. What failing would look like: a worker whose run waits in the line shown as Running tests (or the reverse);
+  "Waiting for a test slot" during the worker's turn; a test status over Waiting for you, Held or Stopped; one run on two rows; a
+  place that counts the running ones; a test status left standing a minute after the queue could no longer be read; a word that
+  reads as picked up only because the row says Running tests; "3 of 5 busy" while five rows are green; an older mod's pane showing
+  a resting mark for a worker at work; a stall held by the read and named as nobody's. Tests: `test/testStatus.test.mjs` (the queue's
+  real shapes, the order, the state, the pane, the keeper), `test/testStatus.page.test.mjs` (the rows on the page).
 - **The age.** `age = now - report.at` on the board's clock (`board.now` at the read), never the page's: the mod refreshes `at`
   with every 5-second ping, so a live chat's age is seconds. The pill shows it over 10 seconds ("Working · 25 s ago");
   Unknown always shows it, Asleep shows "since HH:MM". `since` (when the state began) is kept apart from it. An Unknown chat
@@ -11591,7 +11639,7 @@ The delivery review: the go-live check doubled in three weeks (median 6.8 to 16.
   - From the third time in a row its lines (the give-way line and every waiting line) add "gave way to a gate N times in a row, not
     finished since HH:MM"; its ticket carries `gaveWay` and `gaveWaySince`, which the board's queue view reads (src/testQueue.mjs:
     waiting since it first came, "gave way to a gate N times"). Its next turn with no gate in the line is its own ("keeps this turn"):
-    a gate that comes then waits for it, so a gate can never starve it (core review 4).
+    a gate that comes then waits for it, so a gate can never starve it (core review 4). B1901: not unbounded, see below.
   - A caller's own mark (HEAVY_RUN_MARK) ends the helper's "runs now" and "gives way" lines, so a caller can tell them from the same
     words quoted by a failing test (core review 5; the full run that used it went on 2026-11-30).
 - **Known limit (F123, measured 2026-12-01):** a first-class run that sees a free slot but cannot start yet, because an older ticket cannot be read at
@@ -12187,8 +12235,13 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   measurement). A yield run held back only by measurements of this copy may take a free slot as a backfill, beside a run that is no
   backfill and with no gate in the line, and gives way once only backfills hold a slot; the measurement still runs alone, after the
   backfill's whole tree, and the backfill keeps its place right behind it. A backfill's give-way to a gate counts toward no turn of
-  its own (B1806's kept turn), and a backfill in a kept turn still gives way to the run that must be alone. The rule and its conditions: the F165 paragraph at the top of
+  its own (B1806's kept turn; its bound for a command that is no pieces job: B1901), and a backfill in a kept turn still gives way to the run that must be alone. The rule and its conditions: the F165 paragraph at the top of
   tools/one-at-a-time.mjs (`mayBackfill`, `aloneWaits`); test/queueBackfill.test.mjs.
+- **A kept turn has a bound (B1901, 2026-12-11).** B1864's go-live gate waited 21 min (12:32-12:53) behind yield:f163-round, whose
+  kept turn (B1806) was no pieces job, so nothing bounded the wait. Now a command that took no pieces signal gives way once a gate has
+  waited `KEPT_WAIT_MS` (5 min) for it, and its next kept turn is whole, so it still ends. A pieces job is unchanged (it gives way
+  between pieces). Worst wait of a gate: about 5 min behind a first kept turn; behind the whole turn the rest of the run, up to the
+  120-minute cap, once per two kept turns. Tests: test/oneAtATime.test.mjs (B1901).
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
   for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
@@ -13372,6 +13425,10 @@ browser that died. About one shot in 400 under a gate's load gets no screenshot 
   sweep not 0, either past its limit), and a folder still there after rm counts too. A stall is tried again only when both finished;
   otherwise its error ends "(the clean-up did not finish: <why>; no second try ran)". F149b's start-retry the same: "The browser did
   not start, and its clean-up did not finish (<why>): no second start ran." A second browser never starts beside a tree that may live.
+  Chat 1, 2026-12-11 (B1643's gate, the PC on Low): taskkill /T's 255 (some process of the tree it could not end, also one that ended by
+  itself meanwhile) counts as finished once node sees the browser itself ended (closeLeft looks up to 10 s): every process of a real Edge
+  or Chrome holds its profile, so the sweep ends the rest. Another code, or a browser still running, stays why. (Measured: 2 of 8 real
+  Edge trees ended so answered 255, each with the browser ended and nothing of its profile left.)
 - **Not changed:** `captureBeyondViewport` (a suspect, not proven: the viewport already has the clip's size); no probe (chat 1).
 - **F163, the reviews' small points** (2026-12-10, chat 2; .claude/overview/chat2/f160/smalls.md): the sweep knows the profile quoted too
   (`user-data-dir="<profile>"`, as Chromium writes its children's command lines); the deadline ends the shot itself (every waiting call

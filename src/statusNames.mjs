@@ -4,7 +4,8 @@
 
 /** The statuses, in the order the head counts and the legends show them. */
 export const STATUSES = Object.freeze({
-  WORKING: 'Working', WAITING: 'Waiting for you', CHECKING: 'Checking', HANDING: 'Handing', OFFERED: 'Offered', HELD: 'Held',
+  // B1643: a worker's test run holds a slot of the PC's test queue, or waits in its line (display only: chatStatus.mjs `testStatusOf`).
+  WORKING: 'Working', RUNNING_TESTS: 'Running tests', TEST_WAIT: 'Waiting for a test slot', WAITING:'Waiting for you', CHECKING: 'Checking', HANDING: 'Handing', OFFERED: 'Offered', HELD: 'Held',
   NO_ANSWER: 'Did not answer', PAUSED: 'Paused', RESTARTING: 'Restarting', COMPACTING: 'Compacting', STOPPED: 'Stopped', FREE: 'Free', ASLEEP: 'Asleep',
   NOT_RUNNING: 'Not running', UNKNOWN: 'Unknown', LINK_GONE: 'Link gone',
 })

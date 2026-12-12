@@ -7,12 +7,17 @@
 //   thread lost its core to another one: the stutter itself, with no timer in the way.
 // Every 5 s one PowerShell child reads the load of logical processors 0-3 (the person's two P-cores), the whole PC and
 // Defender (MsMpEng, in cores) from the performance classes, which have the same names in every Windows language.
+// B1831 (2026-12-11): it holds itself there. On Low the PC's keeper puts every process the project started at Idle on the Low
+// cores, the probe too, and then the probe measures its own wait behind the runs there, not the person's program (a go-live on Low
+// read p99 1316 ms that way, and 14.8 ms held). So one PowerShell child sets it back to Normal on every core whenever it finds it
+// lowered, every 100 ms, and the result says how often (`lowered`) and what it found the first time (`loweredTo`).
 //
 //   node tools/perf/lag-probe.mjs [--seconds 180] [--label <case>] [--out <file.jsonl>]
 // It prints one JSON line (and appends it to --out): the case's numbers.
 
 import { spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
+import { cpus } from 'node:os'
 import { dirname } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -23,6 +28,10 @@ export const LATE_MS = 8
 /** A gap inside the work longer than this counts as a stall (the thread was taken off its core). */
 export const STALL_MS = 1
 export const SAMPLE_S = 5
+/** B1831: how often the holder looks whether the probe was lowered (ms). */
+export const HOLD_MS = 100
+/** B1831: every logical processor of this PC, as a hex mask. */
+export const fullMask = (count = cpus().length) => ((1n << BigInt(count)) - 1n).toString(16).toUpperCase()
 
 const now = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -118,6 +127,57 @@ export function startSampler({ seconds = SAMPLE_S, platform = process.platform, 
   }
 }
 
+/**
+ * B1831: the holder's PowerShell: every `everyMs` it sets process `pid` back to Normal on `mask` (hex) whenever it is not there, and
+ * itself too (so the keeper cannot slow the holder), and says each time it set the probe back: `lowered <n> <priority> <mask>`.
+ * It ends when the process has ended.
+ */
+export function holderScript(pid, mask, everyMs = HOLD_MS) {
+  return [
+    '$ErrorActionPreference = "SilentlyContinue"',
+    `$mask = [int64]0x${mask}; $n = 0`,
+    `$p = Get-Process -Id ${Number(pid)}; $me = Get-Process -Id $PID`,
+    'while ($p -and -not $p.HasExited) {',
+    '  foreach ($q in @($p, $me)) {',
+    '    $q.Refresh()',
+    '    if ($q.PriorityClass -ne "Normal" -or [int64]$q.ProcessorAffinity -ne $mask) {',
+    '      if ($q.Id -eq $p.Id) { $n++; [Console]::Out.WriteLine("lowered $n " + $q.PriorityClass + " " + ("{0:X}" -f [int64]$q.ProcessorAffinity)) }',
+    '      $q.PriorityClass = "Normal"; $q.ProcessorAffinity = [IntPtr]$mask',
+    '    }',
+    '  }',
+    `  Start-Sleep -Milliseconds ${Number(everyMs)}`,
+    '}',
+  ].join('\n')
+}
+
+/** B1831: the holder's lines as `{ lowered, loweredTo }`: how often it set the probe back, and what it found the first time ('' none). */
+export function holderRows(text) {
+  const lines = String(text).split(/\r?\n/).map(line => line.match(/^lowered (\d+) (\S+) ([0-9A-F]+)$/i)).filter(Boolean)
+  return { lowered: lines.length === 0 ? 0 : Number(lines.at(-1)[1]), loweredTo: lines.length === 0 ? '' : `${lines[0][2]} ${lines[0][3]}` }
+}
+
+/**
+ * B1831: starts the holder of process `pid` (Windows only): `{ stop() }` resolves to `holderRows`. Elsewhere it holds nothing. Its stop
+ * waits for the close as the sampler's does (F156).
+ */
+export function startHolder({ pid = process.pid, mask = fullMask(), everyMs = HOLD_MS, platform = process.platform, spawnChild = spawn } = {}) {
+  if (platform !== 'win32') return { stop: async () => holderRows('') }
+  let out = ''
+  const child = spawnChild('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', holderScript(pid, mask, everyMs)], { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+  child.stdout.on('data', data => (out += data))
+  child.on('error', () => {})
+  const closed = new Promise(resolve => { child.once('close', resolve).once('error', resolve) })
+  return {
+    stop: async () => {
+      child.kill()
+      let grace = null
+      await Promise.race([closed, new Promise(resolve => { grace = setTimeout(resolve, 2000) })])
+      clearTimeout(grace)
+      return holderRows(out)
+    },
+  }
+}
+
 /** The tick loop for `seconds` (or until `stopped()` says so): the lateness and the longest gap in the work of every tick. */
 export async function tickLoop(seconds, { hz = HZ, workMs = WORK_MS, stopped = () => false } = {}) {
   const period = 1000 / hz
@@ -143,14 +203,16 @@ export async function tickLoop(seconds, { hz = HZ, workMs = WORK_MS, stopped = (
   return { lates, stalls }
 }
 
-/** One probe run: `{ label, at, seconds, ...latenessStats, ...loadStats }`. */
+/** One probe run: `{ label, at, seconds, ...latenessStats, ...loadStats, lowered, loweredTo }`, held at Normal on every core (B1831). */
 export async function probe({ seconds = 180, label = 'probe', platform = process.platform, stopped = () => false } = {}) {
   const at = new Date().toISOString()
   const began = now()
+  const holder = startHolder({ platform })
   const sampler = startSampler({ platform })
   const { lates, stalls } = await tickLoop(seconds, { stopped })
   const rows = await sampler.stop()
-  return { label, at, seconds: Math.round((now() - began) / 1000), ...latenessStats(lates, stalls), ...loadStats(rows) }
+  const held = await holder.stop()
+  return { label, at, seconds: Math.round((now() - began) / 1000), ...latenessStats(lates, stalls), ...loadStats(rows), ...held }
 }
 
 function argOf(argv, name) {

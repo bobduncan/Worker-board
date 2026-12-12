@@ -433,13 +433,14 @@ export function boardReading(f: ReadingFacts): BoardReading {
 }
 
 /**
- * 2c: the mark of a chat by the board's status: ● at work (◆ for the main chat), ◐ the person's turn, ◌ moving on without the
+ * 2c: the mark of a chat by the board's status: ● at work (◆ for the main chat; B1643, 0.48.0: also Running tests and Waiting for a test
+ * slot, a worker whose test run holds a slot of the PC's test queue or waits in its line), ◐ the person's turn, ◌ moving on without the
  * person (the board is checking, handing or restarting it, it compacts (B1653), or it is held, paused or stopped), ○ at rest or not running (◆ for a
  * main chat at rest).
  */
 export function statusMark(status: string, role: ChatRole): { mark: string; isYours: boolean } {
   if (status === 'Waiting for you') return { mark: '◐', isYours: true }
-  if (status === 'Working') return { mark: role === 'main' ? '◆' : '●', isYours: false }
+  if (['Working', 'Running tests', 'Waiting for a test slot'].includes(status)) return { mark: role === 'main' ? '◆' : '●', isYours: false }
   if (['Checking', 'Handing', 'Offered', 'Held', 'Did not answer', 'Paused', 'Restarting', 'Compacting', 'Stopped'].includes(status)) return { mark: '◌', isYours: false }
   if (role === 'main' && (status === 'Free' || status === 'Asleep')) return { mark: '◆', isYours: false }
   return { mark: '○', isYours: false }

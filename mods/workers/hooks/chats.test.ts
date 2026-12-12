@@ -646,12 +646,19 @@ describe('2c (0.28.0): the pane shows the board\'s status', () => {
   test('the mark by status', () => {
     const marks: Array<[string, ChatFile['role'], string, boolean]> = [
       ['Working', 'worker', '●', false], ['Working', 'main', '◆', false], ['Waiting for you', 'worker', '◐', true],
+      // B1643 (0.48.0): a worker whose test run runs or waits for a slot is at work, as Working.
+      ['Running tests', 'worker', '●', false], ['Waiting for a test slot', 'worker', '●', false],
       ['Checking', 'worker', '◌', false], ['Handing', 'worker', '◌', false], ['Offered', 'worker', '◌', false], ['Held', 'worker', '◌', false],
       ['Did not answer', 'worker', '◌', false], ['Paused', 'worker', '◌', false], ['Restarting', 'worker', '◌', false], ['Stopped', 'worker', '◌', false],
       ['Free', 'worker', '○', false], ['Free', 'main', '◆', false], ['Asleep', 'worker', '○', false], ['Asleep', 'main', '◆', false],
       ['Not running', 'worker', '○', false], ['Not running', 'main', '○', false], ['Unknown', 'worker', '○', false], ['Unknown', 'main', '○', false],
     ]
     for (const [name, role, mark, isYours] of marks) expect([name, role, statusMark(name, role)]).toEqual([name, role, { mark, isYours }])
+  })
+
+  test('B1643: a test status reads as the board sent it, its time or place as its why', () => {
+    expect(statusLabel(entry('A', 'Running tests', { reportAt: NOW - 2000, why: '4 min' }), NOW)).toBe('Running tests · 4 min')
+    expect(statusLabel(entry('A', 'Waiting for a test slot', { reportAt: NOW - 2000, why: '2nd · waits for chat 1 (its go to land) since 11:24' }), NOW)).toBe('Waiting for a test slot · 2nd · waits for chat 1 (its go to land) since 11:24')
   })
 
   test('the status words as the board\'s page says them: why, an age over 10 s, Unknown and Asleep', () => {
