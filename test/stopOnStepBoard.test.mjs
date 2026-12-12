@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -134,14 +135,19 @@ async function boardAt(t, { week = 10, fiveHour = 10, steps, fast = true }) {
     })
     assert.equal(sent.status, 200, await sent.text())
   }
-  return { outbox }
+  return { outbox, state: stateReader(base) }
 }
 
-/** Who the board typed the stop word `command` to, once it has typed `count` of them and a few passes more (nothing is said twice or to anyone else). */
-async function stopWords(outbox, command, count) {
+/**
+ * Who the board typed the stop word `command` to, once it has typed `count` of them and one whole look more (nothing is said twice or to anyone
+ * else). B1907: with the board's `state` (its look every second), that look is waited for as a pass; the real-time case (no knob: its look every
+ * minute) passes none and waits the 6 s, as a pass would take up to a minute there.
+ */
+async function stopWords(outbox, command, count, state = null) {
   const words = async () => (await outbox()).filter(one => one.command === command)
   await until(async () => (await words()).length >= count, `${count} words of ${command}`)
-  await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own passes go on, and nothing may be said twice or to anyone else
+  if (state === null) await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the real-time case's own look runs once a minute, no pass is waited for; nothing may be said twice or to anyone else
+  else await waitForPass(state, await markPass(state, 'look'), 30_000)
   return (await words()).map(one => one.to).sort()
 }
 
@@ -162,20 +168,20 @@ describe('the stop word to the workers still on their steps', { concurrency: 4 }
   })
 
   test('the 5-hour limit at 98 with its reset unread: the same rule, one word to each of Workers 3 and 5 and none to Worker 2', { timeout: 300_000 }, async t => {
-    const { outbox } = await boardAt(t, { fiveHour: 98, steps: EVENING })
-    assert.deepEqual(await stopWords(outbox, 'five-hour-stop', 2), ['Worker 3', 'Worker 5'])
+    const { outbox, state } = await boardAt(t, { fiveHour: 98, steps: EVENING })
+    assert.deepEqual(await stopWords(outbox, 'five-hour-stop', 2, state), ['Worker 3', 'Worker 5'])
     assert.deepEqual((await outbox()).filter(one => one.command === 'week-stop'), [])
   })
 
   test('a step dropped since its report: its worker holds nothing and hears nothing; the workers still on their steps are told', { timeout: 300_000 }, async t => {
     const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'dropped', history: [...reported('Worker 2', 15_000, 'passed'), `- ${stamp(NOW - 10_000)} Main: review → dropped`] } }
-    const { outbox } = await boardAt(t, { week: 98, steps })
-    assert.deepEqual(await stopWords(outbox, 'week-stop', 2), ['Worker 3', 'Worker 5'])
+    const { outbox, state } = await boardAt(t, { week: 98, steps })
+    assert.deepEqual(await stopWords(outbox, 'week-stop', 2, state), ['Worker 3', 'Worker 5'])
   })
 
   test('a report the board\'s check handed back: the worker stays on its step to fix it, so it is told with the others', { timeout: 300_000 }, async t => {
     const steps = { ...EVENING, 'Worker 2': { id: 'B742', state: 'review', history: reported('Worker 2', 15_000, 'failed: the change touches tests but the result names no mutant') } }
-    const { outbox } = await boardAt(t, { week: 98, steps })
-    assert.deepEqual(await stopWords(outbox, 'week-stop', 3), ['Worker 2', 'Worker 3', 'Worker 5'])
+    const { outbox, state } = await boardAt(t, { week: 98, steps })
+    assert.deepEqual(await stopWords(outbox, 'week-stop', 3, state), ['Worker 2', 'Worker 3', 'Worker 5'])
   })
 })

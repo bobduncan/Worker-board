@@ -22,21 +22,32 @@ export async function waitFor(check, what, within) {
 // failed never counts; the loop's pass interval is the board's own (a test copy shortens it by its env: WORKER_BOARD_TICK_MS for the
 // look, a refresh of 5 s at the least for the reconcile pass), so a pass the board never makes ends in the timeout.
 
-/** What the state `read()` says of loop `loop` now: the mark to give `waitForPass`, taken BEFORE the test acts. */
-export async function markPass(read, loop) {
+/** What the state `read()` says of each of the loops `loops` now: the mark to give `waitForPass`, taken BEFORE the test acts. */
+export async function markPass(read, ...loops) {
   const state = await read()
-  return { loop, started: state?.loops?.passes?.[loop]?.started ?? 0 }
+  return loops.map(loop => ({ loop, started: state?.loops?.passes?.[loop]?.started ?? 0 }))
 }
 
-/** Ends once a run of the marked loop that began after the mark has ended ok; throws `Not within N s: ...` naming the loop and its last error. */
-export async function waitForPass(read, mark, within) {
-  let seen = null
-  try {
-    await waitFor(async () => {
-      seen = (await read())?.loops?.passes?.[mark.loop] ?? null
-      return seen !== null && seen.okRun > mark.started
-    }, `a run of the loop ${mark.loop} that began after the mark ended ok`, within)
-  } catch (error) {
-    throw new Error(`${error.message} (runs begun ${seen?.started ?? 'none'}, at the mark ${mark.started}; ended ${seen?.ended ?? 'none'}; last error: ${seen?.lastError ?? 'none'})`, { cause: error })
+/** Ends once, for every marked loop, a run that began after the mark has ended ok; throws `Not within N s: ...` naming the loop and its last error. */
+export async function waitForPass(read, marks, within) {
+  for (const mark of marks) {
+    let seen = null
+    try {
+      await waitFor(async () => {
+        seen = (await read())?.loops?.passes?.[mark.loop] ?? null
+        return seen !== null && seen.okRun > mark.started
+      }, `a run of the loop ${mark.loop} that began after the mark ended ok`, within)
+    } catch (error) {
+      throw new Error(`${error.message} (runs begun ${seen?.started ?? 'none'}, at the mark ${mark.started}; ended ${seen?.ended ?? 'none'}; last error: ${seen?.lastError ?? 'none'})`, { cause: error })
+    }
+  }
+}
+
+/** A reader of the /api/state of the board copy at `base` (http://127.0.0.1:<port>), for `markPass` and `waitForPass`; a new board process is a new reader. */
+export function stateReader(base) {
+  let token = null
+  return async () => {
+    token ??= /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
+    return fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
   }
 }

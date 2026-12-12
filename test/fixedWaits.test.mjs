@@ -15,11 +15,8 @@ const TEST = dirname(fileURLToPath(import.meta.url))
 const MOST_MS = 1000
 const MARK = /\/\/ real time on purpose: \S/
 
-/** The fixed waits of the files B1905 left alone (other work held them): how many each has. It may only shrink. */
-const KNOWN = {
-  'oneAtATime.test.mjs': 2, 'rebuildsBoard.test.mjs': 3,
-  'reportedBackgroundBoard.test.mjs': 2, 'startBoard.test.mjs': 1, 'wakeCarryBoard.test.mjs': 9,
-}
+/** The fixed waits of the files B1905 left alone (other work held them): how many each has. It may only shrink. B1907: none is left, each of them is converted or marked. */
+const KNOWN = {}
 
 const TIME = String.raw`(\d[\d_]*(?:\s*\*\s*\d[\d_]*)*)`
 const msOf = text => text.split('*').reduce((all, one) => all * Number(one.replaceAll('_', '').trim()), 1)

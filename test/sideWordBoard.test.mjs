@@ -20,6 +20,7 @@ import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { SIDE_WORD } from '../src/work/sideWord.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -130,7 +131,11 @@ test('over two looks and a restart: exactly one word to chat 1 by a hand, exactl
   await reportAll()
   const sides = async () => foldOutbox(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8')).filter(one => one.command === SIDE_WORD)
   const byWho = async who => (await sides()).filter(one => one.about === who)
-  const looks = () => new Promise(done => setTimeout(done, 1_500)) // real time on purpose: the board's own looks (every 0.5 s) go on, and no second word or record may come
+  // B1907: one whole look of the board (every 0.5 s here) that began now: no second word or record may come. A new reader each time: a restart makes a new token.
+  const looks = async () => {
+    const read = stateReader(base)
+    await waitForPass(read, await markPass(read, 'look'), 30_000)
+  }
 
   // The first look: one word for chat 1, one record for chat 3. Two more looks: no second.
   await until(async () => (await sides()).length >= 2, 'a record for each late wait')

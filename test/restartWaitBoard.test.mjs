@@ -16,6 +16,7 @@ import { START_ANEW } from '../src/keeper.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 import { createBoard } from '../server.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -82,7 +83,7 @@ async function garden(t) {
     name: 'restart-wait', project, port, gamePort: 7343, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), refreshSeconds: 1,
   }))
   const base = `http://127.0.0.1:${port}`
-  const self = { map, board, out: '', key: null, token: null, child: null }
+  const self = { map, board, out: '', key: null, token: null, child: null, base }
   self.start = async () => {
     const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: join(dir, 'claude-config'), WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CHILD: '1', WORKER_BOARD_AFTER_ANSWER_DELAY_MS: String(DELAY_MS) }, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true })
     started.push(child)
@@ -136,7 +137,9 @@ describe('on running boards, at once', { concurrency: true }, () => {
     assert.equal((await readFile(g.map, 'utf8')).split('Evaluation asked: ').length - 1, 1)
     assert.equal((await g.outbox()).filter(one => one.command === 'evaluate').length, 1)
     await g.start()
-    await wait(3_000) // real time on purpose: the board's own passes (every 1 s) after the restart must ask nothing more
+    // B1907: one whole look (every 1 s) of the restarted board that began after its start: it must ask nothing more.
+    const read = stateReader(g.base)
+    await waitForPass(read, await markPass(read, 'look'), 30_000)
     assert.equal((await g.outbox()).filter(one => one.command === 'evaluate').length, 1, 'nothing more after the restart')
     const second = await g.restart()
     assert.deepEqual(second.lines.map(line => line.trim()), ['Restart: nothing was open.'])

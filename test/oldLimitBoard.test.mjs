@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -192,7 +193,8 @@ describe('an old 5-hour reading and a switch of account on a running board', () 
     await signIn('B')
     const switched = Date.now()
     // The board reads the account every 0.5 s here: a job asked for before it saw B would be A's own lookup (A has none since the board saw it).
-    await new Promise(done => setTimeout(done, 2_000)) // real time on purpose: the board must read B first (0.5 s reads), or a job asked now is A's own
+    // B1907: one whole read of the account (the loop app-account, every 0.5 s here) that began after the sign-in has seen B.
+    await waitForPass(state, await markPass(state, 'app-account'), 30_000)
     let next = null
     for (const end = Date.now() + 180_000; next === null && Date.now() < end;) {
       next = await hand()
@@ -222,7 +224,8 @@ describe('an old 5-hour reading and a switch of account on a running board', () 
     // Back on A: the 97% counts again at once (B's answer is no reading of A).
     await signIn('A')
     await until(async () => (await state()).limits.fiveHour.level === 'full', 'the stop again, back on A')
-    await new Promise(done => setTimeout(done, 6000)) // real time on purpose: one reconcile pass (5 s at least) must run and tell nobody again
+    // B1907: one whole reconcile pass (5 s at least) that began after the stop stood again must run and tell nobody again.
+    await waitForPass(state, await markPass(state, 'reconcile'), 60_000)
     const back = await state()
     assert.deepEqual([back.limits.fiveHour.level, back.reconciled.handOutHeld], ['full', true])
     assert.deepEqual(stopsTo(await outbox()), WORKING, 'each of the three told once in all')

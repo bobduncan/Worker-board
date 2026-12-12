@@ -56,7 +56,7 @@ test('B1907: waitForPass ends at a run that began after the mark and ended ok, a
   await loops.run('look', async () => 'ok')
   const read = stateOf(loops)
   const mark = await markPass(read, 'look')
-  assert.equal(mark.started, 1)
+  assert.deepEqual(mark, [{ loop: 'look', started: 1 }])
   await assert.rejects(waitForPass(read, mark, 250), /Not within 0\.25 s: a run of the loop look that began after the mark ended ok/)
   await loops.run('look', async () => 'ok')
   await waitForPass(read, mark, 250)
@@ -81,6 +81,18 @@ test('B1907: a run that began before the mark and ends after it does not end the
 test('B1907: a wait on a loop the state does not have fails with the loop named, and starts counting only from the mark', async () => {
   const read = async () => ({ loops: { passes: {} } })
   const mark = await markPass(read, 'reconcile')
-  assert.deepEqual(mark, { loop: 'reconcile', started: 0 })
+  assert.deepEqual(mark, [{ loop: 'reconcile', started: 0 }])
   await assert.rejects(waitForPass(read, mark, 250), /the loop reconcile.*last error: none/)
+})
+
+test('B1907: with two loops marked, the wait ends only when each has had its own run after the mark', async () => {
+  const loops = loopRecord({ now: () => 0 })
+  const read = stateOf(loops)
+  await loops.run('look', async () => 'ok')
+  await loops.run('reconcile', async () => 'ok')
+  const marks = await markPass(read, 'look', 'reconcile')
+  await loops.run('look', async () => 'ok')
+  await assert.rejects(waitForPass(read, marks, 250), /the loop reconcile/)
+  await loops.run('reconcile', async () => 'ok')
+  await waitForPass(read, marks, 250)
 })

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -129,8 +130,9 @@ describe("5-hour stop on a running board", { concurrency: 3 }, () => {
   test('the 5-hour limit at 96: B738 goes to nobody, Worker 4 hears nothing, and Workers 2, 3 and 5 are each told once to stop', { timeout: 300_000 }, async t => {
     const { outbox, state } = await boardAt(t, 96)
     await until(async () => (await outbox()).filter(one => one.command === 'five-hour-stop').length >= 3, 'the stop word to each of the three workers')
-    // Its looking loop runs every second here: it passes a few more times: nothing is said twice, and nothing is handed out.
-    await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own passes go on, and no word may be said twice and nothing handed out
+    // B1907: one whole look (every second here) and one whole delivery pass (every 5 s) that began after the three words stood: nothing is said twice, and nothing is handed out.
+    const passed = await markPass(state, 'look', 'reconcile')
+    await waitForPass(state, passed, 30_000)
     const sent = await outbox()
     const stops = sent.filter(one => one.command === 'five-hour-stop')
     assert.deepEqual(stops.map(one => one.to).sort(), WORKING)
@@ -146,10 +148,12 @@ describe("5-hour stop on a running board", { concurrency: 3 }, () => {
 
   /** Handed out as always: B738 goes to Worker 4 and nobody is told to stop. */
   async function handsOut(t, ...args) {
-    const { outbox } = await boardAt(t, ...args)
+    const { outbox, state } = await boardAt(t, ...args)
     // T8.5 step 6: B738 goes in Worker 4's hand-over (one envelope with its line).
     await until(async () => (await outbox()).some(one => one.command === 'handover' && one.step === 'B738'), 'the hand-over of B738 in the outbox')
-    await new Promise(done => setTimeout(done, 3000)) // real time on purpose: no stop word may follow the hand-over
+    // B1907: one whole look that began after the hand-over (the stop words come from it): no stop word may follow.
+    const looked = await markPass(state, 'look')
+    await waitForPass(state, looked, 30_000)
     const sent = await outbox()
     assert.equal(sent.find(one => one.step === 'B738').to, 'Worker 4')
     assert.deepEqual(sent.filter(one => one.command === 'five-hour-stop'), [])
