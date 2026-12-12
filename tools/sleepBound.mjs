@@ -1,24 +1,29 @@
 // The sleep pool's measurement (src/sleepPool.mjs; brief .claude/overview/briefs/sleep-pool.md, chat 2, 2026-12-06).
 //   node tools/sleepBound.mjs candidates          the strict set from the landed gates' logs, with each file's band (reads only)
-//   node tools/sleepBound.mjs measure [file...]   measures today's strict set (or those of its files named) and writes test/sleep-bound.json
+//   node tools/sleepBound.mjs measure [--list <file>] [file...]   measures today's strict set (or those of its files named) and writes the list:
+//                                                 the main checkout's data/sleep-bound.json (F169 (c)), or the file --list names
 // `measure` runs only alone in the queue, as a `measure-` job (tools/one-at-a-time.mjs runs a measure label with nothing beside it):
 //   node tools/one-at-a-time.mjs yield:measure-sleep-bound -- node tools/sleepBound.mjs measure
-// "The strict set" is the brief's rule re-run on the newest 60 landed gates (strictSet); a named file outside it is refused.
+// "The strict set" is the brief's rule re-run on the newest 60 landed gates (strictSet); a named file outside it is dropped, and said so (F169 (c),
+// chat 1's review 5: the daily job names the files due at its start, up to 20 h before its turn).
 // For each file: the whole PC's busy CPU (os.cpus() times: the test file, its boards, git, PowerShell and Defender's scans alike) over the
 // file's run alone (`node tools/test.mjs <file>`, as a go-live runs it), between two 20 s idle looks (each look after a file is the next one's
 // look before). Its threads are the run's busy threads less the looks' mean; looks that differ by more than MOST_THREADS give only a bound,
 // the run less the quieter look (F152: fileThreads), said as "≤ X threads (bound from the quieter look ...)"; a bound over MOST_THREADS or a
-// negative reading leaves the file not measured (its old entry stays). A file is sleep-bound when it passed, took LEAST_WALL_S or more, and used
-// MOST_THREADS or fewer. Its band is the 10th to 90th percentile of its times in the landed gates. The runs' output: one folder, LOGS.
+// negative reading leaves the file not measured (its old entry stays while it holds). A file is sleep-bound when it passed, took LEAST_WALL_S or
+// more, and used MOST_THREADS or fewer. Its band is the 10th to 90th percentile of its times in the landed gates. The runs' output: one folder, LOGS.
+// F169 (c), chat 1's review 4: a measured file that is not sleep-bound (busy, failed, short, no band) or read noisy without an entry that holds
+// is kept in the list's `notPooled` with its day and hash (src/sleepPool.mjs NOT_POOLED_WHY), so the daily job takes it again only on new
+// content or a stale band. The list is written whole (writeWhole: a new file moved into place); the data list is outside git.
 // Each entry keeps the day and the time it was measured (`measuredAt`: the drift check holds it against a landing's time). An old entry
 // lives only while its file is in today's strict set: one that left it is dropped, and said so ("left the strict set: dropped <file>").
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { contentHash, entryFault, LEAST_WALL_S, MOST_LISTED, MOST_THREADS, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
+import { contentHash, driftOf, entryFault, gatesSince, LEAST_WALL_S, listTextOf, MOST_LISTED, MOST_THREADS, notPooledFault, SLEEP_DATA, SLEEP_LIST, sleepListOf, staleOf } from '../src/sleepPool.mjs'
 import { logTimes, mainCheckout } from '../src/testOrder.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
@@ -73,11 +78,11 @@ export function gateRows(gates) {
 export const strictSet = (rows) => rows.filter((row) => row.fixed >= FIXED_SHARE && row.p10 > 0 && row.p90 / row.p10 <= MOST_SPREAD)
 
 /**
- * The newest `count` landed gates' main-run times (Maps), oldest first, of those whose logs list `least` files or more. PURE but for what
- * readLog does.
+ * The main-run times (Maps) of the newest `count` landed gates, oldest first, of those whose logs list `least` files or more. Only those
+ * gates' logs are read (F169 (c), chat 1's review: the daily start reads them inside the landing lock). PURE but for what readLog does.
  */
 export function landedGates(landings, readLog, { least = 600, count = RECENT_GATES } = {}) {
-  const gates = []
+  const landed = []
   for (const line of String(landings ?? '').split('\n')) {
     let one
     try {
@@ -85,12 +90,15 @@ export function landedGates(landings, readLog, { least = 600, count = RECENT_GAT
     } catch {
       continue
     }
-    if (one?.result !== 'landed' || typeof one.gateLog !== 'string') continue
-    const text = readLog(one.gateLog)
+    if (one?.result === 'landed' && typeof one.gateLog === 'string') landed.push(one.gateLog)
+  }
+  const gates = []
+  for (const log of landed.slice(-count)) {
+    const text = readLog(log)
     const found = text === null ? {} : logTimes(text)
     if (found.times && found.times.size >= least) gates.push(found.times)
   }
-  return gates.slice(-count)
+  return gates
 }
 
 /** The whole PC's busy CPU time so far, in ms summed over its threads (os.cpus(): all but idle). */
@@ -128,33 +136,67 @@ export function threadsWords({ reading, busy, wallMs, idle }) {
 }
 
 /**
- * The files a measurement takes: the strict set when none is asked; else the asked ones, each in today's strict set, or `{ why }`. PURE.
+ * The files a measurement takes, `{ files, dropped }`: the strict set when none is asked; else the asked ones in today's strict set, and those
+ * that are not (F169 (c), chat 1's review 5: dropped and said, the rest measured). PURE.
  */
 export function measureFiles({ asked, strict }) {
-  if (asked.length === 0) return { files: strict }
+  if (asked.length === 0) return { files: strict, dropped: [] }
   const set = new Set(strict.map(keyOf))
-  const off = asked.filter((file) => !set.has(keyOf(file)))
-  return off.length > 0 ? { why: `not in today's strict set: ${off.join(', ')}` } : { files: asked }
+  return { files: asked.filter((file) => set.has(keyOf(file))), dropped: asked.filter((file) => !set.has(keyOf(file))) }
+}
+
+/**
+ * F169 (c): where a measurement writes its list, and the files it was asked for: `--list <file>` first names it; else the main checkout's
+ * data list (`main` its folder), or the repo's SLEEP_LIST in this folder when no main checkout is known. PURE.
+ */
+export function listPathOf(words, main) {
+  if (words[0] === '--list' && typeof words[1] === 'string' && words[1] !== '') return { list: words[1], asked: words.slice(2) }
+  return { list: main === null ? SLEEP_LIST : path.join(main, 'data', SLEEP_DATA), asked: words }
 }
 
 /** The one folder the measurements keep their output in, emptied at each start. */
 export const LOGS = path.join(os.tmpdir(), 'sleep-bound-logs')
 
 /**
- * The list after a measurement, `{ entries, lines }`: the old entries whose files were not measured now, still exist (`exists(file)`) and are
- * in today's strict set (`strict`, its files: one that left it could never be measured again, chat 1, 2026-12-08), and the measured files that
- * are sleep-bound as new entries (dated `today`, timed `at`); sorted by file. `lines` names each old entry dropped for leaving the strict set.
- * `measured` is `[{ file, hash, wallS, cpuS, threads, passed, band }]`. PURE.
+ * The list after a measurement, `{ entries, notPooled, lines }`: the old entries and records whose files were not measured now, still exist
+ * (`exists(file)`) and are in today's strict set (`strict`, its files: one that left it could never be measured again, chat 1, 2026-12-08), and
+ * the measured files, each a new entry when it is sleep-bound, else a record of why not (F169 (c), chat 1's review 4), dated `today`, timed
+ * `at`; each sorted by file. A noisy reading (`noisy: true`) keeps the old entry of its file while that entry `holds` (staleOf finds nothing),
+ * and is a 'noisy' record otherwise. `lines` names each old entry dropped for leaving the strict set. `measured` is
+ * `[{ file, hash, wallS, cpuS, threads, passed, band }]` or `[{ file, hash, noisy: true, band }]` each. PURE but for exists and holds.
  */
-export function listAfter({ old, measured, today, at, strict, exists }) {
-  const now = new Set(measured.map((one) => keyOf(one.file)))
+export function listAfter({ old, oldNotPooled = [], measured, today, at, strict, exists, holds = () => true }) {
+  const heldOld = new Map(old.filter((one) => holds(one)).map((one) => [keyOf(one.file), one]))
+  const taken = measured.filter((one) => one.hash !== null && !(one.noisy && heldOld.has(keyOf(one.file))))
+  const now = new Set(taken.map((one) => keyOf(one.file)))
   const inStrict = new Set(strict.map(keyOf))
   const left = old.filter((one) => !now.has(keyOf(one.file)) && !inStrict.has(keyOf(one.file)))
-  const kept = old.filter((one) => !now.has(keyOf(one.file)) && inStrict.has(keyOf(one.file)) && exists(one.file))
-  const bound = measured.filter((one) => one.passed && one.wallS >= LEAST_WALL_S && one.threads <= MOST_THREADS && one.band !== null)
+  const stays = (one) => !now.has(keyOf(one.file)) && inStrict.has(keyOf(one.file)) && exists(one.file)
+  const isBound = (one) => !one.noisy && one.passed && one.wallS >= LEAST_WALL_S && one.threads <= MOST_THREADS && one.band !== null
+  const why = (one) => (one.noisy ? 'noisy' : !one.passed ? 'failed' : one.wallS < LEAST_WALL_S ? 'short' : one.band === null ? 'no band' : 'busy')
+  const bound = taken.filter(isBound)
     .map(({ file, hash, wallS, cpuS, threads, band }) => ({ file, hash, wallS: round(wallS), cpuS: round(cpuS), threads: round(threads, 3), measured: today, measuredAt: at, band: band.map((value) => round(value)) }))
-  const entries = [...kept, ...bound].sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0))
-  return { entries, lines: left.map((one) => `left the strict set: dropped ${one.file}`) }
+  const records = taken.filter((one) => !isBound(one))
+    .map((one) => ({ file: one.file, hash: one.hash, measured: today, measuredAt: at, why: why(one), band: one.band === null ? null : one.band.map((value) => round(value)) }))
+  const byFile = (a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0)
+  return {
+    entries: [...old.filter(stays), ...bound].sort(byFile),
+    notPooled: [...oldNotPooled.filter(stays), ...records].sort(byFile),
+    lines: left.map((one) => `left the strict set: dropped ${one.file}`),
+  }
+}
+
+/** Writes `text` to `file` whole: a new file beside it, moved into place (chat 1's review: the data list is outside git, never half written). */
+export function writeWhole(file, text, { fs = { mkdirSync, writeFileSync, renameSync, rmSync }, pid = process.pid } = {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const fresh = `${file}.${pid}.tmp`
+  fs.writeFileSync(fresh, text)
+  try {
+    fs.renameSync(fresh, file)
+  } catch (error) {
+    fs.rmSync(fresh, { force: true })
+    throw error
+  }
 }
 const round = (value, places = 1) => Math.round(value * 10 ** places) / 10 ** places
 
@@ -198,7 +240,7 @@ function runAlone(file, log) {
 async function main(words) {
   const [what, ...asked] = words
   if (what !== 'candidates' && what !== 'measure') {
-    console.error('use: node tools/sleepBound.mjs candidates | measure [file...]')
+    console.error('use: node tools/sleepBound.mjs candidates | measure [--list <file>] [file...]')
     return 2
   }
   // Alone: the queue gives a measure label no run beside it (HEAVY_RUN_AT_ONCE 1), inside its fence.
@@ -215,12 +257,13 @@ async function main(words) {
     for (const row of strict) console.log(`  ${row.med.toFixed(0).padStart(5)} s  band ${row.p10.toFixed(0)}-${row.p90.toFixed(0)}  fixed ${row.fixed.toFixed(2)}  ${row.file}`)
     return 0
   }
-  const picked = measureFiles({ asked: asked.map((file) => file.replace(/\\/g, '/')), strict: strict.map((row) => row.file) })
-  if (picked.why) {
-    console.error(`tools/sleepBound.mjs: ${picked.why}`)
-    return 2
+  const where = listPathOf(asked, main)
+  const { files, dropped } = measureFiles({ asked: where.asked.map((file) => file.replace(/\\/g, '/')), strict: strict.map((row) => row.file) })
+  if (dropped.length > 0) console.log(`not in today's strict set, so not measured: ${dropped.join(', ')}`)
+  if (files.length === 0) {
+    console.log('nothing to measure')
+    return 0
   }
-  const { files } = picked
   const bands = new Map(strict.map((row) => [keyOf(row.file), [row.p10, row.p90]]))
   rmSync(LOGS, { recursive: true, force: true })
   mkdirSync(LOGS, { recursive: true })
@@ -246,30 +289,44 @@ async function main(words) {
         return null
       }
     })()
+    const hash = bytes === null ? null : contentHash(bytes)
     if (reading.why) {
-      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  ${words}: not listed, its old entry kept  ${file}`)
+      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  ${words}: not listed, its old entry kept while it holds  ${file}`)
+      measured.push({ file, hash, noisy: true, band: bands.get(keyOf(file)) ?? null })
       continue
     }
-    const one = { file, hash: bytes === null ? null : contentHash(bytes), wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
+    const one = { file, hash, wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
     measured.push(one)
     const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
     console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${words}  ${verdict}  ${file}`)
   }
-  const oldText = readOrNull(SLEEP_LIST)
-  const old = oldText === null ? { entries: [] } : sleepListOf(oldText)
+  const found = listTextOf({ data: path.dirname(where.list), repo: process.cwd(), read: readOrNull })
+  if (found.fault) console.log(`${found.fault}: the repo's list is the old one`)
+  const old = found.text === null ? { entries: [], notPooled: [] } : sleepListOf(found.text)
   if (old.why) {
     console.error(`${old.why}: nothing written`)
     return 1
   }
-  const { entries, lines } = listAfter({ old: old.entries, measured, today: today(), at: new Date().toISOString(), strict: strict.map((row) => row.file), exists: (file) => readOrNull(file) !== null })
+  // A noisy reading keeps an old entry only while it holds: its content, and its time in the gates since it was measured.
+  const oldest = old.entries.map((one) => one.measured).sort()[0]
+  const drift = main === null || old.entries.length === 0 ? new Map() : driftOf({ entries: old.entries, gates: gatesSince(readOrNull(path.join(main, 'data', 'landings.jsonl')), readOrNull, oldest) })
+  const hashNow = (file) => {
+    try {
+      return contentHash(readFileSync(file))
+    } catch {
+      return null
+    }
+  }
+  const holds = (one) => staleOf(one.file, one, hashNow, drift) === null
+  const { entries, notPooled, lines } = listAfter({ old: old.entries, oldNotPooled: old.notPooled, measured, today: today(), at: new Date().toISOString(), strict: strict.map((row) => row.file), exists: (file) => readOrNull(file) !== null, holds })
   for (const line of lines) console.log(line)
-  const fault = entries.map(entryFault).find((one) => one !== null)
-  if (fault !== undefined || entries.length > MOST_LISTED) {
-    console.error(`the new list would not pass its guard (${fault ?? `${entries.length} files, over ${MOST_LISTED}`}): nothing written`)
+  const fault = [...entries.map(entryFault), ...notPooled.map(notPooledFault)].find((one) => one !== null)
+  if (fault !== undefined || entries.length > MOST_LISTED || notPooled.length > MOST_LISTED) {
+    console.error(`the new list would not pass its guard (${fault ?? `${entries.length} files and ${notPooled.length} not pooled, over ${MOST_LISTED}`}): nothing written`)
     return 1
   }
-  writeFileSync(SLEEP_LIST, `${JSON.stringify({ entries }, null, 2)}\n`)
-  console.log(`${SLEEP_LIST}: ${entries.length} files`)
+  writeWhole(where.list, `${JSON.stringify({ entries, notPooled }, null, 2)}\n`)
+  console.log(`${where.list}: ${entries.length} files, ${notPooled.length} measured but not pooled`)
   return 0
 }
 

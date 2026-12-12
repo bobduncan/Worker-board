@@ -193,6 +193,12 @@ test('the real case: node tools/test.mjs --gate in a branch runs every file but 
     assert.match(pooled.text, /^ℹ tests 2$/m)
     assert.match(pooled.text, /^ℹ fail 0$/m)
     assert.match(pooled.text, slowdown)
+    // F169 (c): the main checkout's data list wins over the repo's (one release), and the line says so. Mutant: the plan reading the repo's
+    // list first.
+    const dataList = join(root, 'data', 'sleep-bound.json')
+    writeFileSync(dataList, readFileSync(list, 'utf8').replace(/2026-12-07/g, '2026-12-08'))
+    assert.match(gate({ HEAVY_RUN_CORES: '4', HEAVY_RUN_AT_ONCE: '1' }).text, /^sleep pool: 1 at once, 1 file \(list of 2026-12-08 in data\)$/m)
+    rmSync(dataList)
     rmSync(list)
     writeFileSync(join(root, 'config.json'), '{ "longestFirst": false }\n')
     const off = gate(oneByOne)
