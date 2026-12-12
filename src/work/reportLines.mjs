@@ -150,6 +150,13 @@ export function roundOf(line) {
 export const isRoundWritten = line => roundOf(line)?.why === null
 
 /**
+ * The History line (and the daily note's why) of an answer the board took from the advice (autopilot.mjs re-exports it). B1885 (chat 1's
+ * review, 1): it stands here, as refineGate.mjs reads it too: an import of autopilot.mjs there closed refineGate → autopilot → recapRound →
+ * stepStatus → refineGate, and autopilot.mjs's top level then threw for an entry that loads recapRound first.
+ */
+export const TOOK_ADVICE = 'autopilot: took the advice'
+
+/**
  * B1885 (B1687's remark 2): how many rounds a step's History says were written or made ready ("refined, round N", "refined is ready",
  * `isRoundWritten`), its lines with or without their "- ". The person's Refine word keeps this count (say.mjs `refineCheck`,
  * `roundsBefore`), and its line says "Done: refined" only once there are more (waitLine.mjs `refineDone`): an ask that opens, is

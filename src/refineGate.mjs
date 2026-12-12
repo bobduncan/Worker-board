@@ -11,8 +11,7 @@
 
 import { isRefined, refinedAt, refinedKey, refineStateOf } from './backlog.mjs'
 import { refineWords } from './say.mjs'
-import { isRoundWritten, moveOf, roundOf, saysOf } from './work/reportLines.mjs'
-import { TOOK_ADVICE } from './work/autopilot.mjs'
+import { TOOK_ADVICE, isRoundWritten, moveOf, roundOf, saysOf } from './work/reportLines.mjs'
 
 export { isRefined, refineStateOf } from './backlog.mjs'
 
@@ -131,7 +130,7 @@ export function justWrittenUntil(step) {
   const written = history.findLastIndex(isRound)
   const at = written < 0 ? null : msOf(history[written])
   if (at === null) return null
-  // B1885 (B1687's remark 9): an answer by Autopilot's advice ("autopilot: took the advice", autopilot.mjs TOOK_ADVICE, by any writer)
+  // B1885 (B1687's remark 9): an answer by Autopilot's advice ("autopilot: took the advice", reportLines.mjs TOOK_ADVICE, by any writer)
   // after the round ends the wait too, so the gate's word goes at once when Autopilot's own word did not. ANSWERED stays the person's.
   if (history.slice(written + 1).some(one => ANSWERED.test(one) || isReturned(one) || saysOf(full(one), TOOK_ADVICE))) return null
   if (closedTimes(step).some(closed => closed > at)) return null
