@@ -120,7 +120,7 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
   assert.equal((await work('Lead', { action: 'pause-state' })).status, 200)
   assert.equal((await work('Ash', { action: 'pause-state' })).status, 200)
   await stateNow()
-  await pause(WAITED_MS + 2_000)
+  await pause(WAITED_MS + 2_000) // real time on purpose: the late calls say they were sent 11 s ago: the board must have been up and quiet that long
 
   // Ash's quick call (sent now), then Lead's call sent 11 s ago: all its wait was before the board took it, and Ash's arrived meanwhile.
   // Ash's own late call after it: only Lead's (11 s before the board, never quick) and Ash's own arrived inside its wait: the board's.
@@ -143,7 +143,7 @@ test('a call held in its chat\'s own process is no late call of the board\'s thr
   let calls = await trio(0)
   const retried = calls.held.held !== 'chat'
   if (retried) {
-    await pause(WAITED_MS + 2_000)
+    await pause(WAITED_MS + 2_000) // real time on purpose: the retry needs the same 11 s of the board's own quiet
     calls = await trio(1)
   }
   // The tracer's own verdicts (the precondition of the wiring under test).

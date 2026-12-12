@@ -206,7 +206,7 @@ test('the sequence on a running board: T answers the envelope, D takes back at o
     const old = await ping('Props', 'props-id', '0.26.10', { state: 'idle', since: Date.now() - 3 * MIN, background: false })
     assert.equal(old.status, 200, JSON.stringify(old.body))
     assert.deepEqual([old.body.clear, old.body.handover], [undefined, undefined])
-    await new Promise(done => setTimeout(done, 2000))
+    await new Promise(done => setTimeout(done, 2000)) // real time on purpose: the board's own refresh decides between the pings, and Props must be handed nothing
   }
   const outbox = (await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
   assert.equal(outbox.some(one => one.to === 'Props' && ['handover', 'work'].includes(one.command)), false)

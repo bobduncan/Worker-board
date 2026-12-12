@@ -186,7 +186,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       const logs = join(world.data, 'landings')
       const gateDone = () => existsSync(logs) && readdirSync(logs).some(file => readFileSync(join(logs, file), 'utf8').includes('ℹ cancelled 0'))
       for (const end = Date.now() + 8000; Date.now() < end && !gateDone();) await sleep(200)
-      if (gateDone()) await sleep(1500)
+      if (gateDone()) await sleep(1500) // real time on purpose: a grace for the cut gate's process to end after its summary; nothing names its pid
       world.config({ gateBoard: world.gate('board-pass'), lockBeatSeconds: 1, pollMs: 200 })
       const second = await world.land('feat-a', '-By', 'chat 4')
       assert.equal(second.status, 0, second.out)
@@ -219,7 +219,7 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
       assert.ok(said.startsWith(`refused: a debugger is attached to the ${world.ports[0]} board's child (pid ${child.pid}, inspector port ${inspector}, client pid ${process.pid} `), said)
       assert.equal(git(world.main, 'rev-parse', 'HEAD'), world.before)
       client.close()
-      await sleep(1500)
+      await sleep(1500) // real time on purpose: the closed debugger's connection must be gone before land.ps1 looks for it
       const head = git(world.main, 'rev-parse', 'refs/heads/feat')
       const landed = await world.land('feat', '-By', 'chat 3')
       assert.equal(landed.status, 0, landed.out)
@@ -1172,15 +1172,19 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  // B1912: the cases below end on a fault that lasts until the next restart, so their line needs the restarted board to answer inside the window.
+  // Under load (the daily run at idle priority) the fake board's restart answered after 6 s and the line read 'did not come back': 20 s holds.
+  const FAULT_WINDOW = 20
+
   test('B1721: a board that comes back with the new commit but can\'t read its messages is no board that came back: rolled back, and the rollback waits for one that can', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
     await world.boards({}, { args: ['--unread-once'] })
-    world.config({ comeBackSeconds: 3 })
+    world.config({ comeBackSeconds: FAULT_WINDOW })
     const ran = await world.land('feat')
     assert.equal(ran.status, 2, ran.out)
     const out = lines(ran.out)
-    assert.equal(out.at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 3 s`)
+    assert.equal(out.at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within ${FAULT_WINDOW} s`)
     const revert = git(world.main, 'rev-parse', 'HEAD')
     assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
     // The rollback's restart read them: both boards answer with the revert and nothing unread.
@@ -1208,10 +1212,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
     await world.boards({}, { args: ['--state-hang-once'] })
-    world.config({ comeBackSeconds: 6 })
+    world.config({ comeBackSeconds: FAULT_WINDOW })
     const ran = await world.land('feat')
     assert.equal(ran.status, 2, ran.out)
-    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but built no state within 6 s`)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but built no state within ${FAULT_WINDOW} s`)
     const revert = git(world.main, 'rev-parse', 'HEAD')
     assert.equal(git(world.main, 'rev-parse', 'HEAD^'), head)
     for (const port of world.ports) assert.equal((await boardAnswer(port)).commit, revert.slice(0, 7))
@@ -1222,8 +1226,9 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
   test('B1771: a state read that starts just before the come-back deadline runs its own limit (the old poll\'s 10 s), so a board that builds its state late still stands', LONG, async t => {
     const world = await makeWorld(t)
     world.branch('feat')
-    await world.boards({}, { args: ['--slow-state', '8'] })
-    world.config({ comeBackSeconds: 5 })
+    await world.boards({}, { args: ['--slow-state', '9'] })
+    // B1912: the state read's own limit is max(10, time left), so its slow state must stay under 10 s and still outlast the deadline: 9 s against a 9 s window holds even when the restart took up to ~8 s under load (was 8 s against 5 s).
+    world.config({ comeBackSeconds: 9 })
     const ran = await world.land('feat', '-By', 'chat 3')
     assert.equal(ran.status, 0, ran.out)
     assert.match(lines(ran.out).at(-1), /^landed: feat by chat 3$/)
@@ -1234,10 +1239,10 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
     await world.boards({}, { args: ['--state-unread-once'] })
-    world.config({ comeBackSeconds: 6 })
+    world.config({ comeBackSeconds: FAULT_WINDOW })
     const ran = await world.land('feat')
     assert.equal(ran.status, 2, ran.out)
-    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within 6 s`, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within ${FAULT_WINDOW} s`, ran.out)
     assertCleanedUp(world)
   })
 

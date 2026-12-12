@@ -132,7 +132,7 @@ test('the start-up check on a running board: it runs at the start and names the 
   // The chat's first report says nothing of the app (nothing was kept before): no check for it.
   const first = await take(Date.now() - 1000)
   assert.equal(first.status, 200, await first.text())
-  await new Promise(done => setTimeout(done, 12_000))
+  await new Promise(done => setTimeout(done, 12_000)) // real time on purpose: the board's own check debounce passes, and a first report must start no check
   assert.equal((await stateOf()).check.trigger, 'button', 'a first report starts no check')
   const reply = await take(Date.now())
   assert.equal(reply.status, 200, await reply.text())

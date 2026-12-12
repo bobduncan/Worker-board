@@ -22,6 +22,11 @@ const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json',
 const NOW = Date.now()
 const MIN = 60_000
 const MOD = '0.31.0'
+/**
+ * F166 (chat 1, 2026-12-11: the whoami case waited out the board's 30 s window and 20 s after it): the board copy's window for a session
+ * it shows under no name (WORKER_BOARD_FRESH_MS, a real board's 30 s), still past the six seconds of two sessions below.
+ */
+const FRESH_MS = 10_000
 const pause = ms => new Promise(done => setTimeout(done, ms))
 
 const freePort = () => new Promise(done => {
@@ -96,7 +101,7 @@ async function startBoard(t, name) {
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: name, project, port, gamePort: 7380, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), autopilot: true, refreshSeconds: 5 }))
   const log = join(dir, 'rebuilds.log')
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log })
+  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_STATE_MS: String(60 * MIN), WORKER_BOARD_READ_LOG: log, WORKER_BOARD_FRESH_MS: String(FRESH_MS) })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
@@ -116,8 +121,8 @@ async function startBoard(t, name) {
   }
 }
 
-// B1553 (gate diet): the two cases start a board of their own on a port of their own and wait in real time (the second, the server's
-// 30 s window), so they run side by side: the file takes as long as the slower case.
+// B1553 (gate diet): the two cases start a board of their own on a port of their own and wait in real time (the second, the board's
+// window for an unnamed session, FRESH_MS here), so they run side by side: the file takes as long as the slower case.
 describe('B978: what forces a rebuild of the state', { concurrency: true }, () => {
   it('B978: Autopilot\'s pass for the main chat that neither drops nor sends a word keeps the board\'s state; one that sends a word resets it', { timeout: 300_000 }, async t => {
     const board = await startBoard(t, 'pass')
@@ -147,7 +152,7 @@ describe('B978: what forces a rebuild of the state', { concurrency: true }, () =
     assert.ok(rebuiltAfter, 'the pass that sent a word did not reset the state')
   })
 
-  it('B978: a session the board shows under no name costs a rebuild at most once a second for 30 s, and then at most one in 30 s; a read under a second old is not thrown away; a named session costs none', { timeout: 300_000 }, async t => {
+  it('B978: a session the board shows under no name costs a rebuild at most once a second for its first window, and then at most one a window; a read under a second old is not thrown away; a named session costs none', { timeout: 300_000 }, async t => {
     const board = await startBoard(t, 'whoami')
     await board.state()
     const count = async () => (await board.rebuilt()).length
@@ -188,17 +193,19 @@ describe('B978: what forces a rebuild of the state', { concurrency: true }, () =
     assert.ok(early >= 3, `an unnamed session's whoami read the state anew only ${early} times in six seconds: a chat the app lists later would wait`)
     assert.ok(early <= 8, `${early} rebuilds in six seconds from two unnamed sessions: a state read under a second ago was thrown away`)
 
-    // The first 30 s over, the one session keeps asking every second: its read anew comes once in 30 s, not once a second for ever.
-    while (Date.now() - first < 32_000) {
+    // The first window over, the one session keeps asking every second: its read anew comes once a window, not once a second for ever.
+    // (F166: the window is FRESH_MS; the late stretch is two thirds of it, as 20 s was of 30 s.)
+    while (Date.now() - first < FRESH_MS + 2_000) {
       await board.whoami('ghost-a')
       await pause(1_000)
     }
     const settled = await count()
-    for (let second = 0; second < 20; second += 1) {
+    const LATE_ASKS = Math.round((FRESH_MS * 2) / 3 / 1_000)
+    for (let second = 0; second < LATE_ASKS; second += 1) {
       assert.equal((await board.whoami('ghost-a')).status, 200)
       await pause(1_000)
     }
     const late = (await count()) - settled
-    assert.ok(late <= 2, `${late} rebuilds in 20 s from one unnamed session that asked every second after its first 30 s`)
+    assert.ok(late <= 2, `${late} rebuilds in ${LATE_ASKS} s from one unnamed session that asked every second after its first window`)
   })
 })

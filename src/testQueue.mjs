@@ -9,6 +9,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
 
+import { valueOf } from './work/item.mjs'
 import { namesStep } from './work/stepNames.mjs'
 
 /** What a lock or a ticket file says, `{ pid, label, cwd, startedAt, first }` with a live pid, or null (unreadable, not a run, gone). */
@@ -137,6 +138,12 @@ export function isRunOf(run, ids) {
   return isFolderOf(run?.cwd, ids) || (label !== '' && ids.some(id => namesStep(label, id)))
 }
 
+/**
+ * B1916 (B1643's check: one matching, never a copy): the ids a step's runs are known by: its own id and, for a Quality Assurance task,
+ * the id of the step it checks (`Checks`). The Supervisor's `testQueueOf` (watch.mjs) and the worker rows (state.mjs) both match by it.
+ */
+export const runIdsOf = item => [valueOf(item, 'Id'), valueOf(item, 'Checks')]
+
 /** B1643: how a step's runs rank: one that holds a slot, then one in the line, then one that waits for an idle PC (S3). */
 const runRank = one => (one.state === 'running' ? 0 : one.idle === true ? 2 : 1)
 const aheadOf = one => (Number.isFinite(one?.ahead) ? one.ahead : 0)
@@ -197,6 +204,24 @@ export const TEST_READ_JOB = 'test queue'
 export const TEST_READ_WORDS = 'test queue read'
 /** B1643: how many read times are kept for the measure (`times()`). */
 const TIMES_KEPT = 20
+/** B1916: a read over this many ms on the main thread is too long: past it the read should leave the board's main thread. */
+export const TEST_READ_SLOW_MS = 300
+
+/** B1916: the median and the longest of read times, `{ count, median, longest }` in ms (rounded to 0.1), or null for none. PURE. */
+export function readMeasure(times) {
+  const sorted = (times ?? []).filter(Number.isFinite).sort((a, b) => a - b)
+  if (sorted.length === 0) return null
+  const mid = sorted.length >> 1
+  const median = sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+  const round = ms => Math.round(ms * 10) / 10
+  return { count: sorted.length, median: round(median), longest: round(sorted.at(-1)) }
+}
+
+/** B1916: the board log's line of the measure: "B1916: the test queue's first 20 reads in this board: median 61.2 ms, longest 88.0 ms (read every 15 s)". */
+export function measureWords(times) {
+  const measure = readMeasure(times)
+  return measure === null ? 'B1916: no read of the test queue was timed yet.' : `B1916: the test queue's first ${measure.count} reads in this board: median ${measure.median} ms, longest ${measure.longest} ms (read every ${TEST_READ_EVERY_MS / 1000} s).`
+}
 
 /**
  * B1643: the board's one kept read of the test queue, for the worker rows' test status. `look()` reads it (`read`, synchronous:
@@ -208,6 +233,7 @@ const TIMES_KEPT = 20
 export function testQueueKeeper({ read, now = Date.now, clock = () => performance.now(), begin = () => () => {}, block = () => {}, log = () => {} }) {
   let kept = null
   let failed = false
+  let reads = 0
   const times = []
   return {
     look() {
@@ -227,6 +253,11 @@ export function testQueueKeeper({ read, now = Date.now, clock = () => performanc
         block('read', ms)
         times.push(ms)
         if (times.length > TIMES_KEPT) times.shift()
+        reads += 1
+        // B1916 (B1643's check: the measure in the running board): the board's own log says the median and longest of its first 20
+        // reads once per start, and every read over TEST_READ_SLOW_MS (the line past which the read would leave the main thread).
+        if (reads === TIMES_KEPT) log(measureWords(times))
+        if (ms > TEST_READ_SLOW_MS) log(`B1916: a read of the test queue took ${Math.round(ms)} ms, over ${TEST_READ_SLOW_MS} ms: it should leave the board's main thread.`)
         end()
       }
       return kept

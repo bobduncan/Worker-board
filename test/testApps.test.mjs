@@ -347,6 +347,7 @@ const NAMES_ONLY = new Map([
   ['test/landingCli.test.mjs', 'made-up process lists; it starts the landing tool'],
   ['test/landScriptFull.test.mjs', 'made-up process lists and land.ps1\'s words; its boards start through test/landWorld.mjs (read there)'],
   ['test/newProject.test.mjs', 'a made-up shortcut and launch entry; it starts git and PowerShell'],
+  ['test/opener.test.mjs', 'F166: reads server.mjs as text; it starts node -e to read the opener\'s timers'],
   ['test/supervisor/boundary.test.mjs', 'the import boundary\'s words; it starts git'],
   ['test/testRun.test.mjs', 'a folder pattern\'s cases; it starts made-up test runs'],
   ['test/testSlotsAway.test.mjs', 'reads server.mjs as text; it starts the test queue tool'],

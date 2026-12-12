@@ -45,7 +45,7 @@ import { STOP_HANDS_MS, isHandTaken, isTaskStopWord } from '../../hands.mjs'
 import { triedWords } from '../../wake.mjs'
 import { isRethinkHold, rethinkWords } from '../../work/rethink.mjs'
 import { isWordsHold, wordsHoldOf } from '../../work/wordsHold.mjs'
-import { isRunOf, isSeenKeyOf } from '../../testQueue.mjs'
+import { isRunOf, isSeenKeyOf, runIdsOf } from '../../testQueue.mjs'
 import { WAIT_ON_MINUTES, waitsOnOf } from '../../work/waitsOn.mjs'
 
 const MIN = 60_000
@@ -1333,7 +1333,7 @@ export function queueExcuseOf(item, view) {
  * and `seenAt` the last pass that saw such a run (the supervisor's memory per folder and per label; null never).
  */
 export function testQueueOf(item, view) {
-  const ids = [idOf(item), valueOf(item, 'Checks')]
+  const ids = runIdsOf(item)
   const queue = view.testQueue
   if (queue === undefined || queue === null) return { run: null, seenAt: null }
   // S3, review: a run that goes, then one that waits its turn, before one that waits for an idle PC; the oldest of each.

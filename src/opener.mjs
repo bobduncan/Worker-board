@@ -28,11 +28,20 @@ import { isSessionId, nobodyRunsSpell, wakeNeeds } from './wake.mjs'
 
 export { isSessionId }
 
+/**
+ * F166 (chat 1, 2026-12-11): a board copy under test may shorten the three times below by its env (WORKER_BOARD_HANDS_GONE_MS,
+ * WORKER_BOARD_OPEN_CHECK_MS, WORKER_BOARD_OPEN_FIRST_MS: a whole number of ms over 0), as WORKER_BOARD_TICK_MS does the look; a real
+ * board never sets them (no config, no land.ps1), so it keeps these defaults.
+ */
+const msOfEnv = (name, ms) => {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value > 0 ? value : ms
+}
 /** No hand checked in for this long: no chat with the Workers mod runs (a running one claims every 20 s). */
-export const HANDS_GONE_MS = 60_000
+export const HANDS_GONE_MS = msOfEnv('WORKER_BOARD_HANDS_GONE_MS', 60_000)
 /** The check runs once a minute, and once this long after the board starts. */
-export const OPEN_CHECK_MS = 60_000
-export const OPEN_FIRST_MS = 10_000
+export const OPEN_CHECK_MS = msOfEnv('WORKER_BOARD_OPEN_CHECK_MS', 60_000)
+export const OPEN_FIRST_MS = msOfEnv('WORKER_BOARD_OPEN_FIRST_MS', 10_000)
 
 /**
  * The Claude app's program as the board found it (setup.mjs `findClaude`): an absolute Windows path to `claude.exe`
