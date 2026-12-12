@@ -102,9 +102,10 @@ const ASKED = 'Asked you a question in its chat.'
 /**
  * F166 (chat 1, 2026-12-11): a board copy under test may set the off time in ms by its env (WORKER_BOARD_OFF_AFTER_MS, a time over 0),
  * below the settings' least minute, as WORKER_BOARD_TICK_MS does the look; a real board never sets it (no config, no land.ps1), so
- * `offAfterMinutes` stands. Null when not set.
+ * `offAfterMinutes` stands. Null when not set, or not a finite time over 0 (chat 1's look: 'Infinity' is no time).
  */
-export const OFF_AFTER_ENV_MS = Number(process.env.WORKER_BOARD_OFF_AFTER_MS) > 0 ? Number(process.env.WORKER_BOARD_OFF_AFTER_MS) : null
+const OFF_ENV = Number(process.env.WORKER_BOARD_OFF_AFTER_MS)
+export const OFF_AFTER_ENV_MS = Number.isFinite(OFF_ENV) && OFF_ENV > 0 ? OFF_ENV : null
 /** The off time: a report silent this long is "Not running" (offAfterMinutes, 5 unless set), or the board copy's env time. PURE. */
 export const offAfterMsOf = (config, envMs = OFF_AFTER_ENV_MS) => envMs ?? (Number.isFinite(config.offAfterMinutes) ? config.offAfterMinutes : 5) * MIN
 /** A chat's own file that says it works is renewed twice a minute. Older than this, its process is gone. */

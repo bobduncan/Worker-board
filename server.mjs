@@ -232,9 +232,10 @@ const STEP_KEY = /^(?:[A-Za-z][A-Za-z0-9-]{0,40}|\d{1,4}:\d{1,5})$/
  * Clear after each step: a session the board shows under no name is read anew at most this often (src/bridge.mjs). B1502: not
  * one whose chat's card chain ends at it (`movedHere`): that is the chat after its clear, checked against the kept state.
  * F166 (chat 1, 2026-12-11): a board copy's env alone may shorten it (WORKER_BOARD_FRESH_MS, a time over 0, as WORKER_BOARD_TICK_MS),
- * for test/rebuildsBoard.test.mjs; no config or land.ps1 sets it, so a real board keeps 30 s.
+ * for test/rebuildsBoard.test.mjs; no config or land.ps1 sets it, so a real board keeps 30 s (also for a value that is no finite time over 0).
  */
-const FRESH_MS = Number(process.env.WORKER_BOARD_FRESH_MS) > 0 ? Number(process.env.WORKER_BOARD_FRESH_MS) : 30_000
+const FRESH_ENV = Number(process.env.WORKER_BOARD_FRESH_MS)
+const FRESH_MS = Number.isFinite(FRESH_ENV) && FRESH_ENV > 0 ? FRESH_ENV : 30_000
 /** 2026-10-28: how soon a whoami of a session the board shows under no name reads the state anew. */
 const WHO_FRESH_MS = 1_000
 const TICK_MS = Number(process.env.WORKER_BOARD_TICK_MS) > 0 ? Number(process.env.WORKER_BOARD_TICK_MS) : 60_000
