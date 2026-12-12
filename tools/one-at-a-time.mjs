@@ -1280,11 +1280,17 @@ export const FENCE_ENV = Object.freeze(['HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HE
  * switches file beside this file (`one-at-a-time.switches.json`, `{ "HEAVY_RUN_LOW_START": "1" }`). The game ships one, the board none, so
  * the same bytes act as each place needs and no call site has to set anything. `file` is the tests' seam.
  */
-export function switchOn(name, env = process.env, file = fileURLToPath(new URL('one-at-a-time.switches.json', import.meta.url))) {
+const SWITCH_FILES_SAID = new Set()
+export function switchOn(name, env = process.env, file = fileURLToPath(new URL('one-at-a-time.switches.json', import.meta.url)), say = line => process.stderr.write(`${line}\n`)) {
   if (env[name] !== undefined) return env[name] === '1'
   try {
     return JSON.parse(readFileSync(file, 'utf8'))?.[name] === '1'
-  } catch {
+  } catch (error) {
+    // no file is the board's normal; a file that is there but cannot be read turns both switches off, said once per file
+    if (error?.code !== 'ENOENT' && !SWITCH_FILES_SAID.has(file)) {
+      SWITCH_FILES_SAID.add(file)
+      say(`one-at-a-time: ${file} cannot be read, so the game's two rules (HEAVY_RUN_STRIP_FENCE, HEAVY_RUN_LOW_START) are off`)
+    }
     return false
   }
 }

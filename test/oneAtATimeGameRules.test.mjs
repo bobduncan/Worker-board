@@ -83,5 +83,19 @@ test('B1920: a switch is the environment\'s word where it has one, else the swit
   assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, join(scratch, 'none.json')), false, 'no file: off')
   writeFileSync(file, 'not json')
   assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, file), false, 'a file that cannot be read: off')
+})
+
+test('B1920: the board\'s tools folder never holds a switches file (the gate copies only the .mjs files, so a file there would act in the checkout and not in the gate)', () => {
   assert.equal(existsSync(new URL('../tools/one-at-a-time.switches.json', import.meta.url)), false, 'the board keeps both rules off')
+})
+
+test('B1920: a switches file that is there but cannot be read turns both switches off and says so once; no file says nothing', () => {
+  const said = []
+  const file = join(scratch, 'broken-switches.json')
+  writeFileSync(file, '{ not json')
+  for (const name of ['HEAVY_RUN_LOW_START', 'HEAVY_RUN_STRIP_FENCE', 'HEAVY_RUN_LOW_START']) assert.equal(switchOn(name, {}, file, line => said.push(line)), false)
+  assert.equal(said.length, 1, `said once: ${said.join(' | ')}`)
+  assert.ok(said[0].includes(file) && said[0].includes('off'), said[0])
+  assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, join(scratch, 'missing-switches.json'), line => said.push(line)), false)
+  assert.equal(said.length, 1, 'a missing file (the board) is normal and silent')
 })
