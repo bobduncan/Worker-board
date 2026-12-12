@@ -357,6 +357,7 @@ test('B1916: the measure: median and longest of the first 20 reads, said once pe
   assert.equal(said.length, 1, 'once per start')
   ms = TEST_READ_SLOW_MS + 1
   keeper.look()
+  assert.equal(said.length, 2, 'a read over 300 ms is said')
   assert.match(said[1], /took 301 ms, over 300 ms: it should leave the board's main thread/)
   assert.equal(keeper.times().length, 20)
 })
