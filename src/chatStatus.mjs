@@ -27,10 +27,14 @@ export const STATUS_LIST = Object.freeze(Object.values(STATUSES))
 /**
  * Per status: `key` (its name in the head counts and its css class), `tone` (`quiet`: information; `attention`: needs a look,
  * the person's colour rule: attention only for what needs attention; `late`: quiet at first, attention once its age is over
- * `UNKNOWN_ATTENTION_MS`), `busy` (counted among the busy chats: only a chat that really works).
+ * `UNKNOWN_ATTENTION_MS`), `busy` (counted among the busy chats, "N of M busy": only a chat that really works: Working, and B1643's Running tests and Waiting
+ * for a test slot, which a row shows in place of a quiet Working or of its own go-live's wait on a chat).
  */
 export const STATUS_FACTS = Object.freeze({
   [STATUSES.WORKING]: { key: 'working', tone: 'quiet', busy: true },
+  // B1643: shown in place of a quiet Working (or the worker's own wait on a chat), never decided on (`testStatusOf`): busy, Working's green.
+  [STATUSES.RUNNING_TESTS]: { key: 'tests', tone: 'quiet', busy: true },
+  [STATUSES.TEST_WAIT]: { key: 'testwait', tone: 'quiet', busy: true },
   [STATUSES.WAITING]: { key: 'waiting', tone: 'attention', busy: false },
   [STATUSES.CHECKING]: { key: 'checking', tone: 'quiet', busy: false },
   [STATUSES.HANDING]: { key: 'handing', tone: 'quiet', busy: false },
@@ -211,8 +215,66 @@ export function statusOf({ lane, handover = null, modRun = null, clearedAt = nul
   return out(STATUSES.UNKNOWN, hand === 'unknown' ? handover.why ?? null : null, null, age)
 }
 
-/** Whether a status is counted among the busy chats (only Working). */
+/** Whether a status is counted among the busy chats (Working, and B1643's Running tests and Waiting for a test slot). */
 export const isBusyStatus = status => STATUS_FACTS[status]?.busy === true
+
+/** B1643: a read of the test queue older than this gives no test status (the lane shows its own status, as before). */
+export const TEST_READ_FRESH_MS = 60_000
+/** B1643: the first Workers mod that knows the test statuses (its pane marks them at work); a chat on an older one gets its own status. */
+export const TEST_STATUS_MOD = '0.48.0'
+/** B1643: the words beside a test status whose run is a go-live's gate. */
+export const GOLIVE_WHY = 'for its go-live'
+
+/**
+ * B1643 (the person's pick B, 2026-11-30: "an additional green status like running tests, or waiting for test spot"): what a worker's
+ * row shows in place of its status while a test run of its step holds a slot of the PC's test queue ("Running tests") or waits in its
+ * line ("Waiting for a test slot"), or null. DISPLAY ONLY: the lane keeps its own status (`statusOf`), and everything that decides
+ * (the hand-out, the wakes, the wait lines' pick-up, the rules, the row's bar and time) reads that one. PURE.
+ * - `shown`: the lane's own status (`statusOf`); a test status replaces only a quiet Working, or a Paused that is the worker's own wait
+ *   on a chat (outside the person's pause) while its own go-live's gate runs or waits; every other status goes first (Waiting for you, Held, Stopped, Link gone, a limit...);
+ * - `test`: `{ run, place, at }`, the worker's run (testQueue.mjs `workerRunsOf`) and when the queue was read, or null: a read older than
+ *   TEST_READ_FRESH_MS, or none, gives none;
+ * - `isTurn`: a turn of the chat runs (pause.mjs `runsTurn`): a run that waits shows only once the turn ended; one that runs shows also in it.
+ * Output `{ status, why, since, place, isGoLive }`: `why` the status's own words beside it (never "background"), and "for its go-live" for a
+ * go-live's gate; `since` when the run began (running) or came (waiting); `place` 1 for the next to start (waiting only).
+ */
+export function testStatusOf({ shown, lane, test = null, isTurn = false, isPersonPause = false, now }) {
+  const run = test?.run ?? null
+  if (run === null || !finite(test.at) || !finite(now) || now - test.at > TEST_READ_FRESH_MS) return null
+  const isQuietWorking = shown?.status === STATUSES.WORKING && shown.attention !== true
+  const isOwnChatWait = shown?.status === STATUSES.PAUSED && !isPersonPause && lane?.state === 'suspended' && isChatWait(lane.suspended)
+  if (!isQuietWorking && !isOwnChatWait) return null
+  const isGoLive = typeof run.gate === 'string' && run.gate !== ''
+  // Chat 1's review (2): under its own wait on a chat only the worker's own go-live's gate shows (the run the landing lock names); any
+  // other run of its step (chat 1's own, a builder's background run on a checker's row) leaves it Paused, and not counted busy.
+  if (isOwnChatWait && !isGoLive) return null
+  const own = typeof shown.why === 'string' && shown.why !== '' && shown.why !== 'background' ? shown.why : null
+  const why = [isGoLive ? GOLIVE_WHY : null, own].filter(one => one !== null).join(' · ') || null
+  const since = finite(run.since) ? run.since : null
+  if (run.state === 'running') return { status: STATUSES.RUNNING_TESTS, why, since, place: null, isGoLive }
+  if (run.state === 'waiting' && run.idle !== true && !isTurn && Number.isInteger(test.place) && test.place > 0) return { status: STATUSES.TEST_WAIT, why, since, place: test.place, isGoLive }
+  return null
+}
+
+/** B1643: "1st", "2nd", "3rd", "11th", "22nd". */
+export function ordinal(n) {
+  const tens = n % 100
+  if (tens >= 11 && tens <= 13) return `${n}th`
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] ?? 'th'}`
+}
+
+/** B1643: the status a chat shows: its test status where it has one, else its own. */
+export const shownStatusOf = chat => (typeof chat?.testStatus?.status === 'string' && STATUS_FACTS[chat.testStatus.status] !== undefined ? chat.testStatus.status : chat?.status)
+
+const versionParts = version => String(version ?? '').split('.').map(part => Number.parseInt(part, 10))
+/** B1643: whether a Workers mod version is TEST_STATUS_MOD or newer (an unknown one is not). */
+export function knowsTestStatus(version) {
+  const have = versionParts(version)
+  if (have.length < 3 || have.some(part => !Number.isFinite(part))) return false
+  const need = versionParts(TEST_STATUS_MOD)
+  for (let i = 0; i < 3; i += 1) if (have[i] !== need[i]) return have[i] > need[i]
+  return true
+}
 
 /** The tone of a status at an age: `quiet` or `attention` (an Unknown one turns to attention after `UNKNOWN_ATTENTION_MS`). */
 export function toneOf(status, age = null) {
@@ -228,7 +290,8 @@ export function countsOf(chats) {
   let leaving = 0
   for (const chat of chats) {
     if (typeof chat?.status !== 'string' || STATUS_FACTS[chat.status] === undefined) continue
-    const key = STATUS_FACTS[chat.status].key
+    // B1643: the status the row shows (a test status where it has one), so the head counts what the pills say.
+    const key = STATUS_FACTS[shownStatusOf(chat)].key
     if ((chat.leaving ?? null) !== null && key === 'free') leaving += 1
     else counts[key] += 1
   }
@@ -249,7 +312,9 @@ const NAME_CHARS = 80
  * only: nothing reads it back. Signals 7c (Workers mod 0.30.0): and `held`, the step the lane holds by the store with the row's
  * time words at `now` (`heldEntry`), or null; the pane draws it in place of the card's task words.
  */
-export function statusesOf(state, now = null) {
+export function statusesOf(state, now = null, mod = null) {
+  // B1643: a chat whose Workers mod knows the test statuses (`mod`, the version its take said) gets them; an older one its own status.
+  const isTestShown = knowsTestStatus(mod)
   const chats = (state?.chats ?? []).filter(chat => chat?.isLeftover !== true)
   const sides = [state?.advisor, state?.advisorHelper, state?.supervisorChat, state?.productOwner].filter(chat => chat !== null && chat !== undefined)
   // Chat 1's verifier of 0.32.0 (G2): `held` only for a worker lane (the main chat and the role chats never hold a step by the board:
@@ -262,18 +327,29 @@ export function statusesOf(state, now = null) {
   for (const chat of [...chats, ...sides]) {
     if (typeof chat.name !== 'string' || chat.name === '' || seen.has(chat.name) || typeof chat.status !== 'string') continue
     seen.add(chat.name)
+    const test = isTestShown && shownStatusOf(chat) !== chat.status ? chat.testStatus : null
+    const why = test !== null ? testWhy(test, now) : chat.why
     out.push({
       name: chat.name.slice(0, NAME_CHARS),
-      status: chat.status,
-      why: typeof chat.why === 'string' ? chat.why.slice(0, STATUS_WHY_CHARS) : null,
-      tone: chat.attention === true ? 'attention' : toneOf(chat.status, chat.age ?? null),
-      since: finite(chat.since) ? chat.since : null,
+      status: test !== null ? test.status : chat.status,
+      why: typeof why === 'string' ? why.slice(0, STATUS_WHY_CHARS) : null,
+      tone: test !== null ? 'quiet' : chat.attention === true ? 'attention' : toneOf(chat.status, chat.age ?? null),
+      since: test !== null ? test.since ?? null : finite(chat.since) ? chat.since : null,
       reportAt: finite(chat.reportAt) ? chat.reportAt : null,
       ...(holds(chat) ? { held: heldEntry(chat.held, now) } : {}),
     })
     if (out.length >= STATUSES_MOST) break
   }
   return out
+}
+
+/**
+ * B1643: a test status's words beside it, as the page says them: "4 min" (how long it runs, at `now`) or "2nd" (its place in the line),
+ * and its own why after ("4 min · for its go-live"). The pane draws them as a status's why.
+ */
+export function testWhy(test, now) {
+  const head = test.status === STATUSES.RUNNING_TESTS ? (finite(test.since) && finite(now) ? spanText(Math.max(0, now - test.since)) : null) : Number.isInteger(test.place) ? ordinal(test.place) : null
+  return [head, test.why ?? null].filter(one => typeof one === 'string' && one !== '').join(' · ') || null
 }
 
 /** 7c: the longest title of a held step the take sends (the Workers mod refuses a longer one). */
@@ -320,8 +396,8 @@ export function heldTimeText(held, now) {
  * only then the statuses, so a worker just handed an envelope sees its new status (the state is cached for 2 s, so the reset
  * is what makes this read fresh; no extra build otherwise). `{ envelope, statuses }`.
  */
-export async function handedWithStatuses({ hand, readState, now = null }) {
+export async function handedWithStatuses({ hand, readState, now = null, mod = null }) {
   const envelope = await hand()
   if (envelope !== null) readState.reset()
-  return { envelope, statuses: statusesOf(await readState(), now) }
+  return { envelope, statuses: statusesOf(await readState(), now, mod) }
 }

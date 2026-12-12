@@ -140,8 +140,9 @@ async function fakeBoard(t, port, delayMs, script = FAKE) {
 
 test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat under Low starts it at Idle (its helpers and the keeper are born from it)', windows, async t => {
   const port = String(await freePort())
-  // A board of this folder that answers late holds the script in its 15 s wait: time to read the script's own priority.
-  await fakeBoard(t, port, 12_000)
+  // A board of this folder that never answers holds the script in its whole 15 s wait, from the script's own start (an answer timed
+  // from the fake's start could come before a script that started late, which then ends at once): time to read its priority.
+  await fakeBoard(t, port, 120_000)
   const mask = ((1n << BigInt(Math.min(64, cpus().length))) - 1n) ^ ((1n << BigInt(Math.min(64, cpus().length) - 2)) - 1n)
   const temp = childTemp(`low-script ${port}`)
   const shell = spawn('cmd.exe', ['/c', 'start', '/LOW', '/AFFINITY', mask.toString(16), '/B', '/WAIT', '""', process.execPath, SCRIPT, '--demo', '--port', port, '--owner', OWNER], { windowsHide: true, stdio: 'ignore', env: { ...startEnv(process.env), TEMP: temp, TMP: temp, TMPDIR: temp } })
@@ -163,17 +164,19 @@ test('F24, chat 1\'s review: start-board.mjs itself runs at Normal when a chat u
     }
     assert.equal(left, '0', 'nothing of the test is left running')
   })
-  // The script is born at Idle and raises itself once its (small) import graph has loaded: on two crowded cores that takes a moment.
-  const until = Date.now() + 10_000
+  // The script is born at Idle and raises itself once its (small) import graph has loaded. On two crowded cores that takes as long as
+  // it takes (B1902: over 10 s under a gate): look until it is Normal or the script has ended, never by the clock.
+  let ended = false
+  shell.once('exit', () => { ended = true })
   let state = ''
   const seen = []
-  while (Date.now() < until && !/^Normal/.test(state)) {
+  while (!ended && !/^Normal/.test(state)) {
     state = await ps(`$p = Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*start-board.mjs" --demo --port ${port}*' -or $_.CommandLine -like '*start-board.mjs --demo --port ${port}*' } | Select-Object -First 1; if ($p) { $g = Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue; if ($g) { "$($g.PriorityClass) $($g.ProcessorAffinity) $($p.ProcessId)" } }`)
     if (state !== '' && seen.at(-1) !== state.split(' ').slice(0, 2).join(' ')) seen.push(state.split(' ').slice(0, 2).join(' '))
     if (/^(Normal|Idle)/.test(state)) script = Number(state.split(' ')[2])
     if (!/^Normal/.test(state)) await new Promise(done => setTimeout(done, 300))
   }
-  assert.equal(state.split(' ').slice(0, 2).join(' '), `Normal ${mask.toString()}`, `the script raised itself to Normal within 10 s (the cores stay as inherited: the board's CPU job frees those); seen: ${seen.join(' >> ')}`)
+  assert.equal(state.split(' ').slice(0, 2).join(' '), `Normal ${mask.toString()}`, `the script raised itself to Normal while it ran (the cores stay as inherited: the board's CPU job frees those); seen: ${seen.join(' >> ')}`)
 })
 
 test('F24, re-check (c): importing start-board.mjs raises nothing (only the script that runs does): a test file under Low stays at Idle', { ...windows, timeout: 60_000 }, async t => {

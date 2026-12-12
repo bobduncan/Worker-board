@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 
-import { STATUSES, STATUS_FACTS, STATUS_LIST, countsOf } from '../src/chatStatus.mjs'
+import { STATUSES, STATUS_FACTS, STATUS_LIST, countsOf, shownStatusOf } from '../src/chatStatus.mjs'
 import { openPage } from './pageHarness.mjs'
 import { MIN, NOW, asSent, build } from './partnerState.mjs'
 
@@ -19,9 +19,13 @@ const STATE_OF = {
 const baseState = asSent(build([], undefined, undefined))
 const template = baseState.chats.find(chat => chat.name === 'Digger')
 
+/** B1643: a test status is never a lane's own: the server sends a Working lane with its `testStatus` beside it. */
+const TEST_STATUSES = [STATUSES.RUNNING_TESTS, STATUSES.TEST_WAIT]
+
 /** A lane of the made-up garden carrying `status`, with the old fields a board would keep for it. */
 function lane(status, more = {}) {
   const name = `Lane ${STATUS_LIST.indexOf(status)}`
+  if (TEST_STATUSES.includes(status)) return lane(STATUSES.WORKING, { name, testStatus: { status, why: null, since: NOW - 4 * MIN, place: status === STATUSES.TEST_WAIT ? 2 : null, isGoLive: false }, ...more })
   return {
     ...structuredClone(template), name, state: STATE_OF[status], isRunning: status !== STATUSES.NOT_RUNNING, asleep: status === STATUSES.ASLEEP, asleepSince: status === STATUSES.ASLEEP ? NOW - 7 * MIN : null,
     suspended: status === STATUSES.PAUSED ? { by: 'app', limit: 'fiveHour', since: NOW - MIN, until: NOW + 30 * MIN, isBack: false } : null, offWhy: status === STATUSES.NOT_RUNNING ? 'silent since 11:50' : null,
@@ -38,15 +42,17 @@ test('every lane draws exactly one status, from the status list, as its pill', a
   const page = await openPage({ state: stateOf(chats), now: NOW })
   try {
     for (const one of chats) {
+      // B1643: the status the row shows (a test status where the lane has one).
+      const shown = shownStatusOf(one)
       const drawn = laneNamed(page, one.name)
       const pills = [...drawn.querySelectorAll('.pill')]
-      assert.equal(pills.length, 1, `${one.status}: one pill`)
-      assert.ok(STATUS_LIST.some(status => pills[0].textContent.startsWith(status)), `${one.status}: "${pills[0].textContent}" starts with a status of the list`)
-      assert.equal(pills[0].dataset.status, one.status)
+      assert.equal(pills.length, 1, `${shown}: one pill`)
+      assert.ok(STATUS_LIST.some(status => pills[0].textContent.startsWith(status)), `${shown}: "${pills[0].textContent}" starts with a status of the list`)
+      assert.equal(pills[0].dataset.status, shown)
       // Exactly one status beside the name: no small tag ("asleep", "not running") says a second one.
       const beside = drawn.querySelector('.who').textContent.toLowerCase()
-      assert.deepEqual(STATUS_LIST.filter(status => beside.includes(status.toLowerCase())), [one.status], `${one.status}: one status in the name block: ${beside}`)
-      assert.ok(pills[0].classList.contains(`is-${STATUS_FACTS[one.status].key}`), `${one.status}: the class of its status`)
+      assert.deepEqual(STATUS_LIST.filter(status => beside.includes(status.toLowerCase())), [shown], `${shown}: one status in the name block: ${beside}`)
+      assert.ok(pills[0].classList.contains(`is-${STATUS_FACTS[shown].key}`), `${shown}: the class of its status`)
     }
   } finally { await page.close() }
 })
@@ -57,11 +63,13 @@ test('the pill, the Workers list and the head count agree for every status', asy
   try {
     const rows = page.all('#simple-workers .simple-worker')
     for (const one of chats) {
+      // B1643: the status the row shows (a test status where the lane has one).
+      const shown = shownStatusOf(one)
       const pill = laneNamed(page, one.name).querySelector('.pill').textContent
       const row = rows.find(found => found.querySelector('.simple-name')?.textContent === one.name)
-      assert.ok(row, `${one.status}: a row in the Workers list`)
-      assert.ok(row.textContent.includes(pill), `${one.status}: row "${row.textContent}" says the pill's status "${pill}"`)
-      assert.ok(row.classList.contains(`is-${STATUS_FACTS[one.status].key}`), `${one.status}: the row takes the class of its status`)
+      assert.ok(row, `${shown}: a row in the Workers list`)
+      assert.ok(row.textContent.includes(pill), `${shown}: row "${row.textContent}" says the pill's status "${pill}"`)
+      assert.ok(row.classList.contains(`is-${STATUS_FACTS[shown].key}`), `${shown}: the row takes the class of its status`)
     }
     // The head: one count per status that has a chat, named as the status; working and free always.
     const head = page.all('#counts .count-pill').map(one => one.textContent)
@@ -130,12 +138,13 @@ test('a lane that came without a status (an older board) reads its old state as 
   } finally { await page.close() }
 })
 
-test('the page\'s status map is the board\'s: the same statuses, keys and tones', async () => {
+test('the page\'s status map is the board\'s: the same statuses, keys, tones and busy ones', async () => {
   const page = await openPage({ state: stateOf([]), now: NOW })
   try {
     const view = page.constants.STATUS_VIEW
     assert.deepEqual(Object.keys(view), STATUS_LIST)
-    for (const status of STATUS_LIST) assert.deepEqual({ ...view[status] }, { key: STATUS_FACTS[status].key, tone: STATUS_FACTS[status].tone }, status)
+    // B1643: `busy` too, so the page's busy numbers count what chatStatus.mjs `isBusyStatus` counts.
+    for (const status of STATUS_LIST) assert.deepEqual({ ...view[status] }, { key: STATUS_FACTS[status].key, tone: STATUS_FACTS[status].tone, busy: STATUS_FACTS[status].busy }, status)
   } finally { await page.close() }
 })
 

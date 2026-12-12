@@ -35,6 +35,11 @@ const freePort = () => new Promise(done => {
   })
 })
 
+// B1902: the board says where it listens. A port freePort() gave may be taken by another file's board before this one binds it
+// (the more load, the longer the gap): the board then takes the next free one (src/ports.mjs), and calls to the configured port
+// reach that other board (403) or nobody (ECONNREFUSED).
+const SAID = /Worker board: http:\/\/127\.0\.0\.1:(\d+)\//
+
 async function stop(child) {
   if (child === undefined || child.exitCode !== null || child.signalCode !== null) return
   const gone = new Promise(done => child.once('exit', done))
@@ -105,7 +110,8 @@ async function garden(t, { state = 'refined' } = {}) {
   await writeFile(join(board, 'config.json'), JSON.stringify({
     name: 'refine-back', project, port, gamePort: 7362, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'), refreshSeconds: REFRESH_SECONDS,
   }))
-  const base = `http://127.0.0.1:${port}`
+  // Where the board listens, as its start says it (B1902).
+  let base = `http://127.0.0.1:${port}`
   const bridge = async (path, body) => {
     const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
     return fetch(`${base}/api/bridge/${path}`, {
@@ -126,7 +132,9 @@ async function garden(t, { state = 'refined' } = {}) {
       const late = setTimeout(() => fail(new Error(`The board did not start: ${out}`)), 90_000)
       const read = chunk => {
         out += chunk
-        if (!/Worker board: http:\/\/127\.0\.0\.1:\d+\//.test(out)) return
+        const said = SAID.exec(out)
+        if (said === null) return
+        base = `http://127.0.0.1:${said[1]}`
         clearTimeout(late)
         done()
       }

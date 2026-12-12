@@ -7,6 +7,7 @@
 
 import { readFileSync, readdirSync } from 'node:fs'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 
 import { namesStep } from './work/stepNames.mjs'
 
@@ -136,6 +137,50 @@ export function isRunOf(run, ids) {
   return isFolderOf(run?.cwd, ids) || (label !== '' && ids.some(id => namesStep(label, id)))
 }
 
+/** B1643: how a step's runs rank: one that holds a slot, then one in the line, then one that waits for an idle PC (S3). */
+const runRank = one => (one.state === 'running' ? 0 : one.idle === true ? 2 : 1)
+const aheadOf = one => (Number.isFinite(one?.ahead) ? one.ahead : 0)
+
+/**
+ * B1643: the run a worker's row shows of its step (`runs`, as `readTestQueue` gives them), matched as the Supervisor's `testQueueOf` matches
+ * them (`isRunOf`, `ids`: the step's own id and the one its Quality Assurance task checks), or null: one that holds a slot first, then the
+ * first in the line (the fewest runs ahead of it, so its place is the one it has), then one that waits for an idle PC; the oldest of equals.
+ * The Supervisor keeps its own pick (the oldest waiting run, chat 1's review: an alarm's behaviour does not change for a display step);
+ * the two differ wherever the line's order is not the order the runs came in: a run that gave way and came back, a gate's ticket of the
+ * same step that goes first within its lead (FIRST_LEAD_MS), an old copy's ticket (not fair). PURE.
+ */
+export function stepRunOf(runs, ids) {
+  const named = (ids ?? []).filter(id => typeof id === 'string' && id.trim() !== '')
+  if (named.length === 0) return null
+  const lineOrder = (a, b) => (a.state === 'waiting' && b.state === 'waiting' && a.idle !== true && b.idle !== true ? aheadOf(a) - aheadOf(b) : 0)
+  return (runs ?? []).filter(one => isRunOf(one, named)).sort((a, b) => runRank(a) - runRank(b) || lineOrder(a, b) || a.since - b.since)[0] ?? null
+}
+
+/**
+ * B1643: a waiting run's place in the line, counted over the runs that wait in it alone (never the ones running, never the idle room's):
+ * 1 is the next to start, with any number of slots. Null for a run that runs or waits for an idle PC. PURE.
+ */
+export function placeOf(run, runs) {
+  if (run?.state !== 'waiting' || run.idle === true) return null
+  return 1 + (runs ?? []).filter(one => one !== run && one.state === 'waiting' && one.idle !== true && aheadOf(one) < aheadOf(run)).length
+}
+
+/**
+ * B1643: each worker's run of the queue, for its row's status: `workers` `[{ name, ids }]`, `runs` as `readTestQueue` gives them. A run
+ * that fits no worker (a chat's own run, the big suite) or more than one (a label that names two steps) shows on no row. Answers a Map
+ * of the worker's name to `{ run, place }`, for the workers that have a run. PURE.
+ */
+export function workerRunsOf(workers, runs) {
+  const list = Array.isArray(runs) ? runs : []
+  const ones = list.filter(run => (workers ?? []).filter(worker => isRunOf(run, (worker.ids ?? []).filter(id => typeof id === 'string' && id !== ''))).length === 1)
+  const out = new Map()
+  for (const worker of workers ?? []) {
+    const run = stepRunOf(ones, worker.ids)
+    if (run !== null) out.set(worker.name, { run, place: placeOf(run, list) })
+  }
+  return out
+}
+
 /** B1593: the seen memory's keys of a run: its folder's (`folderKey`) and, with a label, its label's. */
 export const seenKeysOf = run => [folderKey(run?.cwd), ...(String(run?.label ?? '').trim() === '' ? [] : [labelKey(run.label)])]
 
@@ -143,4 +188,50 @@ export const seenKeysOf = run => [folderKey(run?.cwd), ...(String(run?.label ?? 
 export function isSeenKeyOf(key, ids) {
   const text = String(key ?? '')
   return text.startsWith(LABEL_KEY) ? ids.some(id => namesStep(text.slice(LABEL_KEY.length), id)) : isFolderOf(text, ids)
+}
+
+/** B1643: how often the board reads the test queue for the worker rows (one read took 54 to 71 ms on this PC). */
+export const TEST_READ_EVERY_MS = 15_000
+/** B1643: the stall log's job and the marks' job of that read: a stall it held says "held by the test queue's read 0.4 s". */
+export const TEST_READ_JOB = 'test queue'
+export const TEST_READ_WORDS = 'test queue read'
+/** B1643: how many read times are kept for the measure (`times()`). */
+const TIMES_KEPT = 20
+
+/**
+ * B1643: the board's one kept read of the test queue, for the worker rows' test status. `look()` reads it (`read`, synchronous:
+ * `readTestQueue`) as a job of the stall log (`begin('job', TEST_READ_WORDS)`) whose time on the main thread is that job's block
+ * (`block('read', ms)`, rebuildMarks `job(TEST_READ_JOB)`), and keeps `{ runs, at }`; a read that fails keeps null, so no row shows a test
+ * status on a guess. `view()` answers the kept read (never reads); `times()` the last 20 reads' ms. The server calls `look()` on a timer
+ * of its own every TEST_READ_EVERY_MS, never inside a state build or a work call. The clocks are the tests' seams.
+ */
+export function testQueueKeeper({ read, now = Date.now, clock = () => performance.now(), begin = () => () => {}, block = () => {}, log = () => {} }) {
+  let kept = null
+  let failed = false
+  const times = []
+  return {
+    look() {
+      const end = begin('job', TEST_READ_WORDS)
+      const at = clock()
+      try {
+        const runs = read()
+        kept = { runs: Array.isArray(runs) ? runs : [], at: now() }
+        failed = false
+      } catch (error) {
+        kept = null
+        // Said once per spell of failures, not every 15 s.
+        if (!failed) log(`B1643: the test queue could not be read (${error?.message ?? error}): the worker rows show no test status until it can.`)
+        failed = true
+      } finally {
+        const ms = clock() - at
+        block('read', ms)
+        times.push(ms)
+        if (times.length > TIMES_KEPT) times.shift()
+        end()
+      }
+      return kept
+    },
+    view: () => kept,
+    times: () => [...times],
+  }
 }
