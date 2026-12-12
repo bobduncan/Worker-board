@@ -22,7 +22,7 @@ import { OLD_CHECK_WHY } from './qaTask.mjs'
 import { failedCheckOf, gitCheckAtMs, gitCheckPassed } from './resultCheck.mjs'
 import { waitsOnOf } from './waitsOn.mjs'
 import { readStore } from './store.mjs'
-import { refinedOfItem } from './refineWait.mjs'
+import { isBlockWritten, refinedOfItem } from './refineWait.mjs'
 import { RESUME_KIND, TIMED_STATES, markerStep } from './holderTimers.mjs'
 import { WITH_WORKER } from './rethink.mjs'
 import { workLineWhy } from './workLines.mjs'
@@ -182,6 +182,11 @@ function whyClosedNow(message, ctx) {
     // B1659: the board's own word waits for a step on the ready list only while that step waits for it: not once its block is ready
     // with nothing to fold in (the refine gate sends none then). The person's own Refine asks for a round of a ready step: it stays.
     if (message.board === true && state === 'refined' && isRefined(refinedOfItem(items, item))) return { state: 'dropped', why: `${message.about} is ready now, with nothing to fold in` }
+    // B1885 (B1687's remark 8, chat 1's ask after B1691's review): the board's own word still waiting once its block was written since
+    // (refineWait.mjs `isBlockWritten`) is dropped, marked `written` (kept on file): else it is typed after the round, and a round left
+    // open gets two words. Not the person's own Refine. The gate counts such a drop as no try and starts no wait for it (refineGate.mjs
+    // `isWrittenDrop`).
+    if (message.board === true && message.state === 'waiting' && isBlockWritten(refinedOfItem(items, item), message)) return { state: 'dropped', written: true, why: `${message.about}: its round was written since this word` }
   } else if (message.command === 'result-check') {
     // T9.1.1: the result check is a Quality Assurance task now, and the Advisor can no longer file a step check: an old word of the
     // board's is closed whatever the state of its step (also without a store to judge it by).
@@ -432,7 +437,7 @@ export async function sweepOutbox({ dir, outbox, state, now, keep, fs, dry = fal
     if (closed !== null && (message.state === 'waiting' || closed.state === 'dropped')) closing.set(message.id, { id: message.id, ...closed })
   }
   // B1071: a stop settled as done is closed delivered, at this sweep.
-  if (!dry) for (const one of closing.values()) await outbox.close(one.id, one.state, one.why, now, one.moot === true ? { moot: true } : one.met === true ? { met: true } : one.refused === true ? { refused: true } : one.untaken === true ? { untaken: true } : one.state === 'delivered' ? { deliveredAt: now } : {})
+  if (!dry) for (const one of closing.values()) await outbox.close(one.id, one.state, one.why, now, one.moot === true ? { moot: true } : one.met === true ? { met: true } : one.refused === true ? { refused: true } : one.untaken === true ? { untaken: true } : one.written === true ? { written: true } : one.state === 'delivered' ? { deliveredAt: now } : {})
   return [...settled, ...closing.values()]
 }
 
