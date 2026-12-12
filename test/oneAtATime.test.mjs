@@ -12,7 +12,7 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { GAVE_WAY_CODE } from '../tools/pieces.mjs'
 import { LOW_FACTOR_MAX } from '../src/landing.mjs'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, PIECES_GAVE_WAY_CODE, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, PIECES_GAVE_WAY_CODE, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf, ticketsIn, PIECES_HINT } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -847,14 +847,25 @@ test('B1901, the real case of 2026-12-11: in its kept turn a run that is no piec
   const gate = await start(lock, 'gate', node('console.log(Date.now())'), { HEAVY_RUN_FIRST: '1' }).done
   const waited = Number(gate.out.trim()) - came
   assert.ok(waited >= 1400 && waited < 6000, `the gate waited ${waited} ms: the bound, not the whole run`)
-  await until(() => startsOf(marks).length === 5 && holding(lock, 'yield:round'), 'its next turn', 40000)
+  // F168 (chat 1): owed a whole turn, its ticket tells its owner to make it a pieces job.
+  let hinted = false
+  await until(() => {
+    hinted ||= ticketsIn([`${lock}.queue`, settleRoomOf(lock)]).some(({ copies }) => copies.some((copy) => copy.info?.label === 'yield:round' && copy.info.hint === PIECES_HINT))
+    return startsOf(marks).length === 5 && holding(lock, 'yield:round')
+  }, 'its next turn', 40000)
+  assert.ok(hinted, 'its ticket, owed a whole turn, says to make it a pieces job')
   const second = await start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' }).done
   const end = await run.done
   assert.deepEqual([second.code, end.code], [0, 0], end.err)
   assert.equal(startsOf(marks).length, 5, 'the whole turn is not stopped, so the run ends')
   assert.match(end.err, /yield:round ends its kept turn: a gate waited 0 min and its command is no pieces job/)
-  assert.match(end.err, /any other run keeps this one whole, as it gave way at the bound last time/)
+  assert.match(end.err, /any other run keeps this one whole, as it gave way at the bound last time: make it a pieces job \(tools\/pieces\.mjs\)/)
   assert.equal(gaveWayLog(lock, 'yield:round').length, 4)
+  // F168 (chat 1): the line of its whole turn in the run log says how long a gate waited behind it, so it can be measured.
+  const whole = readFileSync(`${lock}.runs.jsonl`, 'utf8').trim().split('\n').map((line) => JSON.parse(line)).filter((one) => one.label === 'yield:round' && one.stopped === null)
+  assert.equal(whole.length, 1, 'one line for the whole turn')
+  assert.ok(Number.isInteger(whole[0].gateBehindWholeS) && whole[0].gateBehindWholeS >= 1 && whole[0].gateBehindWholeS < 30, `the gate's wait behind it: ${JSON.stringify(whole[0])}`)
+  assert.ok(gaveWayLog(lock, 'yield:round').every((one) => one.gateBehindWholeS === undefined), 'no other line of the run says it')
 })
 
 test('B1901: a first-class run never gives way, whatever the bound', async () => {

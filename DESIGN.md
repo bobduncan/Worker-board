@@ -12237,6 +12237,14 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   waited `KEPT_WAIT_MS` (5 min) for it, and its next kept turn is whole, so it still ends. A pieces job is unchanged (it gives way
   between pieces). Worst wait of a gate: about 5 min behind a first kept turn; behind the whole turn the rest of the run, up to the
   120-minute cap, once per two kept turns. Tests: test/oneAtATime.test.mjs (B1901).
+- **What a go-live's wait says (F168, 2026-12-12).** B1643's gate waited 23 min behind yield:b1902-load2, run by its worktree's own copy
+  of this tool from before B1901 (no bound), and F166's rerun "waited 367 s" while it waited none (its words counted from its gate's
+  place). Now a holder's lock and its run-log line carry `rules` (`RULES_MARK`, the one place of the mark) and `script` (the copy's path),
+  and a waiter's "waiting for" line names a holder with no mark, or a lower one, as an older copy of the queue. "runs now (waited N s)"
+  counts from the run's own start; a first turn that keeps an earlier place (HEAVY_RUN_CAME_AT) adds "it kept the place of HH:MM in the
+  line". A run owed a whole turn says "make it a pieces job (tools/pieces.mjs)" on its ticket (`hint`) and in its whole turn's line, and
+  that turn's run-log line says how long a gate waited behind it (`gateBehindWholeS`; chat 1: over 10 min, the whole turn is looked at
+  again with that number). Tests: test/queueRules.test.mjs, test/oneAtATime.test.mjs (B1901's case).
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
   for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
