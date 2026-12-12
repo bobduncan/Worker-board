@@ -15,7 +15,8 @@ const html = await readFile(join(PUBLIC, 'index.html'), 'utf8')
 const css = await readFile(join(PUBLIC, 'board.css'), 'utf8')
 const region = name => script.slice(script.indexOf(`// ${name}:start`), script.indexOf(`// ${name}:end`))
 const page = {}
-vm.runInNewContext(`${region('times')}\n${region('focus')}\n${region('simpleoverview')}\nObject.assign(this, { simpleView, overviewMode, clock })`, page)
+// B1643: the chat statuses' region too: the busy chip sums the statuses counted busy (`busyOf` over `STATUS_VIEW`).
+vm.runInNewContext(`${region('chatstatus')}\n${region('times')}\n${region('focus')}\n${region('simpleoverview')}\nObject.assign(this, { simpleView, overviewMode, clock })`, page)
 
 const plain = value => JSON.parse(JSON.stringify(value))
 const AT = new Date(2026, 9, 18, 17, 0).getTime()

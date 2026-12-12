@@ -52,7 +52,8 @@ import { fileDue, leaveLateOf, markOf, rowOf } from './work/leaving.mjs'
 import { atRest } from './hands.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts, runsTurn } from './work/pause.mjs'
+import { workerRunsOf } from './testQueue.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -83,7 +84,7 @@ import { givenBackFrom } from './work/holderTimers.mjs'
 import { doneMoveAt, moveOf } from './work/reportLines.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf, testStatusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
 import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
@@ -1927,7 +1928,7 @@ export function buildState(raw, options) {
   return withLinks(raw?.work?.items, () => builtState(raw, options))
 }
 
-function builtState(raw, { lines = [], outbox = [], words = null, refineKept = null, runs = [], board = null, seen = null, aliveAt = null, reports = null, wakes = null, hearing = null, stalls = [], workCalls = null, finishedSeen = {}, taskTimes = [], stability = null, mods = {}, modsLately = null, keptReadings = [], providers = [], planSeen = null, noWorkSeen = null, now, config }) {
+function builtState(raw, { lines = [], outbox = [], words = null, refineKept = null, runs = [], board = null, seen = null, aliveAt = null, reports = null, wakes = null, hearing = null, stalls = [], workCalls = null, finishedSeen = {}, taskTimes = [], stability = null, mods = {}, modsLately = null, keptReadings = [], providers = [], planSeen = null, noWorkSeen = null, testQueue = null, now, config }) {
   // The review of Pause 2: while the person pauses (2026-10-19: pausing only, no longer until running) what waits in
   // the outbox is held until the resume, but the board's own "resume" to the main chat; the page says so (`isHeld`).
   const isPaused = isHolding(raw.work?.pause)
@@ -2911,6 +2912,19 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // B468: and with what it runs at for its step (`effortRun`, effort.mjs), or null; model per step: its model too.
   // An opus step that waits for its worker to run on Opus says so on the lane (`waitsFor`).
   // Signals change 2: and with its one status (`status`, `why`, `since`, `reportAt`, `age`).
+  // B1643: each worker's run of the PC's test queue, from the board's kept read (the option `testQueue`, `{ runs, at }`, server.mjs: read on
+  // a timer of its own, never in a build), matched by the step it holds and the one that step checks (testQueue.mjs `workerRunsOf`). Display only.
+  const testRead = testQueue !== null && typeof testQueue === 'object' && Array.isArray(testQueue.runs) && Number.isFinite(testQueue.at) ? testQueue : null
+  const testRuns = testRead === null || !workOk ? new Map() : workerRunsOf(chats.filter(lane => lane.isLeftover !== true && lane.isMain !== true).map(lane => {
+    const step = holdingOf(raw.work.items, lane.name, prefix)
+    return { name: lane.name, ids: step === undefined ? [] : [step.head.get('Id'), step.head.get('Checks')] }
+  }), testRead.runs)
+  /** B1643: the test status a worker's row shows in place of its own (chatStatus.mjs `testStatusOf`), or nothing. */
+  const testStatusFor = (lane, shown) => {
+    const found = testRuns.get(lane.name) ?? null
+    const test = found === null ? null : testStatusOf({ shown, lane, test: { ...found, at: testRead.at }, isTurn: runsTurn(lane), isPersonPause, now })
+    return test === null ? {} : { testStatus: test }
+  }
   const shownChats = chats.map(lane => {
     const run = efforts?.runs.get(lane.name) ?? null
     const waits = run?.waitsFor == null ? [] : [{ kind: 'model', id: run.step, text: run.waitsFor.text, button: null }]
@@ -2930,7 +2944,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       runningMs: from => { const since = afterPause(pauseRecord, from); return now - since - offMsOf(gaps, now)(since) },
     })
     const told2 = backgroundNoNews === null ? lane : { ...lane, backgroundNoNews }
-    return { ...told2, flags: [...flagsOf(lane.name), ...waits, ...told, ...back], effortRun: run, modRun, handover, heldAsk: heldAskOfLane(lane), ...statusFor(told2, { handover, modRun }) }
+    const shown = statusFor(told2, { handover, modRun })
+    return { ...told2, flags: [...flagsOf(lane.name), ...waits, ...told, ...back], effortRun: run, modRun, handover, heldAsk: heldAskOfLane(lane), ...shown, ...(lane.isLeftover === true ? {} : testStatusFor(told2, shown)) }
   })
   // Autopilot (2026-10-31): the open asks routed to the main chat or to a goal's recap (the recap card counts the second).
   // B1270 (F34): `inRecap` marks one whose step a row of the goal's recap names, waiting for its verdict: it is judged there, so its

@@ -221,7 +221,8 @@ test('chat 1\'s review, 6: the server builds the page anew when only the field c
   const route = server.slice(server.indexOf('const keepReport = '), server.indexOf('// The supervisor\'s Part 2: the version of each chat\'s Workers mod'))
   assert.match(route, /\} else if \(checked\?\.ok === true && hasCompactingMoved\(entryBefore, entryAfter\)\) \{\s+(\/\/[^\n]*\n\s+)*readState\.reset\(\)\s+\}/)
   const take = server.slice(server.indexOf('    take: counted(async body => {'), server.indexOf('    hands: counted(async body => {'))
-  assert.match(take, /if \(body\?\.hold === true\) \{\s+const \{ statuses \} = await handedWithStatuses\(\{ hand: async \(\) => null, readState, now: clock\(\) \}\)\s+return \{ ok: true, result: \{ messages: \[\], startedAt, /)
+  // B1643: with the caller's mod version (`mod`), so a held take's pane gets the test statuses only on a mod that knows them.
+  assert.match(take, /if \(body\?\.hold === true\) \{\s+const \{ statuses \} = await handedWithStatuses\(\{ hand: async \(\) => null, readState, now: clock\(\), mod: body\?\.mod \?\? null \}\)\s+return \{ ok: true, result: \{ messages: \[\], startedAt, /)
   // The held answer comes before anything is taken from the outbox or handed out.
   assert.ok(take.indexOf('body?.hold === true') < take.indexOf('takeFor('))
   // Chat 1's review b: the held take's report is kept first (keepReport before the held answer), so its `compacting` reaches the state.
