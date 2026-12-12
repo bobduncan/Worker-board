@@ -42,7 +42,7 @@ export function runTree(command, args, options, { lateMs, runs = null } = {}) {
       clearTimeout(late)
       runs?.delete(child)
       // The output is read to its end ('close'); a pipe a leftover still holds is let go after a short grace.
-      setTimeout(finish, 2000).unref()
+      setTimeout(finish, 2000).unref() // real time on purpose: a last end for a run that never closes, not a wait
     })
     child.on('close', finish)
   })

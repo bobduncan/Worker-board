@@ -256,7 +256,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     const pids = await runningIn(board)
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `the keeper and its board: ${pids}`)
     // The owner lives: the board stays, also past some looks.
-    await sleep(3 * LOOK_MS)
+    await sleep(3 * LOOK_MS) // real time on purpose: past the board's own looks at its owner it must stay up
     assert.deepEqual([await answers(port), isThere(keeper)], [true, 'there'])
     // This test's own child, not yet ended: its number is still its own.
     assert.deepEqual([run.exitCode, run.signalCode], [null, null])
@@ -266,7 +266,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.equal(isThere(keeper), 'there', 'the tree\'s end did not reach the keeper: that is the fault this rule is for')
     assert.ok(await until(() => pids.every(pid => isThere(pid) === 'ESRCH')), 'keeper and board have ended')
     t.diagnostic(`keeper and board were gone ${Date.now() - began} ms after the owner's end`)
-    await sleep(3000)
+    await sleep(3000) // real time on purpose: nothing may start the board again
     const leftAfterOwner = [await runningIn(board), await listens(port)]
     assert.deepEqual(leftAfterOwner, [[], false], leftAfterOwner[1] || leftAfterOwner[0].length > 0 ? `nothing is left, and nothing started it again\n${await whyLeft(board, pids)}` : 'nothing is left, and nothing started it again')
     assert.match(readFileSync(join(board, 'data', 'board.log'), 'utf8'), new RegExp(`keeper: The process that asked for this demo board \\(${run.pid}\\) has gone: the keeper ends its board and itself\\.`))
@@ -282,7 +282,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.deepEqual([pids.length, pids.includes(keeper)], [2, true], `keeper and board: ${pids}`)
     const withWord = await look(`Get-CimInstance Win32_Process -Filter "${pids.map(pid => `ProcessId=${pid}`).join(' or ')}" | Where-Object { $_.CommandLine -like '*--owner*' } | ForEach-Object { $_.ProcessId }`)
     assert.equal(withWord, String(keeper), 'only the keeper has the word, never its board')
-    await sleep(4 * LOOK_MS)
+    await sleep(4 * LOOK_MS) // real time on purpose: past the board's own looks at its owner it must stay up
     assert.deepEqual([await answers(port), pids.map(isThere)], [true, ['there', 'there']], 'this test lives: it stays up')
     process.kill(keeper)
     assert.ok(await until(() => pids.every(pid => isThere(pid) === 'ESRCH')), 'the board ended with its keeper')
@@ -312,7 +312,7 @@ describe('real boards of a copy', { ...windows, concurrency: 5 }, () => {
     assert.ok(await until(async () => run.code !== null || await answers(port), 120_000))
     assert.equal(run.code, null, `the keeper runs: ${run.out}`)
     const pids = await runningIn(board)
-    await sleep(5 * LOOK_MS)
+    await sleep(5 * LOOK_MS) // real time on purpose: past the board's own looks at its owner it must still be up
     assert.deepEqual([run.code, await answers(port), pids.length, pids.map(isThere)], [null, true, 2, ['there', 'there']], run.out)
     assert.match(run.out, /--owner is for a demo board of a test only: it is ignored, and this board stays up\./)
     assert.doesNotMatch(run.out, /has gone/)
@@ -350,7 +350,7 @@ setTimeout(() => {}, 120000)
   assert.ok(existsSync(saidFile), errors)
   boards = JSON.parse(readFileSync(saidFile, 'utf8'))
   assert.deepEqual(boards.map(board => [board.status, isThere(board.pid)]), [[0, 'there'], [0, 'there']], JSON.stringify(boards))
-  await sleep(3 * LOOK_MS)
+  await sleep(3 * LOOK_MS) // real time on purpose: past the boards' own looks at their owner they must stay up
   assert.deepEqual(boards.map(board => isThere(board.pid)), ['there', 'there'], 'while the run lives its boards stay')
   // This test's own child, not yet ended: its number is still its own.
   assert.deepEqual([run.exitCode, run.signalCode], [null, null])

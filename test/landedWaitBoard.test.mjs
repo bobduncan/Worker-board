@@ -111,7 +111,7 @@ test('a landing of its own branch ends its wait for the go to land and words its
   const step = () => readFile(join(work, 'B1236.md'), 'utf8')
   const first = await run(started, board, env)
   await until(async () => (await told()).length > 0, 'the landed word to Worker 1 in the outbox')
-  await new Promise(done => setTimeout(done, 6000))
+  await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own delivery pass (every 5 s) runs again, and no second word may come
   const [word, ...more] = await told()
   assert.deepEqual(more, [])
   assert.equal(word.to, 'Worker 1')
@@ -125,7 +125,7 @@ test('a landing of its own branch ends its wait for the go to land and words its
   // The board starts anew and reads landings.jsonl again: no second clear, no second word.
   await stop(first)
   await run(started, board, env)
-  await new Promise(done => setTimeout(done, 8000))
+  await new Promise(done => setTimeout(done, 8000)) // real time on purpose: the restarted board's delivery pass (every 5 s) must send no second word
   assert.equal((await told()).length, 1)
   assert.equal((await step()).match(/ server: landed /g)?.length, 1)
 })

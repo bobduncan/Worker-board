@@ -16,6 +16,7 @@ import { answer, typed } from '../fixtures/lines.mjs'
 import { cet, launched, stoppedTwice } from '../fixtures/stoppedBackground.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { waitFor } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -114,6 +115,8 @@ test('save-log: a worker that stopped its own background work is not refused; on
   assert.equal(after.status, 200, after.text)
   // A stale report (older than unknownAfterSeconds) leaves it to the transcript too.
   assert.equal((await report('Units', 'units', false, 4)).status, 200)
-  await new Promise(done => setTimeout(done, 6000))
-  assert.equal((await saveLog('Units', 'units')).status, 409)
+  await waitFor(async () => {
+    const stale = await saveLog('Units', 'units')
+    return stale.status === 409 && REFUSED.test(stale.text)
+  }, 'the stale report left to the transcript', 6000)
 })
