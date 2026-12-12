@@ -19,7 +19,7 @@ import { spawn } from 'node:child_process'
 import { appendFileSync, mkdirSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { dirname } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { ranDirectly } from '../../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 export const HZ = 60
 export const WORK_MS = 3
@@ -220,7 +220,7 @@ function argOf(argv, name) {
   return i >= 0 ? argv[i + 1] : undefined
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (ranDirectly(import.meta)) {
   const argv = process.argv.slice(2)
   const result = await probe({ seconds: Number(argOf(argv, '--seconds') ?? 180), label: argOf(argv, '--label') ?? 'probe' })
   const line = JSON.stringify(result)

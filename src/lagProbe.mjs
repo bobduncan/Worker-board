@@ -5,6 +5,7 @@
 import { createInterface } from 'node:readline'
 
 import { HZ, probeStats, WORK_MS } from './lag.mjs'
+import { ranDirectly } from './startedDirectly.mjs' // B1689: the one started-directly rule
 
 const now = () => Number(process.hrtime.bigint()) / 1e6
 
@@ -33,7 +34,7 @@ export async function ticks(seconds, { hz = HZ, workMs = WORK_MS } = {}) {
   return probeStats(lates, stalls)
 }
 
-if (process.argv[1] && /lagProbe\.mjs$/i.test(process.argv[1])) {
+if (ranDirectly(import.meta)) {
   const lines = createInterface({ input: process.stdin })
   lines.on('line', async row => {
     const seconds = Math.min(10, Math.max(0.1, Number(row) || 1))

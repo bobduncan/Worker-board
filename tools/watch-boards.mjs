@@ -22,6 +22,7 @@ import { parseStop } from '../src/boardSelf.mjs'
 import { boardsFile, readBoards } from '../src/ports.mjs'
 import { keepersOf, listNodeProcesses, startKeeper, logLine } from '../src/keeperStart.mjs'
 import { watchDecision, watcherRecordOf } from '../src/boardWatcher.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const WAIT_MS = 25_000
@@ -147,7 +148,7 @@ async function waitForAnswer(port, answers) {
   return false
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (ranDirectly(import.meta)) {
   const isDry = process.argv.includes('--dry')
   const file = boardsFile()
   const boards = await readBoards(file)

@@ -14,6 +14,7 @@ import { loadConfig, workFolder } from '../src/config.mjs'
 import { gitRunner } from '../src/folders.mjs'
 import { readStore } from '../src/work/store.mjs'
 import { findLeftovers } from '../src/work/worktrees.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -35,7 +36,7 @@ export function leftoverLines(found) {
   return found.map(one => (one.clean === true ? `Would clean: ${plain(one.path)}: ${one.what}` : `Left: ${plain(one.path)} (${one.what}): ${one.why}`))
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (ranDirectly(import.meta)) {
   try {
     const { config: file, board } = parseArgs(process.argv.slice(2))
     const config = await loadConfig(file)

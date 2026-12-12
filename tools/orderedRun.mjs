@@ -15,6 +15,7 @@ import { compose, Readable } from 'node:stream'
 import { run } from 'node:test'
 import { spec } from 'node:test/reporters'
 import { pathToFileURL } from 'node:url'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /**
  * The words that runTests gives `node --test`, as this script takes them: `{ concurrency, timeout, reporters, files, sleep, sleepConcurrency }`,
@@ -169,7 +170,7 @@ async function reporterOf(name, files) {
   return typeof module.listedReporter === 'function' ? module.listedReporter(files) : module.default
 }
 
-if (import.meta.main) {
+if (ranDirectly(import.meta)) {
   delete process.env.NODE_TEST_CONTEXT
   let options
   try {

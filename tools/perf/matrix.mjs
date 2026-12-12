@@ -13,11 +13,12 @@ import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { cpus } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { probe } from './lag-probe.mjs'
 import { dataFolder, localDay } from './run-share.mjs'
 import { videoProbe } from './video-probe/video-probe.mjs'
+import { ranDirectly } from '../../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const BOARD = resolve(HERE, '..', '..')
@@ -143,7 +144,7 @@ function argOf(argv, name) {
   return i >= 0 ? argv[i + 1] : undefined
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (ranDirectly(import.meta)) {
   const argv = process.argv.slice(2)
   const folders = { game: argOf(argv, '--game'), card: argOf(argv, '--card'), board: argOf(argv, '--board') }
   const out = argOf(argv, '--out') ?? join(dataFolder(), 'perf', `s0-${localDay(Date.now())}.jsonl`)

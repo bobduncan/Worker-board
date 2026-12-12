@@ -8,6 +8,11 @@
 import { endsTurn, hasToolResult, resultText, textOf } from './transcript.mjs'
 
 const MIN = 60_000
+/** F167: a test copy's time from its env, a finite number of ms over 0; unset, 0, negative, text or Infinity keep `ms`. */
+export const msOfEnv = (name, ms) => {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value > 0 ? value : ms
+}
 
 /** One sample of the app's file: `{"t":<ms>,"org":"...","u":{"fh":<5-hour %>,"sd":<week %>}}`. */
 const SAMPLE = /\{"t":(\d+),"org":"[^"]*","u":(\{[^{}]*\})\}/g
@@ -322,9 +327,11 @@ const stopLevel = (kind, { weekStopAt, fiveHourStopAt }) => {
 
 /**
  * B1725 point 2: the app must have been on one account from this long before a reading until this long after it, or nobody knows
- * whose reading it is (the app writes a switch to its file some seconds late, B1273).
+ * whose reading it is (the app writes a switch to its file some seconds late, B1273). F167 (chat 1, 2026-12-12): a board copy under test may
+ * shorten it by its env (WORKER_BOARD_LIMIT_SETTLE_MS: a finite number of ms over 0; anything else keeps the minute), read once at load as
+ * WORKER_BOARD_TICK_MS; no config and no land.ps1 sets it, so a real board keeps the minute (checked by test/limitSeams.test.mjs).
  */
-export const SETTLE_MS = MIN
+export const SETTLE_MS = msOfEnv('WORKER_BOARD_LIMIT_SETTLE_MS', MIN)
 /**
  * B1869 (F158): the app writes a usage sample a moment after a window's reset still with the old window's figure (0.4 s after the 13:20
  * reset of 2026-12-10, at 100%). A figure that names no reset of its own, taken less than this long after a reset named for the same

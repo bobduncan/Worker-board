@@ -24,6 +24,8 @@ export const RUNNER_FILES = [
   'src/cpu.mjs', 'src/spawnThread.mjs', 'src/psText.mjs', 'src/write.mjs', 'src/callTrace.mjs',
   // B1833: branchKey asks the one no-branch rule.
   'src/work/noBranch.mjs',
+  // B1689: tools/landing.mjs asks the one started-directly rule; land.ps1 copies it aside with landing.mjs.
+  'src/startedDirectly.mjs',
 ]
 /** The one test file that not every go-live runs, and the files that could make it fail (its own always counts). */
 export const LAND_TEST = 'test/landScriptFull.test.mjs'

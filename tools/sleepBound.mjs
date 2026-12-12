@@ -20,6 +20,7 @@ import path from 'node:path'
 
 import { contentHash, entryFault, LEAST_WALL_S, MOST_LISTED, MOST_THREADS, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
 import { logTimes, mainCheckout } from '../src/testOrder.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /** The strict set's rule (the brief, (a)): at least this share of a file's time does not grow with the gate's load ... */
 export const FIXED_SHARE = 0.75
@@ -272,4 +273,4 @@ async function main(words) {
   return 0
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2))
+if (ranDirectly(import.meta)) process.exitCode = await main(process.argv.slice(2))

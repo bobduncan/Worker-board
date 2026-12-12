@@ -8,6 +8,7 @@
 import { mkdir, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /** The board's colours (public/board.css, :root). */
 const C = {
@@ -230,7 +231,7 @@ export function helpPicture(picture) {
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">\n${picture.svg()}\n</svg>\n`
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (ranDirectly(import.meta)) {
   const out = resolve(process.argv[2] ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'help'))
   await mkdir(out, { recursive: true })
   for (const picture of HELP_PICTURES) await writeFile(join(out, `${picture.name}.svg`), helpPicture(picture))
