@@ -23,6 +23,16 @@ const NOW = Date.now()
 const MIN = 60_000
 const DONE = 'It is in.\n\n---\n\n```diff\n  Prompt: a step\n  Who:    Game - Worker 4\n+ Done:   yes\n```'
 const WORKING =['Worker 2', 'Worker 3', 'Worker 5']
+// F167 (chat 1, 2026-12-12: the file took 293 s, the gate's whole critical path): this copy's account settle (src/limits.mjs SETTLE_MS, a
+// minute on a real board; hands.mjs USAGE_SETTLE_MS is the same) and the lookup's again-time (hands.mjs USAGE_AGAIN_MS, 2 minutes), by
+// their env seams. Every wait and bound below is written in them, in the same order as the real minutes. The board's state is built every
+// second and the app's account read every 0.5 s (server.mjs WORKER_BOARD_STATE_MS, WORKER_BOARD_ACCOUNT_SETTLE_MS, which keeps the return
+// settle at its minute): a switch is seen within about a second, well inside SETTLE.
+const SETTLE = 6_000
+const AGAIN = 15_000
+const SEAMS = { WORKER_BOARD_LIMIT_SETTLE_MS: String(SETTLE), WORKER_BOARD_USAGE_AGAIN_MS: String(AGAIN), WORKER_BOARD_STATE_MS: '1000', WORKER_BOARD_ACCOUNT_SETTLE_MS: '60000' }
+/** The late answer's age: longer than SETTLE (as the real case's 70 s against the minute). */
+const LATE = SETTLE + 4_000
 
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -120,7 +130,7 @@ async function boardOn(t) {
   await signIn('A')
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'old-limit', refreshSeconds: 5, project, port, gamePort: 7330, gameRepo: '', appSessions: app, transcripts, usageHistory: usage }))
-  const up = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc') })
+  const up = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), ...SEAMS })
   const outbox = async () => JSON.parse(await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').then(text => `[${text.trim().split('\n').filter(Boolean).join(',')}]`, () => '[]'))
   const base = `http://127.0.0.1:${up}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
@@ -172,26 +182,28 @@ describe('an old 5-hour reading and a switch of account on a running board', () 
     const window = (label, used, resetsAt) => ({ label, percentUsed: used, resetsAt: resetsAt === null ? null : new Date(resetsAt).toISOString() })
     await answerUsage(first, JSON.stringify({ plan: { windows: [window('5-hour limit', 97, Date.now() + 180 * MIN), window('Weekly · all models', 20, null)] } }))
     assert.equal(await hand(), null, 'a fresh lookup: none due')
-    // Chat 1's check (1): a late answer from across the switch. Asked 70 s ago, it arrives now (B's: 5%), and the person switches at once.
-    // Kept with its arrival time it is nobody's (A was not seen a minute after it arrived): it never ends A's stop, so back on A at the end
-    // the stop stands. Stamped with its hand-out time only, it would be filed as A's (A seen from 130 s before it until now).
-    while (Date.now() - ready < 140_000) await new Promise(done => setTimeout(done, 2000))
-    await answerUsage(`usage:${Date.now() - 70_000}`, JSON.stringify({ plan: { windows: [window('5-hour limit', 5, Date.now() + 180 * MIN), window('Weekly · all models', 30, null)] } }))
-    // The switch to B. The lookup after a switch (point 9) is handed out from a minute after it, within about 2 minutes.
+    // Chat 1's check (1): a late answer from across the switch. Asked LATE ago (over SETTLE), it arrives now (B's: 5%), and the person
+    // switches at once. Kept with its arrival time it is nobody's (A was not seen SETTLE after it arrived): it never ends A's stop, so back
+    // on A at the end the stop stands. Stamped with its hand-out time only, it would be filed as A's (A seen from SETTLE + 6 s before it
+    // until now). F167: the real case's 140 s and 70 s, in SETTLE.
+    while (Date.now() - ready < LATE + SETTLE + 6_000) await new Promise(done => setTimeout(done, 500))
+    await answerUsage(`usage:${Date.now() - LATE}`, JSON.stringify({ plan: { windows: [window('5-hour limit', 5, Date.now() + 180 * MIN), window('Weekly · all models', 30, null)] } }))
+    // The switch to B. The lookup after a switch (point 9) is handed out from SETTLE after it (USAGE_SETTLE_MS), AGAIN at most after the last.
     await signIn('B')
     const switched = Date.now()
-    // The board reads the account every 5 s: a job asked for before it saw B would be A's own lookup (A has none since the board saw it).
-    await new Promise(done => setTimeout(done, 10_000))
+    // The board reads the account every 0.5 s here: a job asked for before it saw B would be A's own lookup (A has none since the board saw it).
+    await new Promise(done => setTimeout(done, 2_000)) // real time on purpose: the board must read B first (0.5 s reads), or a job asked now is A's own
     let next = null
     for (const end = Date.now() + 180_000; next === null && Date.now() < end;) {
       next = await hand()
-      if (next === null) await new Promise(done => setTimeout(done, 3000))
+      if (next === null) await new Promise(done => setTimeout(done, 1000))
     }
     assert.notEqual(next, null, 'the usage job after the switch, within 3 minutes')
     const after = Date.now() - switched
-    assert.ok(after >= 55_000 && after <= 150_000, `the lookup after the switch came ${Math.round(after / 1000)} s after it`)
+    // F167: the real board's 55..150 s, in the seams: never before SETTLE after the board saw B (it sees it at once here), and within AGAIN more.
+    assert.ok(after >= SETTLE - 1_000 && after <= SETTLE + AGAIN + 10_000, `the lookup after the switch came ${(after / 1000).toFixed(1)} s after it`)
     assert.equal((await state()).limits.fiveHour.level, 'full', 'A\'s figure stands until B answers')
-    // B's answer names the week and no 5-hour limit (as the account without one answers): a minute after it arrived it is B's, and it
+    // B's answer names the week and no 5-hour limit (as the account without one answers): SETTLE after it arrived it is B's, and it
     // ends A's stop (through the hand's direct write of the kept readings).
     await answerUsage(next, JSON.stringify({ plan: { windows: [window('Weekly · all models', 30, null)] } }))
     await until(async () => (await outbox()).some(one => one.command === 'handover' && one.step === 'B738'), 'the hand-over of B738 after B\'s answer').catch(async error => {
@@ -210,7 +222,7 @@ describe('an old 5-hour reading and a switch of account on a running board', () 
     // Back on A: the 97% counts again at once (B's answer is no reading of A).
     await signIn('A')
     await until(async () => (await state()).limits.fiveHour.level === 'full', 'the stop again, back on A')
-    await new Promise(done => setTimeout(done, 6000))
+    await new Promise(done => setTimeout(done, 6000)) // real time on purpose: one reconcile pass (5 s at least) must run and tell nobody again
     const back = await state()
     assert.deepEqual([back.limits.fiveHour.level, back.reconciled.handOutHeld], ['full', true])
     assert.deepEqual(stopsTo(await outbox()), WORKING, 'each of the three told once in all')
