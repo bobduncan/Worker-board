@@ -164,6 +164,8 @@ for (const [name, startedDirectly] of Object.entries(COPIES)) {
     const self = join(real, TOOL)
     const typed = join(real, 'nothing.mjs')
     const same = file => file
+    // An import must answer false, never throw: a throw is turned into words, so the assertion (not the error) fails the case.
+    const said = args => { try { return startedDirectly(args) } catch (error) { return `an error: ${error.message}` } }
     const fails = (code, at) => file => {
       if (file === at) throw Object.assign(new Error(code), { code })
       return file
@@ -177,19 +179,19 @@ for (const [name, startedDirectly] of Object.entries(COPIES)) {
         assert.deepEqual([started, lookups], [false, 0], `argv[1] ${JSON.stringify(argv1)}, main ${main}`)
       }
     }
-    for (const main of [true, false, null]) assert.equal(startedDirectly({ argv1: self, self, main, real: same }), true, `matching paths, main ${main}`)
+    for (const main of [true, false, null]) assert.equal(said({ argv1: self, self, main, real: same }), true, `matching paths, main ${main}`)
     // In a real start Node keeps the typed case in both paths, so only a made-up lookup shows that case does not count on Windows.
     assert.equal(startedDirectly({ argv1: self.toUpperCase(), self: self.toLowerCase(), main: false, real: same }), process.platform === 'win32', 'only the case differs')
     // The typed path is made absolute before it is looked up.
     assert.equal(startedDirectly({ argv1: relative(process.cwd(), self), self, main: true, real: same }), true, 'a relative argv[1]')
     for (const real_ of [same, fails('ENOENT', typed)]) {
-      for (const main of [false, null]) assert.equal(startedDirectly({ argv1: typed, self, main, real: real_ }), false, `an import, main ${main}`)
+      for (const main of [false, null]) assert.equal(said({ argv1: typed, self, main, real: real_ }), false, `an import, main ${main}`)
       assert.throws(() => startedDirectly({ argv1: typed, self, main: true, real: real_ }), /which is (?:another file|no file path); start it by its path/)
     }
     // A path that cannot be read: an import goes on; true, and a Node that does not say (null), are an error.
     const unread = [...['EACCES', 'EPERM', 'EBUSY', 'EMFILE', 'ELOOP'].flatMap(code => [[code, typed], [code, self]]), ['ENOENT', self]]
     for (const [code, at] of unread) {
-      assert.equal(startedDirectly({ argv1: typed, self, main: false, real: fails(code, at) }), false, `${code} on ${at === self ? 'its own' : 'the typed'} path: an import`)
+      assert.equal(said({ argv1: typed, self, main: false, real: fails(code, at) }), false, `${code} on ${at === self ? 'its own' : 'the typed'} path: an import`)
       for (const main of [true, null]) assert.throws(() => startedDirectly({ argv1: typed, self, main, real: fails(code, at) }), new RegExp(code), `${code}, ${main}`)
     }
   })
