@@ -1,9 +1,9 @@
 // F59 on a running board (a copy on a made-up project in a temporary folder), the real case of 2026-11-24: at 10:23 the app relaunched
 // itself and every board chat's process ended; no hand claimed, the board launched five chats (all "the app did not start it") and the
 // courier got an empty list at each run. Here five closed chats (Main, Workers 1, 2, 4 and 5) each have a word waiting, no hand claims
-// (the hands' window, HANDS_GONE_MS, passes a minute after the board's start; F59 review 2's quiet, NO_HANDS_MS, is 90 seconds in this
-// copy: WORKER_BOARD_NO_HANDS_MS, so it falls between the wake passes of about 60 and 120 seconds), and the copy records its launches in a
-// file (WORKER_BOARD_OPEN_STUB) instead of starting the program.
+// (the hands' window, HANDS_GONE_MS, a minute on a real board; F59 review 2's quiet, NO_HANDS_MS, 3 minutes; F167: 10 and 25 seconds in
+// this copy, with a wake pass every 3 s, by their env seams: SEAMS below), and the copy records its launches in a file
+// (WORKER_BOARD_OPEN_STUB) instead of starting the program.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -25,6 +25,15 @@ const uuid = index => `${index}${index}${index}${index}${index}${index}${index}$
 const appId = name => `local_${name.toLowerCase().replace(/ /g, '')}`
 const sessionOf = name => uuid(NAMES.indexOf(name) + 1)
 const pause = ms => new Promise(done => setTimeout(done, ms))
+/**
+ * F167 (chat 1, 2026-12-12: the file took 126 s of a gate): this copy's wake times by their env seams, in the same order as a real
+ * board's. The wake pass 2 s after the start, then every 3 s (src/opener.mjs OPEN_FIRST_MS, OPEN_CHECK_MS: 10 s and a minute); the
+ * hands' window 10 s (HANDS_GONE_MS, a minute); F59's quiet 25 s (server.mjs NO_HANDS_MS, 3 minutes; 90 s in this copy before F167).
+ */
+const PASS_MS = 3_000
+const HANDS_GONE = 10_000
+const NO_HANDS = 25_000
+const SEAMS = { WORKER_BOARD_OPEN_FIRST_MS: '2000', WORKER_BOARD_OPEN_CHECK_MS: String(PASS_MS), WORKER_BOARD_HANDS_GONE_MS: String(HANDS_GONE), WORKER_BOARD_NO_HANDS_MS: String(NO_HANDS) }
 
 const freePort = () => new Promise(done => {
   const server = createServer().listen(0, '127.0.0.1', () => {
@@ -115,7 +124,7 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'nohands', project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const launchFile = join(dir, 'launches.jsonl')
-  const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, WORKER_BOARD_NO_HANDS_MS: '90000' })
+  const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, ...SEAMS })
   const upAt = Date.now()
   const base = `http://127.0.0.1:${up}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
@@ -144,26 +153,29 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   // The state as the page reads it (the lanes' wake).
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
   const state = () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
-  /** Waits until the hands' window (a minute) has passed since the board's start. */
-  const handsGone = () => pause(Math.max(0, upAt + 65_000 - Date.now()))
-  /** Waits until F59's quiet (90 s here) has passed since the board's start: from then the board reads no hands. */
-  const handsQuiet = () => pause(Math.max(0, upAt + 95_000 - Date.now()))
-  return { out, call, json, claim, courier, words, carried, record, launches, state, handsGone, handsQuiet, keepRunning, upAt, spell }
+  /** Waits until the hands' window (HANDS_GONE) has passed since the board's start. */
+  const handsGone = () => pause(Math.max(0, upAt + HANDS_GONE + 5_000 - Date.now()))
+  /** F167: waits until past the hands' window and some passes after it, but 5 s before F59's quiet (NO_HANDS): nothing for the courier yet. */
+  const beforeQuiet = () => pause(Math.max(0, upAt + NO_HANDS - 5_000 - Date.now()))
+  /** Waits until F59's quiet (NO_HANDS) has passed since the board's start: from then the board reads no hands. */
+  const handsQuiet = () => pause(Math.max(0, upAt + NO_HANDS + 5_000 - Date.now()))
+  return { out, call, json, claim, courier, words, carried, record, launches, state, handsGone, beforeQuiet, handsQuiet, keepRunning, upAt, spell, now }
 }
 
-// B1553 (gate diet): the cases each start a board of their own on a port of their own and wait out the same fixed windows (the hands' minute,
-// the quiet of 90 s), so they run side by side: the file takes as long as its slowest case, not the sum of all six.
+// B1553 (gate diet): the cases each start a board of their own on a port of their own and wait out the same fixed windows (the hands' window,
+// the quiet), so they run side by side: the file takes as long as its slowest case, not the sum of all six.
 describe('F59: no hand claims after an app relaunch', { concurrency: true }, () => {
   it('F59, the 10:23 case: no hand, five wakes due, the courier called before the board started (kept, review 5): nothing until the hands are quiet (review 2), then ONE courier word each, no launch before its window; the courier takes each once and keeps them', { timeout: 300_000 }, async t => {
-    const { claim, courier, carried, record, launches, handsQuiet } = await boardOf(t, { courierAgo: 5 })
-    // Past the hands' window (the wake pass of about 60 s), before the quiet: no word yet, and the launch waits (the courier counts).
-    await handsQuiet()
+    const { claim, courier, carried, record, launches, beforeQuiet } = await boardOf(t, { courierAgo: 5 })
+    // Past the hands' window and the wake passes after it, before the quiet: no word yet, and the launch waits (the courier counts).
+    // F167: 5 s before the quiet (with a pass every 3 s, a check after it would find the words already; a real board's next pass came later).
+    await beforeQuiet()
     assert.deepEqual(await carried(), [], 'no courier word before NO_HANDS_MS of quiet')
     assert.deepEqual(await launches(), [], 'no launch while the hands may be back and the courier calls')
     // The wake pass after the quiet: one word for each closed chat, all to the courier, with no call of it on this board yet.
     await until(async () => (await carried()).length >= NAMES.length, 'a courier word for each closed chat', 90_000)
     // A moment for a launch that would come in the same pass.
-    await pause(3000)
+    await pause(3000) // real time on purpose: one wake pass (3 s here) for a launch that would come with the words must run
     const first = await carried()
     assert.deepEqual(first.map(one => [one.about, one.to, one.state]).sort(), NAMES.map(name => [name, 'the courier', 'waiting']), JSON.stringify(first))
     assert.deepEqual(await launches(), [], 'no launch while the courier\'s words wait (the board-wide one neither)')
@@ -243,27 +255,30 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     // last called so long ago that it counts only until about 95 s from now (COURIER_ALIVE_MS).
     const word = (spell, now) => [{ id: 'c0c0c0c0c0c0c0f9', at: now - MIN, to: 'the courier', command: 'wake-carry', about: 'Worker 4', forModel: true, spell, session: appId('Worker 4'), wakeText: 'The worker board holds words for you: run work next', text: 'Wake Worker 4', state: 'waiting' }]
     const attempt = (spell, now) => [{ path: 'message', at: now - MIN, by: 'the courier', jobId: 'c0c0c0c0c0c0c0f9', sentAt: null, runBefore: 1, verdict: null, verdictAt: null, why: null, step: null, carry: 'courier' }]
-    const { words, record, launches, keepRunning, upAt } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 95 / 60 })
+    // F167: the courier counts until 35 s after the case's `now` (it was about 95 s), the mark 5 s before that, both from `now`, so the
+    // board's start-up eats no margin.
+    const { words, record, launches, keepRunning, now } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 35 / 60 })
+    const mark = now + 30_000
     const carry = async () => (await words()).find(one => one.id === 'c0c0c0c0c0c0c0f9')
-    // While the courier counts (the passes of about 10 and 60 s): the word waits, no launch.
-    // NOTE (B1902): under a gate's load one round of this loop can last past the 100 s mark, and the board's first pass after the window
-    // (about 120 s) has then already dropped the word. So the reading that counts is the last one taken BEFORE the mark, stamped before it is read.
+    // While the courier counts (the passes every 3 s): the word waits, no launch.
+    // NOTE (B1902): under a gate's load one round of this loop can last past the mark, and the board's first pass after the window
+    // has then already dropped the word. So the reading that counts is the last one taken BEFORE the mark, stamped before it is read.
     let seen = null
     for (;;) {
       await keepRunning()
       const at = Date.now()
       const reading = { at, state: (await carry()).state, launched: await launches() }
-      if (at < upAt + 100_000) seen = reading
-      if (Date.now() >= upAt + 100_000) break
-      await pause(10_000)
+      if (at < mark) seen = reading
+      if (Date.now() >= mark) break
+      await pause(1000)
     }
-    assert.notEqual(seen, null, 'no reading before the 100 s mark')
+    assert.notEqual(seen, null, 'no reading before the mark')
     assert.equal(seen.state, 'waiting', 'it waits while the courier counts')
     assert.deepEqual(seen.launched, [], 'no launch while the courier counts')
-    // The first pass after its window (about 120 s): the word goes back, and Worker 4's own launch goes.
+    // The first pass after its window: the word goes back, and Worker 4's own launch goes.
     for (const end = Date.now() + 80_000; Date.now() < end && (await launches()).length === 0;) {
       await keepRunning()
-      await pause(2000)
+      await pause(1000)
     }
     assert.deepEqual((await launches()).map(one => one.chat), ['Worker 4'])
     assert.deepEqual([(await carry()).state, (await carry()).why], ['dropped', 'the courier no longer calls: the launch may go'])
@@ -277,7 +292,7 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     await handsQuiet()
     assert.deepEqual(await courier(), [], 'the courier\'s call makes no word while the person pauses')
     // Past a wake pass with no hand and the courier calling.
-    await pause(10_000)
+    await pause(6_000) // real time on purpose: two wake passes (3 s here) must run and make nothing while the person pauses
     assert.deepEqual(await carried(), [])
     assert.deepEqual(await launches(), [])
   })
