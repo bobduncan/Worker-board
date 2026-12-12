@@ -4,7 +4,7 @@
 import { lstat, readFile, readdir, stat } from 'node:fs/promises'
 import { dirname, isAbsolute, join } from 'node:path'
 
-import { APP_CHATS_KEPT, boardChats, parseList, readAppChatList } from './appChats.mjs'
+import { appChatsKeptName, boardChats, parseList, readAppChatList } from './appChats.mjs'
 import { readAsks } from './asks.mjs'
 import { allWords, forYou, queue } from './backlog.mjs'
 import { projectFile } from './config.mjs'
@@ -224,8 +224,9 @@ export function keptRows(fresh, kept) {
 /**
  * B1790: the board's kept parse of the app's chat files (appChats.mjs `APP_CHATS_KEPT`), from the board's project folder (localFile); null
  * for a board with no project. Every reader of the account folders passes it, so the loop and the state thread keep the same file.
+ * B1885: its name carries the parse version (appChats.mjs `appChatsKeptName`): a board on another parser keeps a file of its own.
  */
-export const appChatsKeptOf = config => (typeof config?.project === 'string' && config.project !== '' ? localFile(config, APP_CHATS_KEPT) : null)
+export const appChatsKeptOf = config => (typeof config?.project === 'string' && config.project !== '' ? localFile(config, appChatsKeptName()) : null)
 
 export async function readSources(config, readFolders, now = Date.now(), readBranches = async () => null, readWork = async () => undefined, readAccount = async () => null) {
   // B1273: the Claude app's account and the board's (src/appAccount.mjs): the board's chats are read in the board's account.

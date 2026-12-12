@@ -51,7 +51,7 @@ import { DROP_ROUTE_WHY, dropAskOfItem } from './dropAsk.mjs'
 import { standardOf } from './standard.mjs'
 import { RECAP_AT_WORK } from './waitsOn.mjs'
 import { UNDER_WAY_STATES } from '../recapRound.mjs'
-import { routedToOf, saysOf } from './reportLines.mjs'
+import { TOOK_ADVICE, routedToOf, saysOf } from './reportLines.mjs'
 
 // A look the partner handed over, or a worker's look with pictures or a Play link, that Autopilot keeps for the recap (src/work/keptLook.mjs): its
 // Route lines and its test.
@@ -65,8 +65,8 @@ export const ROUTED_AWAY = ['partner', 'advice', 'recap', 'main', 'asker']
 /** The settings panel's line under Autopilot, as the person agreed it (2026-10-31). */
 export const AUTOPILOT_ON_WORDS = 'The work runs until a goal is ready. You are asked when a goal starts, when it is ready, and for what no chat can do. Everything else is decided for you, with Undo.'
 export const AUTOPILOT_OFF_WORDS = 'Questions come to you as before.'
-/** The History line (and the daily note's why) of an answer the board took from the advice. */
-export const TOOK_ADVICE = 'autopilot: took the advice'
+/** The History line (and the daily note's why) of an answer the board took from the advice: reportLines.mjs `TOOK_ADVICE` (B1885: there, so refineGate.mjs reads it with no import cycle). */
+export { TOOK_ADVICE }
 /** The board's word to the main chat for an ask routed to it. */
 export const mainAskWords = id => `autopilot: do ${id} if a chat can, else escalate it with one line why`
 /** The feedback a refine question without advice goes back to the Advisor with, once per step. */

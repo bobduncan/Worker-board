@@ -11,7 +11,7 @@
 
 import { isRefined, refinedAt, refinedKey, refineStateOf } from './backlog.mjs'
 import { refineWords } from './say.mjs'
-import { isRoundWritten, moveOf, roundOf } from './work/reportLines.mjs'
+import { TOOK_ADVICE, isRoundWritten, moveOf, roundOf, saysOf } from './work/reportLines.mjs'
 
 export { isRefined, refineStateOf } from './backlog.mjs'
 
@@ -48,6 +48,13 @@ export function firstLook(kept, state) {
 
 /** A word that did not arrive. B1659: one that was dropped too (its step moved on, a newer word took its place), so it goes again. */
 const isGone = message => message.state === 'failed' || message.state === 'expired' || message.state === 'dropped'
+/**
+ * B1885 (B1687's remark 8): a board word the sweep dropped while it waited because its round was written since (outboxSweep.mjs, mark
+ * `written`, kept on file): it did its job without being typed, so it is no failed try (`refineStop`) and starts no RETRY_MS
+ * (`needsRefine`): a round left open after it gets its one word after B1691's wait, as any round. Failing would look like: a round left
+ * open after such a drop waits 15 minutes for its word, or none after three of them.
+ */
+export const isWrittenDrop = message => message.state === 'dropped' && message.written === true
 
 const MIN = 60_000
 /**
@@ -123,7 +130,9 @@ export function justWrittenUntil(step) {
   const written = history.findLastIndex(isRound)
   const at = written < 0 ? null : msOf(history[written])
   if (at === null) return null
-  if (history.slice(written + 1).some(one => ANSWERED.test(one) || isReturned(one))) return null
+  // B1885 (B1687's remark 9): an answer by Autopilot's advice ("autopilot: took the advice", reportLines.mjs TOOK_ADVICE, by any writer)
+  // after the round ends the wait too, so the gate's word goes at once when Autopilot's own word did not. ANSWERED stays the person's.
+  if (history.slice(written + 1).some(one => ANSWERED.test(one) || isReturned(one) || saysOf(full(one), TOOK_ADVICE))) return null
   if (closedTimes(step).some(closed => closed > at)) return null
   return endOfMinute(at) + JUST_WRITTEN_MS
 }
@@ -167,7 +176,7 @@ function hasNewAnswer(step) {
 export function refineStop(step, outbox) {
   const since = countsFrom(step)
   const counts = message => (Number.isFinite(message.countsFrom) ? message.countsFrom >= since : message.at > since)
-  const board = (outbox ?? []).filter(message => message.command === 'refine' && message.about === step.id && message.board === true && counts(message))
+  const board = (outbox ?? []).filter(message => message.command === 'refine' && message.about === step.id && message.board === true && !isWrittenDrop(message) && counts(message))
   if (board.filter(isGone).length < BOARD_TRIES && board.filter(message => !isGone(message)).length < BOARD_TRIES) return null
   return { rounds: board.length, at: Math.max(...board.map(message => message.at)) }
 }
@@ -193,7 +202,8 @@ function needsRefine(step, outbox, now, again = Infinity) {
   if (!isForAdvisor(step) || isJustWritten(step, now)) return false
   const asks = outbox.filter(message => message.command === 'refine' && message.about === step.id)
   if (refineStop(step, outbox) !== null) return false
-  const last = asks.at(-1)
+  // B1885: a word dropped as its round was written starts no RETRY_MS (`isWrittenDrop`).
+  const last = asks.filter(message => !isWrittenDrop(message)).at(-1)
   if (last !== undefined && isGone(last) && now - last.at < RETRY_MS) return false
   const key = refinedKey(refined)
   const written = refinedAt(refined)

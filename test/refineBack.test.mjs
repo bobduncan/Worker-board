@@ -18,16 +18,16 @@ import test from 'node:test'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { refinedKey } from '../src/backlog.mjs'
 import { parseConfig } from '../src/config.mjs'
-import { JUST_WRITTEN_MS, justWrittenUntil, refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
+import { JUST_WRITTEN_MS, isWrittenDrop, justWrittenUntil, refineQueue, refineStop, refineWhenDue } from '../src/refineGate.mjs'
 import { checkSay } from '../src/say.mjs'
 import { buildState } from '../src/state.mjs'
-import { memoryStore } from '../src/store.mjs'
+import { fileStore, memoryStore } from '../src/store.mjs'
 import { workApi } from '../src/work/api.mjs'
 import { DEFAULT_FLOW } from '../src/work/flow.mjs'
 import { lineFileOf, readLine } from '../src/work/goliveLine.mjs'
 import { giveBackWords } from '../src/work/holderTimers.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
-import { takeFor, whyClosed } from '../src/work/outboxSweep.mjs'
+import { sweepOutbox, takeFor, whyClosed } from '../src/work/outboxSweep.mjs'
 import { refinedOfItem, refineWaitOf } from '../src/work/refineWait.mjs'
 import { readStore, share, writeStore } from '../src/work/store.mjs'
 import { storeFromText } from '../src/work/read.mjs'
@@ -1027,4 +1027,257 @@ test('rounds that were made ready use up none of the three tries', () => garden(
   toSecond(g, 0)
   await g.open(id)
   assert.deepEqual(await leftOpen(g), [[id, 360]])
+}))
+
+
+// B1885 (B1687's remark 9): Autopilot's "took the advice" after a round ends B1691's wait, as the person's answer does; ANSWERED stays the
+// person's own. What failing looks like: the gate's word 5 minutes after Autopilot answered, when Autopilot's own word did not go.
+/** A new step whose round 1 asks an advised question; Autopilot takes the advice `after` the round. Seconds from the round to each word. */
+async function advised(g, { after = 70 * SEC, ownWord = false } = {}) {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  g.typed(await g.look())
+  toSecond(g, 5)
+  const from = g.now
+  await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+  g.pass(after)
+  const pass = await g.do('server', { action: 'autopilot', on: true })
+  assert.deepEqual(pass.refines.map(one => [one.step, one.back]), [[id, false]], 'Autopilot took the advice')
+  assert.ok((await g.item(id)).sections.get('History').some(one => /server: autopilot: took the advice: Q\d+$/.test(one)))
+  // Its own refine word, as the board types it after the pass (when it goes).
+  if (ownWord) g.outbox.push({ id: `own-${id}`, command: 'refine', about: id, to: 'Advisor', at: g.now, state: 'delivered', takenAt: g.now, deliveredAt: g.now, round: 2, text: 'refine step' })
+  const words = []
+  while (g.now - from < 20 * MIN) {
+    const word = await g.lookTyped()
+    if (word !== null) words.push(Math.round((g.now - from) / SEC))
+    g.pass(10 * SEC)
+  }
+  return { id, words, all: g.outbox.filter(one => one.command === 'refine' && one.about === id && one.round !== 1) }
+}
+
+test('B1885: Autopilot takes the advice 70 s after the round and its own word does not go: the gate\'s word goes at once, once', () => garden(async g => {
+  const { words } = await advised(g)
+  assert.deepEqual(words, [70], 'at once after the answer, not after the 5 minutes')
+}))
+
+test('B1885: Autopilot takes the advice and its own word goes: one word in all', () => garden(async g => {
+  const { words, all } = await advised(g, { ownWord: true })
+  assert.deepEqual(words, [], 'the gate sends none beside it')
+  assert.equal(all.length, 1)
+}))
+
+test('B1885: a "took the advice" line from before the round ends no wait; a send-back is not this rule', () => {
+  const until = (...history) => justWrittenUntil({ refined: {}, item: { history } })
+  const end = at => Date.parse(at) + MIN - 1 + JUST_WRITTEN_MS
+  assert.equal(until('2026-11-30 09:00 server: autopilot: took the advice: Q1', '2026-11-30 09:05 Advisor: refined, round 2'), end('2026-11-30T09:05'), 'an older one holds the wait')
+  assert.equal(until('2026-11-30 09:05 Advisor: refined, round 2', '2026-11-30 09:06 server: autopilot: took the advice: Q1'), null, 'a later one ends it')
+  assert.equal(until('2026-11-30 09:05 Advisor: refined, round 2', '2026-11-30 09:06 Worker 1: checkpoint · autopilot: took the advice: Q1'), end('2026-11-30T09:05'), 'only the line\'s own words')
+  // The cap of three board words counts from the person's answers only: Autopilot's advice is none of them (ANSWERED unchanged).
+  const step = { id: 'B9', refined: {}, item: { history: ['2026-11-30 09:00 Advisor: refined, round 1', '2026-11-30 11:00 server: autopilot: took the advice: Q1'] } }
+  const board = [1, 2, 3].map(n => ({ command: 'refine', about: 'B9', board: true, at: Date.parse('2026-11-30T09:00') + n * 20 * MIN, state: 'delivered', takenAt: 1 }))
+  assert.notEqual(refineStop(step, board), null, 'still stopped after Autopilot\'s advice')
+})
+
+// B1885 (B1687's remark 2; B1659's review 4 and 8): the person's own Refine says "Done: refined" only once a round was written or made
+// ready after their word, by the count of those lines in the step's History that the word keeps (`roundsBefore`). The block's key also
+// changes with an ask that opens, is answered or withdrawn, and with an answer to the refine's own question. What failing looks like:
+// "Done: refined" on the person's Refine line with no new "refined, round N" or "refined is ready" line after their click.
+const { refineDone } = await import('../src/waitLine.mjs')
+const DONE_CASES = {
+  'an ask opens': [false, async (g, id) => { await g.ask('Lead', id) }],
+  'an ask opens and is withdrawn': [false, async (g, id) => { const ask = await g.ask('Lead', id); await g.do('Lead', { action: 'withdraw', id: ask, why: 'not needed' }) }],
+  'an ask opens and is answered': [false, async (g, id) => { const ask = await g.ask('Lead', id); await g.do('person', { action: 'answer', id: ask, text: 'B Thick' }) }],
+  'a question of the refine itself is answered': [false, async (g, id, q) => { await g.do('person', { action: 'answer', id: q, text: 'yes' }) }],
+  'refined makes the open round ready': [true, async (g, id) => { await g.ready(id) }],
+  'a new round is written': [true, async (g, id) => { await g.open(id) }],
+}
+/** A ready step with an open round (or one whose question waits), then the person's Refine through the real check: the step's id, its question, the word. */
+async function personsRefine(g, name) {
+  const id = await g.make()
+  let q = null
+  if (name.startsWith('a question')) {
+    await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+    q = newestAsk((await g.read()).items, id)
+  } else if (!name.startsWith('a new round')) await g.open(id)
+  g.pass(10 * MIN)
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  assert.equal(said.ok, true, said.why)
+  return { id, q, word: { ...said.message, id: 'w-mine', at: g.now, state: 'delivered', deliveredAt: g.now } }
+}
+/** The board's saving pass: the first "Done" it sees is kept on the word (`doneAt`), as the server keeps it. */
+const savingPass = async (g, word, id) => {
+  const done = refineDone(word, await g.step(id))
+  if (done !== null && word.doneAt === undefined) word.doneAt = done.at
+  return done
+}
+for (const [name, [isDone, act]] of Object.entries(DONE_CASES)) {
+  for (const saving of [false, true]) {
+    test(`B1885: the person's Refine, then ${name}${saving ? ', with a saving pass in between' : ''}: ${isDone ? 'Done' : 'not done'}`, () => garden(async g => {
+      const { id, q, word } = await personsRefine(g, name)
+      assert.equal(Number.isInteger(word.roundsBefore), true, 'the word keeps the count')
+      if (saving) assert.equal(await savingPass(g, word, id), null, 'nothing new yet')
+      g.pass(2 * MIN)
+      await act(g, id, q)
+      if (saving) await savingPass(g, word, id)
+      assert.equal(refineDone(word, await g.step(id))?.words ?? 'not done', isDone ? 'refined' : 'not done')
+      assert.equal(word.doneAt !== undefined, saving && isDone, 'kept only once a round was written')
+    }))
+  }
+}
+
+test('B1885: refine and refined in the click\'s own minute count only when written after it; a copy of the word keeps the count', () => garden(async g => {
+  const id = await g.make()
+  toSecond(g, 10)
+  await g.open(id)
+  g.pass(20 * SEC)
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  const word = { ...said.message, id: 'w-mine', at: g.now, state: 'delivered' }
+  assert.equal(refineDone(word, await g.step(id)), null, 'the round written before the click, in its minute, is none of it')
+  // A retry of a word the chat could not type is a copy made by the store (retryFailed): the count goes with it.
+  const outbox = memoryStore()
+  await outbox.say({ ...word, state: 'waiting' })
+  const keep = { messageMs: 1e12, answerMs: 1e12, pause: null }
+  await outbox.take('Advisor', g.now, keep)
+  await outbox.settle('Advisor', { failed: ['w-mine'], why: { 'w-mine': 'busy' } }, g.now, { newId: () => 'x' })
+  assert.deepEqual(await outbox.retryFailed(g.now + HOUR, keep, { newId: () => 'w-copy' }), ['w-copy'])
+  const copy = outbox.outbox().find(one => one.id === 'w-copy')
+  assert.equal(copy.roundsBefore, word.roundsBefore)
+  g.pass(20 * SEC)
+  await g.ready(id)
+  for (const one of [word, copy]) assert.equal(refineDone(one, await g.step(id))?.words, 'refined', `${one.id}: made ready after the click, in its minute`)
+}))
+
+test('B1885: a word from before this change (no count) is judged as before: the block\'s key decides', () => garden(async g => {
+  const { id, word } = await personsRefine(g, 'an ask opens')
+  const { roundsBefore, ...old } = word
+  g.pass(2 * MIN)
+  await g.ask('Lead', id)
+  assert.equal(refineDone(old, await g.step(id))?.words, 'refined', 'as before: the key changed')
+  assert.equal(refineDone(word, await g.step(id)), null)
+}))
+
+// B1885 (B1687's remark 8): a board refine word still waiting once its round was written since is dropped by the sweep, marked
+// `written`; it is no try and starts no RETRY_MS. What failing looks like: two words for one round left open, a round left open whose
+// word comes after 15 minutes, or a round that gets none after three such drops.
+async function sweepWords(g) {
+  const store = await g.read()
+  for (const word of g.outbox.filter(one => one.state === 'waiting')) {
+    const closed = whyClosed(word, { all: g.outbox, items: store.items, runs: new Map(), goals: [], now: g.now, keep: 10 * MIN, closing: new Map(), prefix: 'Garden - ' })
+    if (closed !== null) Object.assign(word, closed, { closedAt: g.now })
+  }
+}
+/** Looks every 10 s for `ms`, the sweep before each; from `takeAt` s on the Advisor takes all that waits. Seconds from the start of each word. */
+async function playSweep(g, ms, takeAt, events = {}) {
+  const from = g.now
+  while (g.now - from < ms) {
+    const s = Math.round((g.now - from) / SEC)
+    if (events[s] !== undefined) await events[s]()
+    await sweepWords(g)
+    await g.look()
+    if (s >= takeAt) for (const word of g.outbox.filter(one => one.state === 'waiting')) g.typed(word)
+    g.pass(10 * SEC)
+  }
+  return g.outbox.map(one => ({ at: Math.round((one.at - from) / SEC), state: one.state, written: one.written === true }))
+}
+const freshNew = async g => {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  g.now = Math.ceil(g.now / MIN) * MIN + SEC
+  return id
+}
+for (const take of [60, 270]) {
+  test(`B1885: the round written at 30 s while its word waits, left open, taken from ${take} s: one word typed, at 6 minutes`, () => garden(async g => {
+    const id = await freshNew(g)
+    const words = await playSweep(g, 60 * MIN, take, { 30: () => g.open(id) })
+    assert.deepEqual(words, [{ at: 0, state: 'dropped', written: true }, { at: 360, state: 'delivered', written: false }])
+  }))
+}
+
+test('B1885: the round written and made ready while its word waits: the word goes, and none after it', () => garden(async g => {
+  const id = await freshNew(g)
+  const words = await playSweep(g, 60 * MIN, 99999, { 30: () => g.open(id), 50: () => g.ready(id) })
+  assert.deepEqual(words, [{ at: 0, state: 'dropped', written: true }])
+}))
+
+test('B1885: five rounds left open, none taken: each round gets its word, and the board never stops on them', () => garden(async g => {
+  const id = await freshNew(g)
+  const events = {}
+  for (let n = 0; n < 5; n += 1) events[30 + n * 1800] = () => g.open(id)
+  const words = await playSweep(g, 5 * 30 * MIN, 99999, events)
+  for (let n = 0; n < 5; n += 1) assert.ok(words.some(one => one.at > 30 + n * 1800 && one.at <= 30 + n * 1800 + 7 * 60), `round ${n + 1} got its word`)
+  assert.equal(refineStop(await g.step(id), g.outbox), null)
+  assert.deepEqual(words.map(one => one.written), [true, true, true, true, true, false], 'the first word and each round\'s, but the last, dropped as a round was written')
+}))
+
+for (const end of ['withdrawn', 'left open']) {
+  test(`B1885: a block is there, its word waits, an ask comes and is ${end}: ${end === 'withdrawn' ? 'one new word at once' : 'none'}`, () => garden(async g => {
+    const id = await freshNew(g)
+    await g.open(id)
+    g.pass(6 * MIN)
+    let ask
+    const events = { 30: async () => { ask = await g.ask('Lead', id) } }
+    if (end === 'withdrawn') events[300] = () => g.do('Lead', { action: 'withdraw', id: ask, why: 'not needed' })
+    const words = await playSweep(g, 60 * MIN, 99999, events)
+    const after = words.filter(one => one.at >= 300)
+    assert.deepEqual(after.map(one => one.at), end === 'withdrawn' ? [300] : [])
+  }))
+}
+
+test('B1885: the person\'s own Refine is never dropped as written; a board word whose block is not written stays', () => garden(async g => {
+  const id = await g.make()
+  g.pass(10 * MIN)
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  const mine = { ...said.message, id: 'w-mine', at: g.now, state: 'waiting' }
+  g.outbox.push(mine)
+  g.pass(MIN)
+  await g.open(id)
+  await sweepWords(g)
+  assert.equal(mine.state, 'waiting', 'the person\'s word stays')
+  const other = await freshNew(g)
+  const word = await g.look()
+  assert.equal(word?.about, other)
+  g.pass(MIN)
+  await sweepWords(g)
+  assert.equal(word.state, 'waiting', 'nothing written: it stays')
+}))
+
+test('B1885: the sweep writes the mark, and a board restart reads it: still no try and no wait', async t => {
+  const outDir = await mkdtemp(join(tmpdir(), 'refine-written-'))
+  t.after(() => rm(outDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }))
+  await garden(async g => {
+    const id = await freshNew(g)
+    const outbox = await fileStore(outDir, g.now)
+    const word = await g.look()
+    await outbox.say({ ...word })
+    g.pass(30 * SEC)
+    await g.open(id)
+    const closed = await sweepOutbox({ dir: g.dir, outbox, state: {}, now: g.now, keep: { messageMs: 1e12, answerMs: 1e12, pause: null }, fs: files })
+    assert.deepEqual(closed.map(one => [one.id, one.state, one.written]), [[word.id, 'dropped', true]])
+    const again = (await fileStore(outDir, g.now)).outbox().find(one => one.id === word.id)
+    assert.deepEqual([again.state, again.written], ['dropped', true], 'kept on file')
+    assert.equal(isWrittenDrop(again), true)
+  })
+})
+
+// B1885 (chat 1's review, 1): refineGate.mjs reads TOOK_ADVICE from reportLines.mjs, never autopilot.mjs: that import closed refineGate →
+// autopilot → recapRound → stepStatus → refineGate, and an entry that loads recapRound or stepStatus first threw at autopilot.mjs's top level.
+test('B1885: every module of that circle loads first in a fresh process', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const root = new URL('..', import.meta.url)
+  for (const file of ['src/recapRound.mjs', 'src/stepStatus.mjs', 'src/refineGate.mjs', 'src/work/autopilot.mjs']) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(new URL(file, root).href)})`], { encoding: 'utf8', windowsHide: true, env, timeout: 60_000 })
+    assert.equal(run.status, 0, `${file} first: ${run.stderr.split('\n').find(line => /Error/.test(line)) ?? run.stderr.slice(0, 300)}`)
+  }
+})
+
+test('B1885: a round written by hand, with no History line of the refine call, is Done by its round number; an ask that opens beside it is not', () => garden(async g => {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  const word = { ...said.message, id: 'w-mine', at: g.now, state: 'delivered' }
+  g.pass(2 * MIN)
+  await g.ask('Lead', id)
+  assert.equal(refineDone(word, await g.step(id)), null, 'an ask alone is no round')
+  const at = new Date(g.now + MIN)
+  const stampOf = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  await g.byHand(id, text => text.replace('## History', `## Refined\n  Refined (round 1, by Advisor, ${stampOf(at)}):\n  Summary: A lamp by the pond.\n  Size: about 1 hour\n\n## History`))
+  assert.equal(refineDone(word, await g.step(id))?.words, 'refined', 'its round number reached the round asked for')
 }))

@@ -16,7 +16,7 @@
 //
 // PURE: the facts are passed in.
 
-/** How long a shutdown waits for the chats to end their turns before it stops the board anyway. */
+/** How long a shutdown waits for the chats to end their turns and their background work before it stops the board anyway (B1886). */
 export const SHUTDOWN_WAIT_MS = 5 * 60_000
 
 /** The flags of start-board.mjs that are the person's own start: they start a board although a held stop sign is there. */
@@ -52,12 +52,27 @@ export function shutdownView(shutdown) {
  * passed since it was asked. B1612: such a command holds no Safe, but its end starts a turn, which hears of the pause only while
  * the board runs.
  */
-export function isShutdownDue({ shutdown, pause, now }) {
-  if (shutdown === null || shutdown === undefined || !Number.isFinite(shutdown.at)) return false
-  if (shutdown.isNow === true) return true
+export function isShutdownDue(facts) {
+  return shutdownReason(facts) !== null
+}
+
+/**
+ * B1886 (chat 1's review): why the board ends now, by isShutdownDue's own rule: 'now' (asked at once), 'safe' (the pause is safe and
+ * no chat's background command runs), 'timeout' (SHUTDOWN_WAIT_MS passed, whatever still runs), or null (not yet). The log line says it.
+ */
+export function shutdownReason({ shutdown, pause, now }) {
+  if (shutdown === null || shutdown === undefined || !Number.isFinite(shutdown.at)) return null
+  if (shutdown.isNow === true) return 'now'
   const hasCommand = (pause?.chats ?? []).some(one => one.background === 'command')
-  if (pause?.state === 'pausing' && pause.isSafe === true && !hasCommand) return true
-  return now - shutdown.at >= SHUTDOWN_WAIT_MS
+  if (pause?.state === 'pausing' && pause.isSafe === true && !hasCommand) return 'safe'
+  return now - shutdown.at >= SHUTDOWN_WAIT_MS ? 'timeout' : null
+}
+
+/** The log line's reason in words, for each of shutdownReason's answers. */
+export const SHUTDOWN_REASON_WORDS = {
+  now: 'at once, on the person\'s word',
+  safe: 'every chat ended its turn and its background work',
+  timeout: 'the wait for the chats ended',
 }
 
 /** The stop sign a shutdown writes: the person's (`by: 'command'`, so it holds), named a shutdown, with the start it belongs to. */

@@ -4,6 +4,7 @@
 
 import { isMarkOnly } from './history.mjs'
 import { refinedKey } from './backlog.mjs'
+import { roundsWrittenOf } from './work/reportLines.mjs'
 import { doneWhenText } from './goals.mjs'
 import { blockTitlesFor, brainstormFixWords, brainstormStrandedWords, leftOutKey } from './brainstorm.mjs'
 export { brainstormFixWords, brainstormStrandedWords }
@@ -337,7 +338,8 @@ function refineCheck(body, state) {
   if (step.refineAsk?.isOpen === true) return refuse(409, 'The Advisor is refining this step already.')
   // B285: the ask remembers the block it is about, so a block that changed since answers it (state.mjs `refineAsk`).
   // T22 wave 2: Autopilot's refine (server.mjs `autopilotNow`) is no action of the person's: it carries no wait line (`isAuto`).
-  return { ok: true, message: { ...refineWords(body.to, step, (step.refined?.round ?? 0) + 1), before: refinedKey(step.refined), ...(body.isAuto === true ? { isAuto: true } : {}) } }
+  // B1885 (B1687's remark 2): and how many rounds its History says were written or made ready, so its line says "Done" only for a new one.
+  return { ok: true, message: { ...refineWords(body.to, step, (step.refined?.round ?? 0) + 1), before: refinedKey(step.refined), roundsBefore: roundsWrittenOf(step.item?.history), ...(body.isAuto === true ? { isAuto: true } : {}) } }
 }
 
 /**

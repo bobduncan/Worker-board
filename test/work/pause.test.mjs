@@ -435,6 +435,24 @@ test('B1612: what runs is believed only from the chat\'s current word; from an o
   assert.deepEqual(told({ report: { ...report, agents: true, at: NOW - 4 * MIN } }), UNTOLD)
 })
 
+// B1885 (B1650's remark 6): a report dated ahead of now (the PC's clock set back) is believed only up to unknownAfterMs ahead.
+test('B1885: a report dated in the future counts up to unknownAfterMs ahead; past that it is unknown and holds Safe', () => {
+  const since = NOW - 30 * MIN
+  const report = { state: 'idle', since, background: true, agents: false, at: NOW }
+  const told = at => {
+    const facts = pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes: [idleSince('Worker 1', since, { report: { ...report, at } })], now: NOW, unknownAfterMs: 30_000 })
+    return [stateIn(facts)['Worker 1'], facts.isSafe]
+  }
+  const COUNTS = ['still (command)', true]
+  const UNTOLD = ['background (unknown)', false]
+  assert.deepEqual(told(NOW + 5_000), COUNTS, 'a few seconds ahead (a report newer than the build\'s now)')
+  assert.deepEqual(told(NOW + 30_000), COUNTS, 'exactly at the limit ahead')
+  assert.deepEqual(told(NOW + 30_001), UNTOLD, '1 ms past the limit ahead')
+  assert.deepEqual(told(NOW + 60 * MIN), UNTOLD, 'an hour ahead')
+  assert.deepEqual(told(NOW - 30_000), COUNTS, 'exactly at the limit behind')
+  assert.deepEqual(told(NOW - 30_001), UNTOLD, '1 ms past the limit behind')
+})
+
 test('B1612: a go-live that runs holds Safe, whatever the chats do, and is named; without one the same chats are safe', () => {
   const lanes = [idleSince('Worker 1', NOW - 30 * MIN)]
   const facts = goLive => pauseFacts({ pause: { state: 'pausing', since: NOW }, items: new Map(), lanes, goLive, now: NOW, unknownAfterMs: 30_000 })

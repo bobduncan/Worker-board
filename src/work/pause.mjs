@@ -203,10 +203,15 @@ const isHeardNow = lane => lane.asleep !== true && !Number.isFinite(lane.report?
  * board does not hear that turn from a lane it cannot read (its link gone, or silent), from a report kept from before its start
  * (`isHeardNow`), or where the lane stands as it was over an old report (no chat is heard, B736; a limit's pause): that one is
  * told by the report's own age, `unknownAfterMs` at most. Without `now` or `unknownAfterMs` the age is not known.
+ * B1885 (B1650's remark 6): a report dated more than `unknownAfterMs` AHEAD of now is not believed either (the board stamps that time
+ * itself, so the PC's clock was set back): it reads `unknown` and holds Safe. One a little newer than `now` still counts: a report that
+ * comes in while the state is built on the loop (its thread failed) is newer than that build's now. Failing would look like: Pause all
+ * says Safe while a chat's helper still runs, after the PC's clock went back.
  */
 const backgroundKindOf = (lane, { now, unknownAfterMs }) => {
   if (isStill(lane) || lane.asleep === true || !hasBackground(lane)) return null
-  const isCurrent = lane.state !== 'unknown' && isHeardNow(lane) && Number.isFinite(now) && now - lane.report?.at <= unknownAfterMs
+  const age = now - lane.report?.at
+  const isCurrent = lane.state !== 'unknown' && isHeardNow(lane) && Number.isFinite(now) && age <= unknownAfterMs && -age <= unknownAfterMs
   if (!isCurrent || typeof lane.report.agents !== 'boolean') return 'unknown'
   return lane.report.agents ? 'agent' : 'command'
 }

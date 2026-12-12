@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 
-import { listRetros, mayRun, oneLineOf, readRetro, retroWords, RUN_STALE_MS, runView } from '../src/retro.mjs'
+import { listRetros, mayRun, oneLineOf, readRetro, retroWords, RUN_STALE_MS, runView, strandedWord } from '../src/retro.mjs'
 import { retroFolderOf } from '../src/projectPaths.mjs'
 
 /** A page in its shape since 2026-11-27: "In short" first (three lines), no "In one line". */
@@ -130,9 +130,52 @@ test('retro: the server asks once: the button\'s route is a page route under the
   assert.ok(run.indexOf('if (!mayRun(now.run)) return { ok: false, status: 409') > 0)
   assert.ok(run.indexOf('if (!mayRun(now.run))') < run.indexOf('await store.say(message)'), 'the refusal comes before the word')
   assert.ok(run.indexOf('await store.say(message)') < run.indexOf('await writeAtomic(RETRO_RUN'))
+  // B1886: the stranded word is looked for before a word is made, and a found one is never said again.
+  assert.ok(run.indexOf('strandedWord({') > 0 && run.indexOf('strandedWord({') < run.indexOf('await store.say(message)'))
+  assert.match(run, /if \(stranded === null\) await store\.say\(message\)/)
+  assert.match(run, /to: message\.to, wordId: message\.id/, 'the run file names the word\'s own receiver, not the current Main')
   assert.match(server, /if \(pathname === '\/api\/retro-page'\) \{[^]*?retroPage\(searchParams\.get\('date'\) \?\? ''\)/)
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8')
   assert.match(html, /data-tab="spending">Spending<\/button>\s*<button class="tab" type="button" data-tab="retro">Retrospective<\/button>/)
+})
+
+test('retro, B1886: a press whose run file cannot be written leaves a word; the next press carries on with it and sends no second one', () => {
+  const HOUR = 3_600_000
+  const T0 = Date.UTC(2026, 11, 12, 9)
+  // The route's steps as server.mjs retroRun has them: the stranded word first, else a new word; the run file may fail after the word.
+  const press = (world, now) => {
+    const run = world.file === null ? null : { requestedAt: world.file.requestedAt, to: 'Main', wordId: world.file.wordId, takenAt: world.outbox.find(one => one.id === world.file.wordId)?.takenAt }
+    if (!mayRun(runView({ run, pages: world.pages, outbox: world.outbox, now }))) return 'refused'
+    const stranded = strandedWord({ outbox: world.outbox, pages: world.pages, now })
+    const word = stranded ?? { id: `w${world.outbox.length}`, at: now, command: 'retro-run', to: 'Main', state: 'waiting' }
+    if (stranded === null) world.outbox.push(word)
+    if (world.fails > 0) { world.fails -= 1; throw new Error('retro-run.json cannot be written') }
+    world.file = { requestedAt: word.at, wordId: word.id }
+    return 'asked'
+  }
+  const world = { outbox: [], pages: [], file: null, fails: 2 }
+  assert.throws(() => press(world, T0))
+  assert.throws(() => press(world, T0 + 1_000))
+  assert.equal(press(world, T0 + 2_000), 'asked')
+  assert.equal(world.outbox.length, 1, 'three presses, one word')
+  assert.equal(world.file.wordId, world.outbox[0].id)
+  assert.equal(world.file.requestedAt, T0, 'the file carries the word\'s own time, not the time of the press')
+  assert.equal(press(world, T0 + 3_000), 'refused', 'and the button now reads asked for')
+  // The main chat took it in between: the word is running, the file is still written for it.
+  const taken = { outbox: [], pages: [], file: null, fails: 1 }
+  assert.throws(() => press(taken, T0))
+  taken.outbox[0].state = 'taken'
+  taken.outbox[0].takenAt = T0 + 5_000
+  assert.equal(press(taken, T0 + 10_000), 'asked')
+  assert.equal(taken.outbox.length, 1)
+  assert.equal(runView({ run: { requestedAt: taken.file.requestedAt, to: 'Main', wordId: taken.file.wordId, takenAt: T0 + 5_000 }, outbox: taken.outbox, now: T0 + 10_000 }).state, 'running')
+  // A new word goes when a page was written since, or the word was dropped or failed, or is too old.
+  const gone = state => ({ outbox: [{ id: 'old', at: T0, command: 'retro-run', to: 'Main', state, takenAt: state === 'taken' ? T0 + 1_000 : undefined }], pages: [], file: null, fails: 0 })
+  for (const state of ['dropped', 'failed', 'refused']) assert.equal(strandedWord({ outbox: gone(state).outbox, now: T0 + 1_000 }), null, state)
+  assert.equal(strandedWord({ outbox: gone('taken').outbox, now: T0 + 1_000 + RUN_STALE_MS + 1 }), null, 'too old')
+  assert.equal(strandedWord({ outbox: gone('waiting').outbox, pages: [{ at: T0 + HOUR }], now: T0 + 2 * HOUR }), null, 'a page was written since')
+  assert.equal(strandedWord({ outbox: gone('waiting').outbox, pages: [{ at: T0 - HOUR }], now: T0 + 2 * HOUR })?.id, 'old', 'an older page ends nothing')
+  assert.equal(strandedWord({ outbox: [{ id: 'x', at: T0, command: 'say', state: 'waiting' }], now: T0 }), null, 'only its own word counts')
 })
 
 test('retro page: a cell marked [+] is better, [-] worse, and the mark is not shown; a cell without one stays plain', async () => {
