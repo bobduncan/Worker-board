@@ -1,16 +1,16 @@
 {
   "entries": [
     {
-      "file": "test/listNotRunning.test.mjs",
-      "hash": "c66063e6c3b519260e9f975e13285190b52a6b06b965c5dcb7dae6fced55093e",
-      "wallS": 63.3,
-      "cpuS": 21.4,
-      "threads": 0.338,
-      "measured": "2026-12-09",
-      "measuredAt": "2026-12-09T18:02:26.699Z",
+      "file": "test/nextKeptBoard.test.mjs",
+      "hash": "38ee6da4f0e147681e472467393a197252f0b660904afd2a4080f2cd536d0876",
+      "wallS": 24.3,
+      "cpuS": 1.8,
+      "threads": 0.075,
+      "measured": "2026-12-12",
+      "measuredAt": "2026-12-12T05:13:00.817Z",
       "band": [
-        61.6,
-        66.2
+        25,
+        28.4
       ]
     },
     {
@@ -40,29 +40,42 @@
       ]
     },
     {
-      "file": "test/reportedBackgroundBoard.test.mjs",
-      "hash": "7a4b2155951df83475027f3f654d481801e477b3a00712555aec00463331550e",
-      "wallS": 61.1,
-      "cpuS": 15.2,
-      "threads": 0.249,
-      "measured": "2026-12-10",
-      "measuredAt": "2026-12-10T01:54:57.905Z",
+      "file": "test/sideWordBoard.test.mjs",
+      "hash": "76b248c3b33175334ac0815ae4dfbfa37a72bcafd37666b8f0a034746a2ee088",
+      "wallS": 44.5,
+      "cpuS": 11.6,
+      "threads": 0.26,
+      "measured": "2026-12-12",
+      "measuredAt": "2026-12-12T05:13:00.817Z",
       "band": [
-        61.8,
-        66.6
+        45,
+        49.5
       ]
     },
     {
-      "file": "test/shutdownBoard.test.mjs",
-      "hash": "e548210dcab486befc8151c43f45189d3ccda9e831b84df34f599a44aebffc7f",
-      "wallS": 61.1,
-      "cpuS": 9.2,
-      "threads": 0.151,
-      "measured": "2026-12-10",
-      "measuredAt": "2026-12-10T01:54:57.905Z",
+      "file": "test/startupCheckLive.test.mjs",
+      "hash": "a5651264e978db0679d9033a6bbd1b98baba24d0f457e8ec10bc19d24412b6d5",
+      "wallS": 24.2,
+      "cpuS": 10.6,
+      "threads": 0.438,
+      "measured": "2026-12-12",
+      "measuredAt": "2026-12-12T05:13:00.817Z",
       "band": [
-        61.5,
-        65.6
+        24.6,
+        26.7
+      ]
+    },
+    {
+      "file": "test/whoamiBoard.test.mjs",
+      "hash": "f0c504327605ce3df67207f9fe8b0e3f95406d73b24a0d9204f806367e58d4d0",
+      "wallS": 33.8,
+      "cpuS": 13.2,
+      "threads": 0.39,
+      "measured": "2026-12-12",
+      "measuredAt": "2026-12-12T05:13:00.817Z",
+      "band": [
+        33.7,
+        36.5
       ]
     }
   ]
