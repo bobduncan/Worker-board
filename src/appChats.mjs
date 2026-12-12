@@ -306,6 +306,11 @@ export const PARSE_VERSION = createHash('sha256').update(PARSE_PARTS.map(String)
  */
 export const appChatsKeptName = (version = PARSE_VERSION) => APP_CHATS_KEPT.replace(/\.json$/, `.${version}.json`)
 export const KEPT_SWEEP_MS = 7 * 24 * 60 * 60_000
+/** The one name of before beside `file` (its versioned name), or null for a name without a version. */
+const unversionedOf = file => {
+  const own = /^(.*)\.([0-9a-f]{16})\.json$/.exec(file.split(/[\\/]/).at(-1))
+  return own === null ? null : join(dirname(file), `${own[1]}.json`)
+}
 /** The kept files of other parse versions beside `file` (its versioned name), and the old unversioned one; `[]` for a name without a version. */
 const otherVersionsOf = (file, names) => {
   const own = /^(.*)\.([0-9a-f]{16})\.json$/.exec(file.split(/[\\/]/).at(-1))
@@ -316,10 +321,14 @@ const otherVersionsOf = (file, names) => {
 /** Removes the other versions' kept files beside `file` that were not written for KEPT_SWEEP_MS (best effort: a miss is no error). */
 async function sweepOtherVersions(file) {
   const folder = dirname(file)
-  for (const name of otherVersionsOf(file, await keepIo.list(folder))) {
+  const names = await keepIo.list(folder)
+  for (const name of otherVersionsOf(file, names)) {
     const path = join(folder, name)
     try {
-      if (keepIo.now() - (await keepIo.stat(path)).mtimeMs >= KEPT_SWEEP_MS) await keepIo.remove(path)
+      if (keepIo.now() - (await keepIo.stat(path)).mtimeMs < KEPT_SWEEP_MS) continue
+      await keepIo.remove(path)
+      // Chat 1's review, 3: and what a save of it cut off left beside it (`<name>.<pid>.<id>.tmp`, write.mjs).
+      for (const left of names.filter(one => one.startsWith(`${name}.`) && one.endsWith('.tmp'))) await keepIo.remove(join(folder, left))
     } catch {
       // gone meanwhile, or held: the next process tries again
     }
@@ -344,14 +353,24 @@ async function loadKept(file) {
   void sweepBeside(file).catch(() => {})
   state.loaded = (async () => {
     let raw
-    try { raw = JSON.parse(await readFile(file, 'utf8')) } catch { return }
+    // B1885 (chat 1's review, 2): no file under the versioned name yet (the first start after the name changed): the one name of before,
+    // when it was kept by this very parse, so that start is not cold; its first look saves it under the new name (the reads differ).
+    let carried = false
+    try {
+      raw = JSON.parse(await readFile(file, 'utf8'))
+    } catch (error) {
+      const before = unversionedOf(file)
+      if (error?.code !== 'ENOENT' || before === null) return
+      try { raw = JSON.parse(await readFile(before, 'utf8')) } catch { return }
+      carried = true
+    }
     if (raw?.version !== KEPT_VERSION || raw.parse !== PARSE_VERSION || raw.files === null || typeof raw.files !== 'object') return
     for (const [path, one] of Object.entries(raw.files)) {
       if (chatFiles.has(path) || !isMark(one?.mark) || !isChat(one.chat) || !Number.isFinite(one.at)) continue
       chatFiles.set(path, { mark: one.mark, racy: false, chat: one.chat, at: one.at })
     }
-    // What was loaded is no change to save.
-    state.reads = chatReads
+    // What was loaded is no change to save; what was carried from the old name is (saved under the new one at the first look).
+    state.reads = carried ? chatReads - 1 : chatReads
     state.drops = chatDrops
   })()
   return state.loaded

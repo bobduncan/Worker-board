@@ -371,3 +371,40 @@ test('B1885 (chat 1): today\'s version file is never swept, also when it is old;
   assert.deepEqual(board.appChatsKeptCounts(join(folder, own)), { saves: 1, failures: 0 }, 'a save ran, so the sweep ran')
   assert.deepEqual((await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort(), [other, own].sort())
 })
+
+test('B1885 (chat 1\'s review, 2): the first start after the name changed reads the old app-chats-kept.json of this parse: no cold reads, saved under the new name', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const before = join(folder, 'app-chats-kept.json')
+  // The board before this change kept its file under the one old name, by this very parse.
+  await look(await start(), dir, before)
+  const board = await start()
+  const keep = join(folder, board.appChatsKeptName())
+  await look(board, dir, keep)
+  assert.equal(board.appChatReads(), 0, 'not cold')
+  assert.equal(JSON.parse(await readFile(keep, 'utf8')).parse, board.PARSE_VERSION, 'saved under the new name at its first look')
+  // The next start reads the new one.
+  const next = await start()
+  await look(next, dir, keep)
+  assert.equal(next.appChatReads(), 0)
+  // An old file of another parse is not carried: cold, as any other version.
+  await rm(keep)
+  await writeFile(before, JSON.stringify({ ...JSON.parse(await readFile(before, 'utf8')), parse: 'an older parser' }))
+  const other = await start()
+  await look(other, dir, keep)
+  assert.equal(other.appChatReads(), 3, 'another parse\'s old file is not used')
+})
+
+test('B1885 (chat 1\'s review, 3): a swept file\'s .tmp leftovers go with it; those of a file that stays are left to its own sweep', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const board = await start()
+  const old = new Date(Date.now() - 2 * board.KEPT_SWEEP_MS)
+  const gone = `app-chats-kept.${'9'.repeat(16)}.json`
+  const stays = `app-chats-kept.${'8'.repeat(16)}.json`
+  for (const name of [gone, `${gone}.4242.0badf00d.tmp`, 'app-chats-kept.json', 'app-chats-kept.json.77.cafe.tmp', stays, `${stays}.4343.0badf00e.tmp`]) await writeFile(join(folder, name), '{}')
+  for (const name of [gone, 'app-chats-kept.json']) await utimes(join(folder, name), old, old)
+  await look(board, dir, join(folder, board.appChatsKeptName()))
+  const left = (await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort()
+  assert.deepEqual(left, [board.appChatsKeptName(), stays, `${stays}.4343.0badf00e.tmp`].sort())
+})
