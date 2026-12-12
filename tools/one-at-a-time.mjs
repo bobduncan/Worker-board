@@ -219,6 +219,15 @@ function isRealLock(env) {
 
 /** The mark of a ticket and a lock of a copy that knows the rules below; one without it is an old copy's (1: away-slots, never live). */
 export const LANES_MARK = 2
+/**
+ * F168: the rules mark, in one place. A holder's lock and a run-log line of this copy carry it (`rules`) with the copy's own path
+ * (`script`), so a waiter tells a holder run by an older copy (no mark, or a lower one: a worktree's or the game's copy from before these
+ * rules) and says so in its "waiting for" line (2026-12-12: B1643's gate waited 23 minutes behind a worktree's copy from before B1901's
+ * bound). 1: B1901's bound of a kept turn (KEPT_WAIT_MS). Raise it with every change of the rules a holder plays by.
+ */
+export const RULES_MARK = 1
+/** F168: this copy's own path, which its locks and run-log lines name. */
+const SCRIPT = fileURLToPath(import.meta.url)
 /** A label without its leading `yield:` and `idle:`. */
 const plainLabel = (label) => String(label ?? '').replace(/^(?:(?:yield|idle):)+/i, '')
 /**
@@ -323,6 +332,8 @@ export const GAVE_WAY_SAID = 3
 export const piecesFileOf = (file, turn, pid = process.pid) => `${file}.pieces-${pid}-${turn}`
 /** B1901: how long a gate waits behind a kept turn of a run that is no pieces job before that run gives way (HEAVY_RUN_KEPT_MS: tests). */
 export const KEPT_WAIT_MS = 5 * 60 * 1000
+/** F168 (chat 1): what a run owed a whole turn is told, on its ticket and in its whole turn's line: a gate then waits for its whole run. */
+export const PIECES_HINT = 'make it a pieces job (tools/pieces.mjs), so a gate never waits for its whole run'
 /** B1806: the exit code of a pieces job that gave way as asked (tools/pieces.mjs's GAVE_WAY_CODE; a test says that both agree). */
 export const PIECES_GAVE_WAY_CODE = 75
 /** B1806: what the job said in its signal file: whether it took it, how many results it kept in this turn, and whether it gave way itself. */
@@ -485,6 +496,9 @@ const clock = (iso) => {
   const at = new Date(iso)
   return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
 }
+/** F168: the words for a holder run by an older copy of the queue (its lock has no rules mark, or a lower one); '' for one of these rules. */
+const olderCopyOf = (info) =>
+  Number.isInteger(info?.rules) && info.rules >= RULES_MARK ? '' : `; an older copy of the queue: rules mark ${Number.isInteger(info?.rules) ? info.rules : 'none'}, this copy's ${RULES_MARK}`
 
 /**
  * The holder of a slot as it stands now: `{ info }` for a run at work, null for a free slot. A stale lock (its process
@@ -866,7 +880,7 @@ function ticketIn(folder, at, { label, cwd, first = false, idle = false, gaveWay
   const name = `${String(at).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`
   const file = path.join(folder, name)
   // P4: a run that gave way to a gate carries how often in a row and since when, for whoever reads the queue.
-  const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since } : {}
+  const gave = gaveWay !== null && gaveWay.times > 0 ? { gaveWay: gaveWay.times, gaveWaySince: gaveWay.since, ...(gaveWay.owedWhole ? { hint: PIECES_HINT } : {}) } : {}
   /**
    * Puts the ticket in its place: written beside and renamed, whole. It never throws. Where that is refused, the ticket is made
    * directly, as before, if none is there (readers of this copy keep its place while it is half written), and the next look tries again.
@@ -925,9 +939,11 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
   // not under its give-way's (2026-12-05: a replay waited 1.5 h behind runs queued after it). It then stands right behind the latest
   // waiting gate, before later runs that rank after that gate; runs that waited 30+ minutes before a gate came still go first (F39).
   const came = timing.cameAt ?? Date.now()
-  // B1772: when this turn began, for the words "waited": a run's earlier run time is never called waiting. A first turn's is its came.
-  // F165: so too after a backfill's give-way (`refilled`).
-  const turnBegan = gaveWay?.times > 0 || refilled ? Date.now() : came
+  // B1772: when this turn began, for the words "waited": a run's earlier run time is never called waiting. F165: so too after a
+  // backfill's give-way (`refilled`). F168: nor the time before it came at all: a first turn that keeps an earlier place (a landing's
+  // rerun at its gate's, HEAVY_RUN_CAME_AT) counts from its own start and says the place beside it (F166's rerun "waited 367 s": its gate's run).
+  const turnBegan = Date.now()
+  const placeKept = !(gaveWay?.times > 0) && !refilled && turnBegan - came >= 1000 ? `; it kept the place of ${clock(new Date(came).toISOString())} in the line` : ''
   // P4: the words of a run that gave way three times or more in a row, in every waiting line.
   const gaveSaid = gaveWay === null ? '' : gaveWayWords(gaveWay.times, gaveWay.since)
   // P4, core review 3: a run that gave way and queues again never waits behind its own ticket of before (Windows may refuse a removal).
@@ -1070,7 +1086,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
       const taken = new Date().toISOString()
       // P4: a first-class run's lock says so, so a run that gave way sees a gate that holds the slot too (its settle time).
       // F165: a backfill's lock says so, so it gives way when only backfills hold a slot and a run that must be alone waits (aloneWaits).
-      const held = { pid: process.pid, label, cwd, since: taken, ticket: mine.name, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), ...(backfill ? { backfill: true } : {}), order: ORDER_MARK, lanes: LANES_MARK }
+      const held = { pid: process.pid, label, cwd, since: taken, ticket: mine.name, ...(first ? { first: true } : {}), ...(yields ? { yields: true } : {}), ...(backfill ? { backfill: true } : {}), order: ORDER_MARK, lanes: LANES_MARK, rules: RULES_MARK, script: SCRIPT }
       // F39, review: `startedAt` moves with every beat (old copies judge a lock by it alone); `since` stays.
       // While it decides it also says how often it gave way, which its place in the line goes by (orderEntry).
       let text = JSON.stringify({ ...held, taking: mine.name, ...(gaveWay?.times > 0 ? { gaveWay: gaveWay.times } : {}), startedAt: taken, beat: taken })
@@ -1088,7 +1104,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
         }
         text = decided
         // F14: the moment the work begins, for a log of the run (land.ps1 starts the gate's clock here). P4: the caller's mark last.
-        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s${backfill ? ', in a free slot ahead of a run that must be alone: it gives way when that one may start' : ''})${mark}`)
+        say(`one-at-a-time: ${label} runs now (waited ${Math.round((Date.now() - turnBegan) / 1000)} s${placeKept}${backfill ? ', in a free slot ahead of a run that must be alone: it gives way when that one may start' : ''})${mark}`)
         // F39: the beat, while the command runs: only into the lock that is still ours. S3, chat 1's review: after a sleep of the PC
         // (a gap between beats well over the beat) `since` moves on by the time slept, so it says the time awake to every waiter, old
         // copies too (they judge the hold by `since` alone).
@@ -1139,7 +1155,7 @@ async function takeTurn({ file, label, cwd, timing, say, stop, slotsNow = () => 
       if (settles && gateInLine(file, slots)) gateSeenAt = Date.now()
       const settling = settles && Date.now() - gateSeenAt < (timing.settle ?? GATE_SETTLE_MS)
       if (settles && !idle) moveTicket(settling ? settleRoomOf(file) : queue)
-      const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)})`).join('; ')
+      const running = () => holders.map((one) => `${one.label} in ${one.cwd} (since ${clock(one.since ?? one.startedAt)}${olderCopyOf(one)})`).join('; ')
       if (idle) {
         // S3, review: a ticket of ours that could not be removed after a look (Windows holds a file just made) goes at the next one.
         if (placed !== null && placed.leave()) placed = null
@@ -1386,9 +1402,11 @@ export async function runOneAtATime({
   // P4: a background run gives way to a gate while it holds the slot; how often in a row, and since when it came.
   const mayGiveWay = givesWay(label, env)
   // B1806: `bare`, the give-ways in a row in which its job kept no piece (piecesOf): only they count towards a turn of its own.
-  const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0 }
+  // B1901: `owedWhole`, its next kept turn is whole (it gave way at the bound); F168: kept here, so its ticket says so too.
+  const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0, owedWhole: false }
   // B1901: set by a give-way at the bound; the next turn the run keeps is whole.
-  let owedWhole = false
+  // F168 (chat 1): when a gate waited behind a whole turn, from when it was first seen to when last; its run-log line says it in seconds.
+  const wholeGate = { since: null, until: null }
   let givingWay = false
   // F165: to whom this hold gives way ('gate', or 'alone': a backfill to a run that must be alone), the processes its stop named, and
   // whether the turn awaited next follows a backfill's give-way.
@@ -1414,6 +1432,7 @@ export async function runOneAtATime({
     at: new Date(came).toISOString(), label, cwd, first: false, ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
     waitedS: Math.round(((began ?? Date.now()) - came) / 1000), ranS: began === null ? 0 : Math.round((Date.now() - began) / 1000),
     exit: null, fence: fenceSaid, stopped: `gave way to ${to}`, ...(gaveWay.times > 0 ? { gaveWay: gaveWay.times } : {}), ...(kept > 0 ? { kept } : {}),
+    rules: RULES_MARK, script: SCRIPT,
   })
 
   const onSignal = (name) => {
@@ -1450,11 +1469,11 @@ export async function runOneAtATime({
       const keepsTurn = mayGiveWay && gaveWay.bare >= GAVE_WAY_SAID && !gateInLine(lockPath(env), slotsOf(env))
       // F165: a backfill keeps its turn against gates only; it still gives way to the run that must be alone before it.
       const fillsIn = giveLockBack?.backfill === true
-      const whole = keepsTurn && owedWhole
-      if (whole) owedWhole = false
+      const whole = keepsTurn && gaveWay.owedWhole
+      if (whole) gaveWay.owedWhole = false
       let atBound = false
       const keptMs = positive(env.HEAVY_RUN_KEPT_MS, KEPT_WAIT_MS)
-      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces; ${whole ? 'any other run keeps this one whole, as it gave way at the bound last time' : `any other run gives way once a gate waited ${Math.round(keptMs / 60000)} min`})${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
+      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces; ${whole ? `any other run keeps this one whole, as it gave way at the bound last time: ${PIECES_HINT}` : `any other run gives way once a gate waited ${Math.round(keptMs / 60000)} min`})${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
       pieces = mayGiveWay ? piecesFileOf(lockPath(env), (turns += 1)) : null
       dropPieces()
       asked = false
@@ -1540,7 +1559,12 @@ export async function runOneAtATime({
               if (!saidUntaken) say(`one-at-a-time: ${label} keeps its turn while a gate waits: its command took no pieces signal (it is no pieces job, or not one that far)`)
               saidUntaken = true
               gateSince ??= now()
-              if (whole || now() - gateSince < keptMs) return
+              if (whole) {
+                wholeGate.since ??= gateSince
+                wholeGate.until = now()
+                return
+              }
+              if (now() - gateSince < keptMs) return
               atBound = true
               clearInterval(look)
               say(`one-at-a-time: ${label} ends its kept turn: a gate waited ${Math.round(keptMs / 60000)} min and its command is no pieces job (its next kept turn is whole)`)
@@ -1611,7 +1635,7 @@ export async function runOneAtATime({
       // next turn keeps the moment it first came, so it waits right behind that run and before every run that came after it.
       refilled = gaveTo === 'alone'
       // B1901: a whole turn lost to a run that must be alone is still owed.
-      if (atBound || (whole && refilled)) owedWhole = true
+      if (atBound || (whole && refilled)) gaveWay.owedWhole = true
       if (refilled) {
         say(`one-at-a-time: ${label} gives way to a run that must be alone (it took a free slot ahead of it; its command starts over at its next turn)${mark}`)
         logGaveWay(kept, 'a run that must be alone')
@@ -1639,7 +1663,8 @@ export async function runOneAtATime({
         at: new Date(came).toISOString(), label, cwd, first: env.HEAVY_RUN_FIRST === '1', ...(idle ? { idle: true } : {}), slots: slotsThen ?? slotsOf(env),
         waitedS: Math.round(waited / 1000), ranS: began === null ? 0 : Math.round((now - began) / 1000),
         exit: code, fence: fenceSaid, stopped: began === null ? `before its turn${signalled ? ` (${signalled})` : ''}` : signalled,
-        ...(gaveWay.times > 0 ? { gaveWay: gaveWay.times } : {}),
+        ...(gaveWay.times > 0 ? { gaveWay: gaveWay.times } : {}), rules: RULES_MARK, script: SCRIPT,
+        ...(wholeGate.since !== null ? { gateBehindWholeS: Math.round((wholeGate.until - wholeGate.since) / 1000) } : {}),
       })
     }
     quiet()
