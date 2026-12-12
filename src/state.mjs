@@ -53,7 +53,7 @@ import { atRest } from './hands.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
 import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts, runsTurn } from './work/pause.mjs'
-import { workerRunsOf } from './testQueue.mjs'
+import { runIdsOf, workerRunsOf } from './testQueue.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -2926,7 +2926,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   const testRead = testQueue !== null && typeof testQueue === 'object' && Array.isArray(testQueue.runs) && Number.isFinite(testQueue.at) ? testQueue : null
   const testRuns = testRead === null || !workOk ? new Map() : workerRunsOf(chats.filter(lane => lane.isLeftover !== true && lane.isMain !== true).map(lane => {
     const step = holdingOf(raw.work.items, lane.name, prefix)
-    return { name: lane.name, ids: step === undefined ? [] : [step.head.get('Id'), step.head.get('Checks')] }
+    return { name: lane.name, ids: step === undefined ? [] : runIdsOf(step) }
   }), testRead.runs)
   /** B1643: the test status a worker's row shows in place of its own (chatStatus.mjs `testStatusOf`), or nothing. */
   const testStatusFor = (lane, shown) => {
