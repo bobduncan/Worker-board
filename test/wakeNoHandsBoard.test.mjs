@@ -257,6 +257,7 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
       if (Date.now() >= upAt + 100_000) break
       await pause(10_000)
     }
+    assert.notEqual(seen, null, 'no reading before the 100 s mark')
     assert.equal(seen.state, 'waiting', 'it waits while the courier counts')
     assert.deepEqual(seen.launched, [], 'no launch while the courier counts')
     // The first pass after its window (about 120 s): the word goes back, and Worker 4's own launch goes.
