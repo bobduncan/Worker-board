@@ -1252,6 +1252,8 @@ function stopTree(child, name) {
  * The same lines in both repositories' copies of this helper.
  */
 export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
+/** B1920 (from the game's copy, S5 fix 2026-11-27): the words a fenced run gives its command, and only a run under it may pass on. */
+export const FENCE_ENV = Object.freeze(['HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_PRIORITY'])
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
 
@@ -1481,7 +1483,9 @@ export async function runOneAtATime({
         // HEAVY_RUN_MAX_MS, a go-live's cap on Low (125 minutes): a run its tests start keeps the cap it was given, else the queue's own.
         // B1806: nor another run's HEAVY_RUN_PIECES: only this run's own, for a run that gives way.
         const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MAX_MS: _maxMs, HEAVY_RUN_PIECES: _pieces, ...kept } = env
-        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name)))
+        // B1920 (S5 fix of 2026-11-27, from the game's copy): a run of its own (not under another) never passes on a fence it did not set: a
+        // fenced run's tests start their own runs, and an unfenced one must not say the outer fence's mask, cores or priority to its command.
+        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name) && (env.HEAVY_RUN_HELD === '1' || !FENCE_ENV.includes(name))))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
         const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
