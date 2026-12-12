@@ -5297,7 +5297,8 @@ the AI sweep by a cheap supervisor chat and the hand-over to the Advisor, comes 
   `test/rebuildsBoard.test.mjs` (a copy of the board with its state kept an hour, `WORKER_BOARD_STATE_MS`, and one line per
   rebuild in `WORKER_BOARD_READ_LOG`): an Autopilot pass that changed nothing keeps the state, one that sent a word resets it;
   an unnamed session's whoami costs one rebuild a second for its first 30 s and one in 30 s after, and never throws away a
-  state read under a second ago.
+  state read under a second ago. F166 (2026-12-11): the test's board copy sets those 30 s (`FRESH_MS`) to 10 s by its env alone
+  (WORKER_BOARD_FRESH_MS); no config or land.ps1 sets it, so a real board keeps 30 s.
   F42 (X213, X214: a 47 h PC sleep in the middle of a state rebuild): a state built more than the gap time (`GAP_MS`) before its read
   ended is read once more (`src/afterSleep.mjs`). The hold's end takes its gaps at the call (`gapsNow`), and the Supervisor's health and
   sweep checks leave a kept state from before such a jump (`keptSinceJump`). Other readers of `readState.last()` can still see one until
@@ -6693,6 +6694,9 @@ timers. Now each chat says it (principle 3, know don't guess).
   least 1; principle 2: never wait for ever), "silent since HH:MM". Its `offSince` (which the rule working-not-running
   reads as a card left working) is set only when its last report said it worked: busy, asking, or idle with background
   work. An archived chat has no lane, as before.
+  F166 (2026-12-11): a board copy's env alone may set the off time in ms, below the settings' least minute
+  (WORKER_BOARD_OFF_AFTER_MS, src/state.mjs `OFF_AFTER_ENV_MS`, `offAfterMsOf`), for test/boardDeafLive.test.mjs; no config or
+  land.ps1 sets it, so a real board keeps `offAfterMinutes` (pinned in test/chatReport.state.test.mjs).
 - **When the board hears no chat (B736, X73, X87, X89):** on 2026-10-27 from 21:12 to 21:21 no chat's report was kept
   while every chat worked: each ping waited for a whole read of the board (a read takes 1 to 2 s idle, the store alone
   over a second, and each reset started another read beside the one under way), so every lane read Unknown, then Not
@@ -6783,6 +6787,10 @@ timers. Now each chat says it (principle 3, know don't guess).
   other character PowerShell reads) and the UUID; PowerShell starts detached with nothing redirected, so the program
   gets a console of its own (it refuses `--desktop` with redirected output). The server runs the check on its own timer
   (once a minute, once 10 s after its start, at once after Resume all; while a chat's hands claim, nothing is read),
+  F166 (2026-12-11): those times (`OPEN_FIRST_MS` 10 s, `OPEN_CHECK_MS` a minute) and the hands' 60 s (`HANDS_GONE_MS`) can be
+  shortened by a board copy's env only (WORKER_BOARD_OPEN_FIRST_MS, WORKER_BOARD_OPEN_CHECK_MS, WORKER_BOARD_HANDS_GONE_MS, as
+  WORKER_BOARD_TICK_MS the look's), for test/wakeCarryBoard.test.mjs; no config or land.ps1 sets them, so a real board keeps
+  the defaults (test/opener.test.mjs pins each).
   only on the board that delivers and runs the loops, on Windows; each open goes into board.log, the last ten in
   memory. The page says it where the restart banner is: "Opened <chat> at HH:MM to wake the chats." in a quiet line
   for 15 min; after two failed opens (point 3: a login whose guard keeps the mod from loading) the board opens nothing
@@ -7022,7 +7030,10 @@ decides on, **status** is what the pill shows.
   (`TEST_READ_EVERY_MS`), never inside a state build or a work call; the build takes the kept `{ runs, at }` as its option
   `testQueue`. A read that failed keeps nothing, and one over 60 s old (`TEST_READ_FRESH_MS`) gives no test status: the rows show
   Working, as before. The read is a job of the stall log ("test queue read") and its time on the main thread that job's block
-  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". The page counts the minutes
+  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". B1916: the board's own log says
+  the median and longest of its first 20 reads once per start (`measureWords`), and every read over 300 ms (`TEST_READ_SLOW_MS`, the
+  line past which the read should leave the main thread). The rows and the Supervisor's `testQueueOf` know a step's runs by the same
+  ids (`runIdsOf`: its own and the step its check task checks). The page counts the minutes
   itself from `since`. What failing would look like: a worker whose run waits in the line shown as Running tests (or the reverse);
   "Waiting for a test slot" during the worker's turn; a test status over Waiting for you, Held or Stopped; one run on two rows; a
   place that counts the running ones; a test status left standing a minute after the queue could no longer be read; a word that

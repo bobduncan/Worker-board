@@ -11,7 +11,6 @@ import { describe, it as test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
-import { OPEN_FIRST_MS } from '../src/opener.mjs'
 import { foldOutbox } from '../src/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -59,7 +58,8 @@ async function until(check, what, ms = 60_000) {
     if (await check()) return
     await new Promise(done => setTimeout(done, 200))
   }
-  throw new Error(`Not within ${ms / 1000} s: ${what}`)
+  // F166: an assertion, so a fault that keeps the board from ever getting there fails the case by its own bound.
+  assert.fail(`Not within ${ms / 1000} s: ${what}`)
 }
 
 const REFUSAL = '{"deny":"PreToolUse:mcp__ccd_session_mgmt__send_message hook error: Not run: in auto mode Claude Desktop doesn\'t run this tool when a plugin\'s own code calls it. Have Claude make the call."}'
@@ -69,7 +69,7 @@ const SPELL = NOW - 40 * MIN
  * A board over a made-up project: Main and Worker 1 report idle (they run), Worker 2 never reported (asleep). `refused`: the wake record
  * holds the live refusal of a hand's send (08:16's, at today's time). `lines` the outbox; `attempts` more attempts of Worker 2's spell.
  */
-async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false }) {
+async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NOW - 30 * MIN, byModel = false, pause = null, files = {}, facts = {}, launchable = false, env = {}, store = false }) {
   const dir = await mkdtemp(join(tmpdir(), 'board-carry-'))
   const started = []
   t.after(async () => {
@@ -90,6 +90,8 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   if (pause !== null) await put(join(project, '.claude', 'work', 'pause.json'), JSON.stringify(pause))
   for (const [id, text] of Object.entries(files)) await put(join(project, '.claude', 'work', `${id}.md`), text)
   if (Object.keys(files).length > 0) await put(join(project, '.claude', 'work', 'activities.json'), `${JSON.stringify({ preamble: [], activities: [{ name: 'Art', steps: Object.keys(files) }] }, null, 1)}\n`)
+  // F166: `store`, an empty work store (its folder) from the start, so the board reconciles from its first pass.
+  if (store) await mkdir(join(project, '.claude', 'work'), { recursive: true })
   const chats = join(project, '.claude', 'chats')
   await put(join(chats, 'list.json'), '{"prefix":"Game - ","main":"Main"}')
   const appChat = (name, sessionId, cliSessionId) => JSON.stringify({ title: `Game - ${name}`, sessionId, cliSessionId, cwd: project, isArchived: false, createdAt: NOW - 600 * MIN, lastActivityAt: NOW - 2 * MIN })
@@ -107,7 +109,7 @@ async function boardWith(t, { refused, lines = [], attempts = [], refusedAt = NO
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'carry', refreshSeconds: 5, project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   // Landing 1 ships A off; a board copy that tests A (landing 2) turns it on.
   const launchFile = join(dir, 'launches.jsonl')
-  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile })
+  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: byModel ? '1' : '0', WORKER_BOARD_OPEN_STUB: launchFile, ...env })
   // Hotfix (2026-11-27): when the board said it listens (its first wake pass is OPEN_FIRST_MS after that), and a way to stop it early.
   const readyAt = Date.now()
   const stopBoard = () => Promise.all(started.map(stop))
@@ -156,6 +158,17 @@ const two = n => String(n).padStart(2, '0')
 const stampOf = ms => { const d = new Date(ms); return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}` }
 /** Worker 2 holds B12 (in progress): an asleep holder Resume all must wake. */
 const HELD = { B12: `Id: B12\nKind: step\nTitle: Plant the hedge\nState: in progress\nOwner: Worker 2\nSince: ${stampOf(NOW - 60 * MIN)}\n\n## History\n- ${stampOf(NOW - 60 * MIN)} Worker 2: taken\n` }
+
+/**
+ * F166 (chat 1, 2026-12-11: the file took 120 s of a gate): the board's wake pass 2 s after its start, then every 5 s (src/opener.mjs
+ * OPEN_FIRST_MS, OPEN_CHECK_MS: 10 s, then once a minute on a real board), for the cases that wait for that pass; the hands' grace
+ * (HANDS_GONE_MS, a minute) shortened only where a case waits it out. The rest of the board keeps its own times.
+ */
+const PASSES = { WORKER_BOARD_OPEN_FIRST_MS: '2000', WORKER_BOARD_OPEN_CHECK_MS: '5000' }
+const PASS_MS = 5000
+/** F166: only the first wake pass soon (2 s), the next a real minute on: for a case that needs a quiet minute after that first pass. */
+const FIRST_MS = 2000
+const FIRST_ONLY = { WORKER_BOARD_OPEN_FIRST_MS: String(FIRST_MS) }
 
 // B1554 (gate diet): the cases each start a board of their own on a port of their own and wait out the board's real minutes (the wake pass 10 s after the start, then once a
 // minute), so they run side by side: the four that wait for the minute start first, and the file takes about as long as the longest of them, not the sum of all twenty.
@@ -211,7 +224,9 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         // Do not take the held word or stoppedAt out: the sweep's rule is pinned in test/wakeWordSweep.test.mjs.
         const stoppedAt = Date.now() - 4 * MIN
         const held = { id: 'heldword0000008', at: Date.now() - 5 * MIN, to: 'Worker 2', ask: null, step: null, title: null, version: null, verdict: null, text: 'Go on.', state: 'waiting', stoppedAt }
-        const { json, words, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held] })
+        // F166: with a work store (`store`), so the reconcile pass and its outbox sweep run from the board's first pass: without one the
+        // state has no `reconciled`, and the sweep waited for the store keeper's next read, 30 s after the start (work/read.mjs REREAD_MS).
+        const { json, words, transcriptOf, w2 } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, stoppedAt }, held], env: PASSES, store: true })
         // B577's chat runs (its mod reports idle) but its stopped session drops every typed word until a message by its id: so it has no
         // wake need of its own (a need's courier word would mark its wake on its way and hold the wake word's carry off, F17 check 1),
         // and the wake word to Main is what carries. Its transcript shows no turn after the stop yet, so the stop holds.
@@ -220,25 +235,25 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         // then this very call lists the new word already. Either is right: the test waits for the word, not for an empty first list.)
         await json('/api/bridge/wakes-due', {})
         let carried = []
-        // Hotfix (2026-11-27): up to two of the board's minutes, as below; the minute's pass may land just past a 60 s wait (it failed alone inside the fence).
+        // F166: the wake pass every 5 s here (PASSES), so the until's minute is room for twelve passes (it was two of the board's real minutes).
         // Worker 2 runs, so it has no wake need of its own (above): the only carry word here is the one `of` the wake word. The filter on
         // `of` stays so the case reads that word and never a need's courier word (no `of`), should the garden ever change.
         await until(async () => {
           carried = (await words()).filter(one => one.command === 'wake-carry' && one.of === WAKE_WORD.id)
           return carried.length > 0
-        }, 'a carry word for the wake word', 130_000)
+        }, 'a carry word for the wake word')
         assert.deepEqual([carried.length, carried[0].about, carried[0].wakeText], [1, 'Worker 2', 'The worker board holds words for you; they come in now.'])
         assert.equal(carried[0].to, 'the courier')
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.of !== undefined && one.of !== WAKE_WORD.id), [], 'no carry word of another word')
-        // The stop holds: the wake word still waits. This check alone cannot show a wrong close while the stop holds (the sweep runs in
-        // the reconcile pass, its next pass up to 5 s away); test/wakeWordSweep.test.mjs shows that rule, in both directions.
+        // The stop holds: the wake word still waits (the sweep has run in the reconcile passes since the start, every 5 s); this check alone
+        // cannot show a wrong close in every timing: test/wakeWordSweep.test.mjs shows that rule, in both directions.
         assert.equal((await words()).find(one => one.id === WAKE_WORD.id).state, 'waiting', 'the wake word waits while its stop holds')
         // The stop ends: Worker 2 begins a turn after it (a line typed to it; the lane's turnAt is its transcript's turn start). Then the
-        // outbox sweep closes the wake word, and the carry word follows it at the next wake pass (once a minute): up to two minutes.
+        // outbox sweep closes the wake word, and the carry word follows it at the next wake pass (every 5 s here, PASSES).
         await writeFile(transcriptOf(w2), `${typed(Date.now(), 'Go on.')}\n`)
-        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed', 90_000)
+        await until(async () => (await words()).find(one => one.id === WAKE_WORD.id).state === 'dropped', 'the wake word closed')
         assert.equal((await words()).find(one => one.id === WAKE_WORD.id).why, 'Worker 2 is no longer stopped')
-        for (const end = Date.now() + 130_000; Date.now() < end;) {
+        for (const end = Date.now() + 60_000; Date.now() < end;) {
           if ((await words()).find(one => one.id === carried[0].id).state === 'dropped') break
           await new Promise(done => setTimeout(done, 500))
         }
@@ -246,25 +261,25 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
       })
 
       test('F59 review 3: while refused, the page\'s wake word still in doubt (B891: a hand\'s call that gave no answer may have sent it) gets no word for the courier', { timeout: 240_000 }, async t => {
-        const { json, words } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, doubtAt: Date.now() }] })
+        const { json, words } = await boardWith(t, { refused: true, lines: [{ ...WAKE_WORD, doubtAt: Date.now() }], env: PASSES })
         await json('/api/bridge/wakes-due', {})
-        // Past the wake passes of about 10 and 60 seconds after the board's start (one of them writes review 8's word above). The word's doubt
-        // lasts 5 minutes (DOUBT_MS).
-        await new Promise(done => setTimeout(done, 70_000))
+        // Past the wake passes of about 2, 7 and 12 seconds after the board's start (F166: PASSES; one of them writes review 8's word above),
+        // and a pass to spare. The word's doubt lasts 5 minutes (DOUBT_MS).
+        await new Promise(done => setTimeout(done, 2000 + 3 * PASS_MS + 2000))
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.of === WAKE_WORD.id), [])
       })
 
       test('chat 1\'s re-check 2: a carried wake word that keeps waiting (B577: Worker 2 runs, its words held by a stop) gets ONE word for the courier, never a second across the passes', { timeout: 240_000 }, async t => {
         // B577's wake of a stopped chat, and the word the stop holds (so the wake word keeps its purpose).
         const held = { id: 'heldword0000001', at: NOW - 5 * MIN, to: 'Worker 2', ask: null, step: null, title: null, version: null, verdict: null, text: 'Go on.', state: 'waiting', stoppedAt: Date.now() - 4 * MIN }
-        const { json, words } = await boardWith(t, { refused: true, lines: [WAKE_WORD, held] })
+        const { json, words } = await boardWith(t, { refused: true, lines: [WAKE_WORD, held], env: PASSES })
         // Worker 2 runs (its mod reports idle): no wake need of its own, only the page's wake word.
         await json('/api/bridge/report', { chat: 'Worker 2', session: 'w2-id', report: { state: 'idle', since: Date.now(), seq: 2, run: 2 } })
         await json('/api/bridge/wakes-due', {})
         await until(async () => (await words()).some(one => one.of === WAKE_WORD.id), 'the wake word\'s carry word')
-        // Past the next wake passes (once a minute), Worker 2 still reporting.
-        for (let at = 0; at < 13; at += 1) {
-          await new Promise(done => setTimeout(done, 5000))
+        // Past the next wake passes (F166: every 5 s here, once a minute on a real board), Worker 2 still reporting: three of them.
+        for (let at = 0; at < 4; at += 1) {
+          await new Promise(done => setTimeout(done, PASS_MS))
           await json('/api/bridge/report', { chat: 'Worker 2', session: 'w2-id', report: { state: 'idle', since: Date.now(), seq: 3 + at, run: 2 } })
         }
         // (The board writes its own newer wake word for the stopped chat meanwhile: the older is superseded, and each gets its own carry.)
@@ -283,14 +298,15 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         const refusedAttempt = { path: 'message', at: LATER - 6 * MIN, by: 'Worker 1', jobId: `wake:${SPELL}:Worker 2`, sentAt: null, runBefore: 1, verdict: 'failed', verdictAt: LATER - 6 * MIN, why: REFUSAL, step: null }
         const launch = { path: 'launch', at: LATER - 5 * MIN, by: 'board', jobId: `launch:${LATER - 5 * MIN}:Worker 2`, sentAt: LATER - 5 * MIN, runBefore: 1, verdict: 'failed', verdictAt: LATER - 2 * MIN, why: 'the app did not start it', step: null }
         const facts = { sendsLiftedAt: NOW - 20 * MIN, probeAt: NOW - 20 * MIN, handSentAt: NOW - 15 * MIN, refusedHands: { 'Worker 1': LATER - 6 * MIN } }
-        const started = Date.now()
-        const { claim, state } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [refusedAttempt, launch], facts })
+        // F166: the hands' grace 15 s here (a minute on a real board): the case waits it out.
+        const { claim, state, readyAt } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [refusedAttempt, launch], facts, env: { ...PASSES, WORKER_BOARD_HANDS_GONE_MS: '15000' } })
         const worker2 = async () => (await state()).chats.find(lane => lane.name === 'Worker 2')
-        // Only Worker 1's hands claim (refused). Inside the grace another hand may be seconds away: not final yet.
+        // Only Worker 1's hands claim (refused). Inside the grace another hand may be seconds away: not final yet (checked while the board's
+        // grace surely runs: under 5 s after its start line, of its 15 s).
         assert.deepEqual((await claim('Worker 1')).filter(job => job.chat === 'Worker 2'), [])
-        if (Date.now() - started < 50_000) assert.equal((await worker2()).wake.final, false, 'inside the start-up grace')
+        if (Date.now() - readyAt < 5000) assert.equal((await worker2()).wake.final, false, 'inside the start-up grace')
         let lane = null
-        for (const end = Date.now() + 150_000; Date.now() < end;) {
+        for (const end = Date.now() + 60_000; Date.now() < end;) {
           await claim('Worker 1')
           lane = await worker2()
           if (lane.wake.final === true) break
@@ -365,8 +381,9 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         let board = null
         for (let tries = 1; ; tries += 1) {
           if (board !== null) await board.stopBoard()
-          board = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true })
-          await new Promise(done => setTimeout(done, OPEN_FIRST_MS + 5000))
+          // F166: the first pass 2 s after the start (FIRST_ONLY; 10 s on a real board), the next still a minute on.
+          board = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true, env: FIRST_ONLY })
+          await new Promise(done => setTimeout(done, FIRST_MS + 5000))
           assert.deepEqual((await board.claim()).filter(job => job.id === word.id), [], 'no hand takes it')
           // Main busy on its own turn: its take does not get the word.
           await board.json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'busy', since: Date.now(), seq: 2, run: 1, word: null, turn: Date.now() - 1000 } })
@@ -449,7 +466,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('landing 1, the real case: Worker 2 asleep with an answer waiting, the hands\' sends refused, free chats but A off: no word until the courier calls; then ONE word for it, sent at its hand-off, credited when Worker 2 reports first', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000003', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { json, claim, words, record } = await boardWith(t, { refused: true, lines: [answerWord] })
+        const { json, claim, words, record } = await boardWith(t, { refused: true, lines: [answerWord], env: PASSES })
         await new Promise(done => setTimeout(done, 4000))
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry'), [], 'no courier yet, no carrier: no word')
         assert.deepEqual((await claim()).filter(job => job.chat === 'Worker 2'), [], 'no hand job')
@@ -482,7 +499,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         // The start word's carry, handed to the courier a minute ago and never said sent.
         const held = { id: 'c0c0c0c0c0c0c0f1', at: NOW - 2 * MIN, to: 'the courier', command: 'wake-carry', about: 'Worker 2', forModel: true, spell: null, session: 'local_w2', wakeText: 'x', text: 'Wake Worker 2', state: 'waiting', of: start.id }
         const answerWord = { id: 'answer000000004', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { json, words } = await boardWith(t, { refused: true, lines: [start, held, { id: held.id, state: 'taken', takenBy: 'the courier', takenAt: Date.now() - MIN }, answerWord] })
+        const { json, words } = await boardWith(t, { refused: true, lines: [start, held, { id: held.id, state: 'taken', takenBy: 'the courier', takenAt: Date.now() - MIN }, answerWord], env: PASSES })
         // The courier calls: from now the board counts on it.
         await json('/api/bridge/wakes-due', {})
         let carried = []
@@ -495,12 +512,13 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('chat 1\'s re-check 1: Resume all just began and Main runs: no courier word for the asleep holder (Main\'s list sends its line)', { timeout: 240_000 }, async t => {
         const pause = { state: 'resuming', since: Date.now() - 20_000, pausedSince: NOW - 60 * MIN, by: 'person' }
-        const { json, words } = await boardWith(t, { refused: true, pause, files: HELD })
+        const { json, words } = await boardWith(t, { refused: true, pause, files: HELD, env: PASSES })
         // The board's state has read Main's report (it runs) before the courier calls.
         await new Promise(done => setTimeout(done, 3000))
         await json('/api/bridge/wakes-due', {})
-        // The wake pass runs at the board's start, ten seconds on, then once a minute: past the next one.
-        await new Promise(done => setTimeout(done, 15_000))
+        // Past the next two wake passes (F166: about 2, 7 and 12 s after the start here, PASSES; ten seconds on, then once a minute on a
+        // real board, where the case waited past the one at ten seconds).
+        await new Promise(done => setTimeout(done, 2 * PASS_MS))
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2'), [])
       })
 
@@ -538,7 +556,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('B1304 (X205) on the board: the hands may send, a hand\'s send to Worker 2 went and brought no report: ONE carry word to a free chat\'s model, kept in the record, never a second', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000005', at: Date.now() - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { claim, words, record, state, launches } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [silentSend()], byModel: true, launchable: true })
+        const { claim, words, record, state, launches } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [silentSend()], byModel: true, launchable: true, env: PASSES })
         // The board may launch Worker 2 here (its lane's ways): the carry word still goes first.
         await until(async () => (await state()).chats.find(lane => lane.name === 'Worker 2')?.wake?.need === true, "Worker 2's wake needed")
         let carried = []
@@ -561,7 +579,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('B1304: the same silent hand send with no free carrier: the courier\'s word once it calls', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000006', at: Date.now() - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
-        const { json, words } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [silentSend()] })
+        const { json, words } = await boardWith(t, { refused: false, lines: [answerWord], attempts: [silentSend()], env: PASSES })
         await json('/api/bridge/wakes-due', {})
         let carried = []
         await until(async () => {
@@ -576,7 +594,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         const entry = (spell, attempts) => ({ spell, attempts, turnEndedAt: null, told: { failed: false, nobody: false } })
         const tried = { path: 'message', at: SPELL + MIN, by: 'Worker 1', jobId: 'wake:own:Worker 2', sentAt: SPELL + MIN, runBefore: 1, verdict: 'failed', verdictAt: SPELL + 3 * MIN, why: 'no report within 2 minutes of the message', step: null }
         const later = NOW - 10 * MIN
-        const { record } = await boardWith(t, { refused: false, facts: { wakes: { 'Worker 2': [entry(SPELL, [tried]), entry(later, [])] } } })
+        const { record } = await boardWith(t, { refused: false, facts: { wakes: { 'Worker 2': [entry(SPELL, [tried]), entry(later, [])] } }, env: PASSES })
         let kept = []
         for (const end = Date.now() + 150_000; Date.now() < end;) {
           kept = (await record()).wakes['Worker 2'] ?? []
