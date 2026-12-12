@@ -3,11 +3,13 @@
 // yet after the board started) keeps that reading. Made-up samples only.
 
 import assert from 'node:assert/strict'
+import { execFile } from 'node:child_process'
 import test from 'node:test'
 
 import { hitLimit, step, typed } from '../fixtures/lines.mjs'
 import { countsOf } from '../src/chatStatus.mjs'
 import { parseConfig } from '../src/config.mjs'
+import { OFF_AFTER_ENV_MS, offAfterMsOf } from '../src/state.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { storeFromText } from '../src/work/read.mjs'
@@ -173,4 +175,24 @@ test('gap 1: a chat whose card says a reporting mod and that sent no report is u
   assert.deepEqual(lane(run(), 'Support'), lane(run({ mod: '0.18.1' }), 'Support'))
   // The counts add up.
   assert.equal(run().counts.off, 1)
+})
+
+/**
+ * F166 (chat 1, 2026-12-11): a board copy under test may set the off time in ms by its env (WORKER_BOARD_OFF_AFTER_MS, a time over 0),
+ * below the settings' least minute, for test/boardDeafLive.test.mjs. A real board sets none, so offAfterMinutes stands; a value that is
+ * no time over 0 counts as none. Read in a fresh node, as a board reads it at its start.
+ */
+const offEnvWith = value => new Promise((done, fail) => {
+  const env = { ...process.env }
+  if (value === null) delete env.WORKER_BOARD_OFF_AFTER_MS
+  else env.WORKER_BOARD_OFF_AFTER_MS = value
+  const read = "import('./src/state.mjs').then(m => console.log(JSON.stringify(m.OFF_AFTER_ENV_MS)))"
+  execFile(process.execPath, ['-e', read], { cwd: new URL('..', import.meta.url), env, windowsHide: true }, (error, out) => (error ? fail(error) : done(JSON.parse(out))))
+})
+test('F166: the off time is offAfterMinutes on a real board (no env); a board copy\'s WORKER_BOARD_OFF_AFTER_MS, a time over 0, takes its place', async () => {
+  assert.equal(OFF_AFTER_ENV_MS, null, 'the test run sets none')
+  assert.deepEqual(await Promise.all([null, '0', 'abc', '-5', '15000'].map(offEnvWith)), [null, null, null, null, 15_000])
+  assert.equal(offAfterMsOf({}, null), 5 * MIN, 'five minutes unless set')
+  assert.equal(offAfterMsOf({ offAfterMinutes: 60 }, null), 60 * MIN)
+  assert.equal(offAfterMsOf({ offAfterMinutes: 60 }, 15_000), 15_000, 'the env\'s time wins')
 })

@@ -4,8 +4,8 @@
 // evening's chats (the lead idle, two workers busy) through their mods' pings, then nothing for longer than its off time
 // while the workers' conversations are still written: no lane reads unknown or off, no history line says so, and the
 // lead reads as before. Then it hears the lead and one worker again: the worker still silent alone reads off. The
-// evening's minutes run as seconds (the settings' least unknownAfterSeconds and offAfterMinutes). A copy of the board on a
-// made-up project in a temporary folder only.
+// evening's minutes run as seconds (the settings' least unknownAfterSeconds; F166: the off time by the copy's env, 10 s). A
+// copy of the board on a made-up project in a temporary folder only.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
@@ -26,9 +26,13 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
 const NOW = Date.now()
 const MIN = 60_000
-/** The settings' least: a report silent 5 s is unknown, 1 min off (the evening's 30 s and 5 min). */
+/**
+ * The settings' least: a report silent 5 s is unknown (the evening's 30 s). F166 (chat 1, 2026-12-11: one of the go-live check's cases over
+ * 60 s): off after 10 s by the copy's env (WORKER_BOARD_OFF_AFTER_MS; the settings' least is a minute, the evening's 5 min), still past
+ * the unknown time, and the stretch below outlasts both by 15 s as before.
+ */
 const UNKNOWN_S = 5
-const OFF_MIN = 1
+const OFF_MS = 10_000
 const pause = ms => new Promise(done => setTimeout(done, ms))
 
 const freePort = () => new Promise(done => {
@@ -102,10 +106,10 @@ test('the evening of 2026-10-27 through the server\'s own pass: while the board 
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({
     name: 'deaf', project, port, gamePort: 7360, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json'),
-    unknownAfterSeconds: UNKNOWN_S, offAfterMinutes: OFF_MIN,
+    unknownAfterSeconds: UNKNOWN_S,
   }))
   // The board writes its history lines every second, as its look would have every minute that evening.
-  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000' })
+  await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_TICK_MS: '1000', WORKER_BOARD_OFF_AFTER_MS: String(OFF_MS) })
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const base = `http://127.0.0.1:${port}`
   const token = /[0-9a-f]{64}/.exec(await fetch(`${base}/`).then(reply => reply.text()))?.[0]
@@ -138,14 +142,15 @@ test('the evening of 2026-10-27 through the server\'s own pass: while the board 
   const seen = []
   let deafNow = null
   // 2026-11-02 (a gate flake under load: 11 or 19 reads fitted in the stretch when each took seconds): the stretch lasts the
-  // off time and at least READS reads, whichever is longer; well within the board's DEAF_KEEP_MS of 10 minutes.
+  // off time and 15 s and at least READS reads, whichever is longer; well within the board's DEAF_KEEP_MS of 10 minutes. F166: a read a
+  // second, so the reads fit in the shorter stretch.
   const READS = 20
-  while (Date.now() - deafFrom < OFF_MIN * MIN + 15_000 || seen.length < READS) {
+  while (Date.now() - deafFrom < OFF_MS + 15_000 || seen.length < READS) {
     await Promise.all([write('Digger'), write('Weeder')])
     const state = await stateNow()
     seen.push(lanesOf(state))
     deafNow = state.deafNow ?? deafNow
-    await pause(2_000)
+    await pause(1_000)
   }
   const last = await stateNow()
   assert.ok(seen.length >= READS, `the board was asked through the stretch (${seen.length})`)
