@@ -91,10 +91,10 @@ test('F168: a holder\'s lock and its run-log line carry the rules mark and the p
   assert.equal(result.code, 0, result.err)
   const held = JSON.parse(result.out)
   assert.equal(held.rules, RULES_MARK, 'the lock says its rules')
-  assert.equal(held.script.toLowerCase(), HELPER.toLowerCase(), 'and which copy runs it')
+  assert.equal(String(held.script).toLowerCase(), HELPER.toLowerCase(), 'and which copy runs it')
   const line = JSON.parse(readFileSync(runLogPath({ HEAVY_RUN_LOCK: lock }), 'utf8').trim().split('\n').at(-1))
   assert.equal(line.rules, RULES_MARK)
-  assert.equal(line.script.toLowerCase(), HELPER.toLowerCase())
+  assert.equal(String(line.script).toLowerCase(), HELPER.toLowerCase(), 'the run log names the copy too')
   assert.ok(Number.isInteger(RULES_MARK) && RULES_MARK >= 1, 'the mark is a whole number, so a lower one is older')
 })
 
