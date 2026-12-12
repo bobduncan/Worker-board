@@ -114,6 +114,10 @@
 //   measurement, before every run that came after it. Old copies see only a held slot. A backfill's give-way to a gate counts in gaveWay
 //   (settle room, words) but not toward its turn of its own (bare): a run that only started ahead of its turn earns no B1806 kept turn
 //   (chat 1's core review). A backfill in a kept turn still gives way to the run that must be alone before it.
+// - B1920 (2026-12-12): ONE FILE, TWO PLACES. The game holds a byte copy of this file (its tools/sync-queue.mjs writes it, a game test fails when
+//   they differ), so a board step that changes it owes the game's sync, and it imports only node: modules (a test holds it). Two rules of the
+//   game's own are here behind switches its scripts set, off for the board: HEAVY_RUN_STRIP_FENCE=1 (a run of its own never passes on a fence it
+//   did not set: FENCE_ENV) and HEAVY_RUN_LOW_START=1 (an unfenced run starts its command at below normal).
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, statSync, mkdirSync, openSync, closeSync, readFileSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync, writeSync } from 'node:fs'
@@ -1252,7 +1256,7 @@ function stopTree(child, name) {
  * The same lines in both repositories' copies of this helper.
  */
 export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
-/** B1920 (from the game's copy, S5 fix 2026-11-27): the words a fenced run gives its command, and only a run under it may pass on. */
+/** B1920 (the game's S5 fix of 2026-11-27, behind HEAVY_RUN_STRIP_FENCE=1): the words a fenced run gives its command, and only a run under it may pass on. */
 export const FENCE_ENV = Object.freeze(['HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_PRIORITY'])
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
@@ -1483,11 +1487,14 @@ export async function runOneAtATime({
         // HEAVY_RUN_MAX_MS, a go-live's cap on Low (125 minutes): a run its tests start keeps the cap it was given, else the queue's own.
         // B1806: nor another run's HEAVY_RUN_PIECES: only this run's own, for a run that gives way.
         const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MAX_MS: _maxMs, HEAVY_RUN_PIECES: _pieces, ...kept } = env
-        // B1920 (S5 fix of 2026-11-27, from the game's copy): a run of its own (not under another) never passes on a fence it did not set: a
-        // fenced run's tests start their own runs, and an unfenced one must not say the outer fence's mask, cores or priority to its command.
-        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name) && (env.HEAVY_RUN_HELD === '1' || !FENCE_ENV.includes(name))))
+        // B1920 (the game's S5 fix of 2026-11-27), only with HEAVY_RUN_STRIP_FENCE=1 (the game's scripts set it; the board's tests read the inherited
+        // fence words, so it is off here): a run of its own (not under another) never passes on a fence it did not set.
+        const strips = env.HEAVY_RUN_STRIP_FENCE === '1' && env.HEAVY_RUN_HELD !== '1'
+        const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name) && !(strips && FENCE_ENV.includes(name))))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
-        const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : null
+        // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's scripts) an unfenced run of its own starts its command at below normal, so the
+        // person's programs go first; the board leaves it at its own priority (its tools/test.mjs lowers its node --test).
+        const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : env.HEAVY_RUN_LOW_START === '1' ? 'BelowNormal' : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
         child.on('error', (error) => {
           say(`one-at-a-time: could not start the command: ${error.message}`)

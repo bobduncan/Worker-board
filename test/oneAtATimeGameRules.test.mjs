@@ -2,7 +2,7 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
@@ -33,14 +33,38 @@ test('B1920 (S5 fix of 2026-11-27): the words that name a fence are these three'
   assert.deepEqual([...FENCE_ENV], ['HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_PRIORITY'])
 })
 
-test('B1920: a run of its own never passes on a fence it did not set (no mode file: unfenced)', () => {
+test('B1920: off (the board): a run of its own passes on the fence words it was given, as before', () => {
   const got = runWith(SAYS, FENCE)
+  assert.equal(got.code, 0, got.err)
+  assert.ok(got.out.includes('["0xF0","4","Idle"]'), `the command saw ${got.out}`)
+})
+
+test('B1920 (HEAVY_RUN_STRIP_FENCE=1, the game): a run of its own never passes on a fence it did not set (no mode file: unfenced)', () => {
+  const got = runWith(SAYS, { ...FENCE, HEAVY_RUN_STRIP_FENCE: '1' })
   assert.equal(got.code, 0, got.err)
   assert.ok(got.out.includes('[null,null,null]'), `the command saw ${got.out}`)
 })
 
-test('B1920: a run under another (HEAVY_RUN_HELD) keeps the fence it was born with', () => {
-  const got = runWith(SAYS, { ...FENCE, HEAVY_RUN_HELD: '1' })
+test('B1920: a run under another (HEAVY_RUN_HELD) keeps the fence it was born with, also with the switch on', () => {
+  const got = runWith(SAYS, { ...FENCE, HEAVY_RUN_HELD: '1', HEAVY_RUN_STRIP_FENCE: '1' })
   assert.equal(got.code, 0, got.err)
   assert.ok(got.out.includes('["0xF0","4","Idle"]'), `the command saw ${got.out}`)
+})
+
+const PRIORITY = 'process.stdout.write("PRIO " + require("node:os").getPriority(0))'
+test('B1920 (HEAVY_RUN_LOW_START=1, the game, B1520): an unfenced run starts its command at below normal; without the switch at its own priority', { skip: process.platform === 'win32' ? false : 'Windows only' }, () => {
+  const low = runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1' })
+  assert.match(low.out, /PRIO 10/, `below normal: ${low.out} ${low.err}`)
+  const plain = runWith(PRIORITY)
+  assert.match(plain.out, /PRIO (-?\d+)/)
+  assert.ok(Number(plain.out.match(/PRIO (-?\d+)/)[1]) < 10, `the board keeps its own priority: ${plain.out}`)
+})
+
+test('B1920: the queue file is self-contained (only node: imports), because the game holds a byte copy of it', () => {
+  const text = readFileSync(HELPER, 'utf8')
+  const froms = [...text.matchAll(/^\s*(?:import|export)\b[^\n]*?\bfrom\s+['"]([^'"]+)['"]/gm)].map(one => one[1])
+  const dynamic = [...text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]/g)].map(one => one[1])
+  const requires = [...text.matchAll(/\brequire\(\s*['"]([^'"]+)['"]/g)].map(one => one[1])
+  assert.ok(froms.length > 3, 'the imports were found')
+  for (const spec of [...froms, ...dynamic, ...requires]) assert.ok(spec.startsWith('node:'), `${spec}: only node: modules, the game's copy could not resolve anything else`)
 })
