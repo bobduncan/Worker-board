@@ -33,7 +33,7 @@ import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../s
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
 import { asRepoPath, pathsOf } from '../src/goliveFiles.mjs'
 import { guardFiles } from '../src/guardFiles.mjs'
-import { STALE_LOCK_MS, asciiJson, checkOf, gateFactor, levelsSeen, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
+import { STALE_LOCK_MS, asciiJson, checkOf, gateFactor, levelsSeen, ownStart, pidRuns, processStart, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
 import { wholeOnly } from '../src/testEvents.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
@@ -226,8 +226,14 @@ export function command(name, args) {
     const by = need(given, 'by')
     const branch = need(given, 'branch')
     const pid = Number(need(given, 'pid'))
-    // F39: --check-pid (land.ps1 gives it): a lock whose landing process is gone is broken at once.
-    const took = takeLock(need(given, 'file'), { by, branch, pid, staleMs, runs: given['check-pid'] === 'yes' ? pidRuns : null })
+    // F170: the holder's start time goes in the lock beside its pid (land.ps1 names its own pid, this program's parent, so the OS's is
+    // read; this program's own from node's uptime). One that cannot be read is left out: the lock then counts by the pid alone.
+    const read = pid === process.pid ? { state: 'started', ms: ownStart() } : processStart(pid)
+    const started = read.state === 'started' ? read.ms : null
+    // F39: --check-pid (land.ps1 gives it): a lock whose landing process is gone is broken at once. F170: so is one whose pid runs
+    // another process now (its start time is not the lock's).
+    const check = given['check-pid'] === 'yes'
+    const took = takeLock(need(given, 'file'), { by, branch, pid, started, staleMs, runs: check ? pidRuns : null, startOf: check ? processStart : null })
     say(took.ok ? { ok: true, by, branch, pid, at: took.token.at, broke: took.broke } : { ok: false, why: took.why })
     return took.ok ? 0 : 1
   }

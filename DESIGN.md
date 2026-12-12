@@ -10106,10 +10106,20 @@ can't read its messages", point 9), for the landing and its rollback alike; B177
   for a look, the gate log gets a `teardown:` line and the landings line the reason ("has no happy-dom after the gate (it was
   emptied): run npm ci ..." or "the gate's junction ... could not be removed"); a refusal of the gate itself carries it as
   "; and ...". The next run sweeps the leftover.
-- **One landing at a time**: `data/landing.lock` (`by`, `branch`, `at`, `pid`; since F39 also `since` and `phase`, see "F39" below), made by an exclusive create. Held by another
+- **One landing at a time**: `data/landing.lock` (`by`, `branch`, `at`, `pid`; since F39 also `since` and `phase`, see "F39" below; since F170 `started`), made by an exclusive create. Held by another
   and younger than 15 minutes: refused (since F39 "<by> lands <branch> since HH:MM: land after it", before any gate); older, or its land.ps1 gone (F39): broken with the
   line "broke a stale landing lock of ...", one breaker at a time. Refreshed at every phase (a heartbeat, `lock-refresh`), so a live landing never looks stale; one taken over meanwhile is a refusal
   before main moves. Released in a `finally`, and only by the run that took it.
+  "Its land.ps1 gone" (F170, 2026-12-12; F169 (c): a killed landing's pid ran again under load, or answered EPERM, and the next landing
+  was refused "chat 3 lands feat-a since 08:03"): the lock also keeps `started`, its holder's process start time (Unix ms; `lock-take` reads
+  the OS's for land.ps1's pid: Win32_Process's CreationDate by a hidden PowerShell, about 500 ms, bounded at 10 s; CIM, not Process.StartTime, which a protected or system process refuses), and the holder counts as running only when its pid runs AND started
+  within 2 s of it (src/landing.mjs `holderRuns`, `START_TOLERANCE_MS`: both times are the OS's creation time; a pid taken again starts
+  after its holder ended, and a land.ps1 lives far longer than that before it takes the lock). The pid alone counts, as before, for a lock
+  without `started` (an older one, or a start time that could not be read at take), on a platform with no reader, and when the read fails
+  or times out now: a slow read never makes a live landing dead; a pid with no process is gone. One rule for `lock-take --check-pid` and
+  every reader of the lock (`goLiveNow`, `landingRestarts`); those readers run in the board and the watchers and never wait for a read:
+  `startSoon` reads in the background and keeps the answer 30 s (unread until then: the pid alone). The heartbeat keeps `started`.
+  Pinned by `test/landingStart.test.mjs`. Not changed: the other users of `pidRuns` (the test queue, server.mjs, the go-live runner).
   Under the lock the checks run once more, because main may have moved during the gate: the branch still contains main and
   is still at the gated head ("main moved during the gate: merge and land again"), the checkout is clean, no debugger.
 - **A debugger holds a board** (2026-11-04 17:11: a worker's `trace-b978.mjs` held the old child on 4310): for each board's

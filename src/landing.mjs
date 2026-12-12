@@ -3,6 +3,7 @@
 // Node's own modules only, so the script can copy this file and its caller aside at its start and run them from there
 // (the landing moves the checkout the script came from).
 
+import { execFile, spawnSync } from 'node:child_process'
 import { existsSync, linkSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 import { basename, join } from 'node:path'
@@ -17,10 +18,97 @@ export function pidRuns(pid) {
   }
 }
 
-/** Whether a landing lock (`lockHolder`) is a landing that runs, in any phase: not older than `staleMs`, and its process still runs. */
-function landingRuns(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns } = {}) {
+/**
+ * F170 (2026-12-12): how far apart two start times of one process may be and still name the same process (ms). The lock's `started`
+ * and the OS's both come from the process's creation time (exact to the ms); only a holder that writes its own start time
+ * (`ownStart`: now minus node's uptime) is off by a few ms. A pid taken again starts after its holder ended, and a land.ps1 lives
+ * far longer than this before it takes the lock (worktree, guards, gate start), so a reused pid is never within it.
+ */
+export const START_TOLERANCE_MS = 2000
+/** F170: the bound of one read of a start time by tools/landing.mjs lock-take (a program of its own: it may wait). */
+export const START_READ_MS = 10_000
+/** F170: the bound of a background read (`startSoon`), and how long its answer is kept for a pid. */
+const START_SOON_READ_MS = 5000
+const START_KEEP_MS = 30_000
+
+/** F170: this process's own start time (ms), from node's uptime: within a few ms of the OS's. */
+export const ownStart = () => Math.round(Date.now() - process.uptime() * 1000)
+
+// Windows only: the start time as Unix ms, "gone" for a pid no process has; anything else (a failed query, no creation time, a timeout)
+// is unread. Win32_Process's CreationDate, not Process.StartTime: StartTime needs a handle, which a protected or system process refuses
+// ("access denied", the EPERM case of F169 (c)), while CIM reads every process without elevation. Measured 2026-12-12: about 500 ms a read.
+const startScript = pid => `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${pid}" -ErrorAction Stop; if (-not $p) { 'gone'; exit 0 }; if (-not $p.CreationDate) { exit 3 }; [string]([DateTimeOffset]::new($p.CreationDate).ToUnixTimeMilliseconds())`
+const startArgs = pid => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', startScript(pid)]
+
+/** F170: what a read of a start time said: `{ state: 'started', ms }`, `{ state: 'gone' }` or `{ state: 'unread', why }`. PURE. */
+export function startOfOutput({ error = null, status = 0, stdout = '' } = {}) {
+  if (error) return { state: 'unread', why: String(error?.code ?? error?.message ?? error) }
+  const said = String(stdout ?? '').trim()
+  if (status === 0 && said === 'gone') return { state: 'gone' }
+  if (status === 0 && /^\d+$/.test(said)) return { state: 'started', ms: Number(said) }
+  return { state: 'unread', why: `ended with ${status}: ${said.slice(0, 80)}` }
+}
+
+/**
+ * F170: the OS's start time of process `pid` (see `startOfOutput`), read at once. Windows: one PowerShell with a CIM query (about 500 ms), hidden,
+ * bounded by `timeoutMs`, its whole output read. Any other platform, or a pid that is no number: unread. `spawn` is the tests' seam.
+ */
+export function processStart(pid, { timeoutMs = START_READ_MS, spawn = spawnSync, platform = process.platform } = {}) {
+  if (platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return { state: 'unread', why: 'no start time on this platform' }
+  const ran = spawn('powershell.exe', startArgs(pid), { encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024 })
+  return startOfOutput(ran)
+}
+
+/** F170: the background reads' answers by pid, `{ read, at }` (`read` null while one runs). */
+const startsKept = new Map()
+
+/**
+ * F170: the start time of `pid` as last read, for the board's own readers of the lock (server.mjs, the watchers), which must never
+ * wait ~500 ms in a sync read: an answer younger than START_KEEP_MS, else unread now and one background read (hidden, bounded, its
+ * whole output read, never holding the process open) whose answer the next call gets. Unread counts by the pid alone (today's rule).
+ */
+export function startSoon(pid, { now = Date.now(), run = execFile, platform = process.platform } = {}) {
+  if (platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return { state: 'unread', why: 'no start time on this platform' }
+  const kept = startsKept.get(pid)
+  if (kept !== undefined && kept.read !== null && now - kept.at < START_KEEP_MS) return kept.read
+  if (kept === undefined || kept.read !== null || now - kept.at > 2 * START_SOON_READ_MS) {
+    for (const [one, entry] of startsKept) if (entry.read !== null && now - entry.at >= START_KEEP_MS) startsKept.delete(one)
+    startsKept.set(pid, { read: null, at: now })
+    try {
+      const child = run('powershell.exe', startArgs(pid), { encoding: 'utf8', windowsHide: true, timeout: START_SOON_READ_MS, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+        startsKept.set(pid, { read: startOfOutput({ error, status: error ? (error.code ?? 1) : 0, stdout }), at: Date.now() })
+      })
+      child?.unref?.()
+      child?.stdout?.unref?.()
+      child?.stderr?.unref?.()
+    } catch (error) {
+      startsKept.set(pid, { read: startOfOutput({ error }), at: now })
+    }
+  }
+  return { state: 'unread', why: 'reading' }
+}
+
+/**
+ * F39, F170: whether the process of a landing lock (`lockHolder`) is still the one that took it. No pid: yes (today's rule). Its pid
+ * runs no process (`runs`): no. A lock with no start time (before F170, or written where none could be read) counts by the pid alone,
+ * so does a start time that cannot be read now (`startOf` unread, or none given: never a live holder called dead for a slow read).
+ * Else only when the pid's process is gone (no) or started within START_TOLERANCE_MS of the lock's `started`: a pid taken again by
+ * another process after a killed landing (F169 (c), live 2026-12-12) is no longer its holder.
+ */
+export function holderRuns(holder, { runs = pidRuns, startOf = null } = {}) {
+  if (!Number.isInteger(holder.pid)) return true
+  if (!runs(holder.pid)) return false
+  if (!Number.isFinite(holder.started) || typeof startOf !== 'function') return true
+  const read = startOf(holder.pid)
+  if (read?.state === 'gone') return false
+  if (read?.state !== 'started') return true
+  return Math.abs(read.ms - holder.started) <= START_TOLERANCE_MS
+}
+
+/** Whether a landing lock (`lockHolder`) is a landing that runs, in any phase: not older than `staleMs`, and its process still runs (`holderRuns`). */
+function landingRuns(holder, { staleMs = STALE_LOCK_MS, runs = pidRuns, startOf = startSoon } = {}) {
   if (holder === null || holder === undefined || holder.ageMs >= staleMs) return false
-  return !(Number.isInteger(holder.pid) && !runs(holder.pid))
+  return holderRuns(holder, { runs, startOf })
 }
 
 /**
@@ -224,7 +312,8 @@ function createWhole(file, info) {
 }
 
 /**
- * Who holds the lock and for how long: `{ by, branch, at, pid, ageMs }`, null when there is none. A file nobody can read
+ * Who holds the lock and for how long: `{ by, branch, at, since, phase, pid, ageMs }` and, since F170, `started` when the lock has it;
+ * null when there is none. A file nobody can read
  * (torn, empty) is held by "unknown" and as old as the file.
  */
 export function lockHolder(file, now = Date.now()) {
@@ -248,7 +337,10 @@ export function lockHolder(file, now = Date.now()) {
   const since = typeof read.since === 'string' && Number.isFinite(Date.parse(read.since)) ? read.since : at
   // F39, review 7: the phase, 'gate' (the tests run) or 'land' (main moves, the boards restart); a lock of before F39 has none: 'land'.
   const phase = read.phase === 'gate' ? 'gate' : 'land'
-  return { by: typeof read.by === 'string' ? read.by : 'unknown', branch: typeof read.branch === 'string' ? read.branch : 'unknown', at, since, phase, pid: Number.isInteger(read.pid) ? read.pid : null, ageMs: now - Date.parse(at) }
+  const holder = { by: typeof read.by === 'string' ? read.by : 'unknown', branch: typeof read.branch === 'string' ? read.branch : 'unknown', at, since, phase, pid: Number.isInteger(read.pid) ? read.pid : null, ageMs: now - Date.parse(at) }
+  // F170: the holder's process start time (Unix ms), only when the lock has one (a lock of before F170 has none: `holderRuns`).
+  if (Number.isFinite(read.started)) holder.started = read.started
+  return holder
 }
 
 /** A gate log older than this with no landings line is a cut landing's (the gate takes 10 to 60 minutes): no landing runs for it. */
@@ -325,10 +417,10 @@ export function runningLanding({ dir, now = Date.now(), staleMs = STALE_LOCK_MS,
  * Takes the landing lock: `{ ok: true, token, broke }` (`broke` the line about a stale lock that was broken, else null) or
  * `{ ok: false, why }`. Held by another and not older than `staleMs`: refused, naming who, the branch and since when. Older:
  * broken and taken. Two that find a stale lock at once break it one after the other (a guard file), and the second sees the
- * first's fresh lock.
+ * first's fresh lock. `started` (F170): the holder's process start time, kept in the lock for `holderRuns`.
  */
-export function takeLock(file, { by, branch, pid, now = Date.now(), staleMs = STALE_LOCK_MS, runs = null }) {
-  const info = { by, branch, at: new Date(now).toISOString(), since: new Date(now).toISOString(), phase: 'gate', pid }
+export function takeLock(file, { by, branch, pid, started = null, now = Date.now(), staleMs = STALE_LOCK_MS, runs = null, startOf = null }) {
+  const info = { by, branch, at: new Date(now).toISOString(), since: new Date(now).toISOString(), phase: 'gate', pid, ...(Number.isFinite(started) ? { started } : {}) }
   const guard = `${file}.breaking`
   let broke = null
   for (let tries = 0; tries < 40; tries += 1) {
@@ -342,7 +434,8 @@ export function takeLock(file, { by, branch, pid, now = Date.now(), staleMs = ST
     // F39: the words a second landing gets at once, before any gate.
     // F39: with `runs` (land.ps1 asks for it), a lock whose landing process is gone is stale at once: a land.ps1 killed mid-gate (the
     // lock is held through the whole gate) frees it for the next one, long before the age rule.
-    const isGone = typeof runs === 'function' && Number.isInteger(holder.pid) && !runs(holder.pid)
+    // F170: with `startOf` too, a pid that runs another process now (its start time is not the lock's `started`) is gone as well.
+    const isGone = typeof runs === 'function' && Number.isInteger(holder.pid) && !holderRuns(holder, { runs, startOf })
     if (holder.ageMs <= staleMs && !isGone) return { ok: false, why: `${holder.by} lands ${holder.branch} since ${hhmm(holder.since)}: land after it` }
     // Stale: one breaker at a time; a guard a crashed breaker left is removed once it is a minute old.
     if (!createWhole(guard, { pid, at: new Date().toISOString() })) {
@@ -407,7 +500,7 @@ const lostWhy = holder => (holder === null ? 'the landing lock is gone' : `the l
 export function refreshLock(file, token, now = Date.now(), phase = null, { rename = renameSync, wait = nap } = {}) {
   const holder = lockHolder(file, now)
   if (!holds(holder, token)) return { ok: false, why: lostWhy(holder) }
-  const next = { by: holder.by, branch: holder.branch, at: new Date(now).toISOString(), since: holder.since, phase: phase === 'land' || phase === 'gate' ? phase : holder.phase, pid: token.pid }
+  const next = { by: holder.by, branch: holder.branch, at: new Date(now).toISOString(), since: holder.since, phase: phase === 'land' || phase === 'gate' ? phase : holder.phase, pid: token.pid, ...(Number.isFinite(holder.started) ? { started: holder.started } : {}) }
   const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
   writeFileSync(temp, JSON.stringify(next))
   let moved = false
