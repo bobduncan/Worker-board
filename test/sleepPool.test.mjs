@@ -2,10 +2,11 @@
 // .claude/overview/briefs/sleep-pool.md): the plan of which listed files run in K slots of their own, the two pools merged into one run's
 // stream, the gate's lines, and the measurement's own pieces. The real case runs the same made-up files in one pool and in two: the same
 // tests, cases, whole-file failures, verdict and code.
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { compose, Readable } from 'node:stream'
@@ -103,7 +104,7 @@ test('the plan has no sleep pool outside the fence, at K = 0 (Low), without a li
   assert.deepEqual([fencedRun({ HEAVY_RUN_CORES: '20' }), fencedRun({}), fencedRun({ HEAVY_RUN_CORES: '' }), fencedRun({ HEAVY_RUN_CORES: '0' })], [true, false, false, false])
   assert.deepEqual([threadsOf({ HEAVY_RUN_CORES: '20' }, 24), threadsOf({}, 24)], [20, 12])
   none(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: true, slots: 1 }), 'sleep pool: none (K = 0 at 1 slot)')
-  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json could not be read)')
+  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (the list could not be read (data/sleep-bound.json, test/sleep-bound.json))')
   none(sleepPlan({ files, list: sleepListOf('nonsense'), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json is not JSON)')
   none(sleepPlan({ files, list: listOf([]), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json lists no file)')
   // A listed file that cannot be read now is changed: it runs in the CPU slots.
@@ -504,4 +505,56 @@ test('the measurement runs only alone in the queue: outside it, it starts nothin
     assert.equal(ran.status, 2, JSON.stringify(extra))
     assert.match(ran.stderr, /runs only alone in the queue/)
   }
+})
+
+test('F169 (c): the plan here reads the main checkout\'s data list first, and says so; without it, the repo\'s list in the folder (one release)', () => {
+  const one = (file, bytes) => entry(file, { hash: contentHash(Buffer.from(bytes)) })
+  const disk = new Map([
+    [join('C:/main', 'data', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [one('test/a.test.mjs', 'A')] }))],
+    [join('C:', 'b', 'test', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [one('test/b.test.mjs', 'B')] }))],
+    [join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A')], [join('C:', 'b', 'test', 'b.test.mjs'), Buffer.from('B')],
+  ])
+  const read = (file) => disk.get(file) ?? null
+  const git = () => 'C:/main/.git\n'
+  const times = new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 60], ['test/c.test.mjs', 500]])
+  const files = ['test/c.test.mjs', 'test/a.test.mjs', 'test/b.test.mjs']
+  const fromData = sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read })
+  assert.deepEqual(fromData.sleep, ['test/a.test.mjs'])
+  assert.match(fromData.lines[0], /^sleep pool: 4 at once, 1 file \(list of 2026-12-07 in data\)$/)
+  disk.delete(join('C:/main', 'data', 'sleep-bound.json'))
+  const fromRepo = sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read })
+  assert.deepEqual(fromRepo.sleep, ['test/b.test.mjs'])
+  assert.match(fromRepo.lines[0], /^sleep pool: 4 at once, 1 file \(list of 2026-12-07\)$/)
+})
+
+test('F169 (c): a trial copy (a clone of the main checkout) reads its own data list, never the main checkout\'s', (t) => {
+  const root = mkdtempSync(join(os.tmpdir(), 'sleep-trial-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const main = join(root, 'main')
+  const trial = join(root, 'trial')
+  const run = (cwd, ...args) => {
+    const done = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', windowsHide: true })
+    assert.equal(done.status, 0, `git ${args.join(' ')}: ${done.stderr}`)
+    return done.stdout
+  }
+  spawnSync('git', ['init', '-q', '-b', 'main', main], { windowsHide: true })
+  writeFileSync(join(main, '.gitignore'), 'data/\n')
+  mkdirSync(join(main, 'test'))
+  writeFileSync(join(main, 'test', 'a.test.mjs'), 'A')
+  writeFileSync(join(main, 'test', 'b.test.mjs'), 'B')
+  run(main, 'add', '-A')
+  run(main, 'commit', '-q', '-m', 'main')
+  run(root, 'clone', '-q', main, trial)
+  const listed = (file, bytes) => `${JSON.stringify({ entries: [entry(file, { hash: contentHash(Buffer.from(bytes)) })] })}\n`
+  for (const [folder, file, bytes] of [[main, 'test/a.test.mjs', 'A'], [trial, 'test/b.test.mjs', 'B']]) {
+    mkdirSync(join(folder, 'data'), { recursive: true })
+    writeFileSync(join(folder, 'data', 'sleep-bound.json'), listed(file, bytes))
+  }
+  const gitIn = (args) => {
+    const done = spawnSync('git', args, { cwd: trial, encoding: 'utf8', windowsHide: true })
+    return done.status === 0 ? done.stdout : null
+  }
+  const plan = sleepPlanHere({ files: ['test/c.test.mjs', 'test/a.test.mjs', 'test/b.test.mjs'], times: new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 60], ['test/c.test.mjs', 500]]), slots: 12, fenced: true, git: gitIn, cwd: trial })
+  assert.deepEqual(plan.sleep, ['test/b.test.mjs'], plan.lines.join('\n'))
+  assert.match(plan.lines[0], / in data\)/)
 })

@@ -1423,6 +1423,23 @@ function Invoke-DailyRun([string]$WorkDir) {
   if ($said.json.result -ne 'green') { Say "note: $says (it refuses nothing)" }
 }
 
+# F169 (c): the sleep pool's daily measurement (tools/sleepDaily.mjs), once a day after a landing. The main checkout's copy (main is at the
+# landed head now) starts it hidden and on its own and says what it took; the job waits in the queue for a quiet PC and measures alone in a
+# worktree of its own. This go-live waits for nothing and is refused nothing. On for the PC's own run (no -Config), or with "sleepDaily": true.
+function Start-SleepDaily {
+  if (-not [bool](Get-Setting 'sleepDaily' ($null -eq $cfg))) { return }
+  $tool = Join-Path $script:mainDir 'tools\sleepDaily.mjs'
+  if (-not (Test-Path -LiteralPath $tool)) { return }
+  $run = Invoke-Native $node @($tool, 'start', '--board', $script:mainDir, '--data', $script:dataDir, '--temp', $script:tempRoot) $script:mainDir 60
+  $json = $null
+  if ($run.out -ne '') { try { $json = (@($run.out -split "`n") | Select-Object -Last 1) | ConvertFrom-Json } catch { $json = $null } }
+  if ($null -eq $json) { $says = "sleep pool: the daily measurement did not start: $($run.err)" }
+  elseif ($json.started -eq $true) { $says = "sleep pool: measuring $(@($json.files) -join ', ') after this go-live, alone on a quiet PC (its log: $($json.log))" }
+  else { $says = "sleep pool: no daily measurement started ($($json.why))" }
+  Say $says
+  if ($null -ne $script:gateLog -and (Test-Path -LiteralPath $script:gateLog)) { [System.IO.File]::AppendAllText($script:gateLog, "$says`r`n") }
+}
+
 # One check: refuses a go-live because a run of its gate was stopped: could-not-check, or own-gate when it hung in the change's own
 # files only (src/runStop.mjs stopKind). The landings line gets its `stop`. $Run is main, rerun (with its file, $Test, the worktree it
 # was in, $Folder, and rerun-step's answer, $Next: its own words and kind stand when the run's verdict did not reach this script) or mod.
@@ -1977,6 +1994,7 @@ function Invoke-Run {
     # 7. The landed branch is cleaned up: gone from the remote and the main checkout (fully merged: main is at its head).
     try { Remove-LandedBranch } catch { Say "note: the branch $Branch could not be cleaned up: $($_.Exception.Message)" }
     Say "landed: $Branch by $By"
+    try { Start-SleepDaily } catch { Say "note: the sleep pool's daily measurement could not start: $($_.Exception.Message)" }
   } else {
     # 6. Roll back with a revert commit.
     Complete-Rollback $failure

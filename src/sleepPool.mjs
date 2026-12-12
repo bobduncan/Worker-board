@@ -13,8 +13,15 @@ import path from 'node:path'
 
 import { logTimes, mainCheckout } from './testOrder.mjs'
 
-/** The list a measurement writes, in the board's folder. */
+/** The list a measurement wrote in the board's folder until F169 (c); read for one release while the data folder has no list of its own. */
 export const SLEEP_LIST = 'test/sleep-bound.json'
+/**
+ * F169 (c): the list, in the main checkout's data folder (a measurement of this PC, kept beside landings.jsonl, never in git), written by
+ * tools/sleepBound.mjs measure and the daily measurement (tools/sleepDaily.mjs).
+ */
+export const SLEEP_DATA = 'sleep-bound.json'
+/** F169 (c): the most files one daily measurement takes; the rest roll to the next day. */
+export const DAILY_MOST = 6
 /** The most extra slots (the replay: 3 give the strict set its whole gain; 4 leave room). */
 export const MOST_EXTRA = 4
 /** The most files the list may hold (the guard). */
@@ -59,23 +66,23 @@ export function entryFault(one) {
   return null
 }
 
-/** The list's text checked: `{ entries, measured }` (measured: the newest entry's date), or `{ why }`. PURE. */
-export function sleepListOf(text) {
+/** The list's text checked: `{ entries, measured }` (measured: the newest entry's date), or `{ why }` naming the list (`name`). PURE. */
+export function sleepListOf(text, name = SLEEP_LIST) {
   let list
   try {
     list = JSON.parse(String(text).replace(/^﻿/, ''))
   } catch {
-    return { why: `${SLEEP_LIST} is not JSON` }
+    return { why: `${name} is not JSON` }
   }
   const entries = list?.entries
-  if (!Array.isArray(entries)) return { why: `${SLEEP_LIST} has no list of entries` }
-  if (entries.length > MOST_LISTED) return { why: `${SLEEP_LIST} holds ${entries.length} files, over ${MOST_LISTED}` }
+  if (!Array.isArray(entries)) return { why: `${name} has no list of entries` }
+  if (entries.length > MOST_LISTED) return { why: `${name} holds ${entries.length} files, over ${MOST_LISTED}` }
   for (const one of entries) {
     const fault = entryFault(one)
-    if (fault !== null) return { why: `${SLEEP_LIST}: ${fault}` }
+    if (fault !== null) return { why: `${name}: ${fault}` }
   }
   const names = entries.map((one) => keyOf(one.file))
-  if (new Set(names).size !== names.length) return { why: `${SLEEP_LIST} names a file twice` }
+  if (new Set(names).size !== names.length) return { why: `${name} names a file twice` }
   return { entries, measured: entries.map((one) => one.measured).sort().at(-1) ?? null }
 }
 
@@ -146,12 +153,12 @@ export function driftOf({ entries, gates }) {
  * The CPU pool's expected end is its files placed on `slots` slots by those times (a file without one counts 0 s: the end comes early, so
  * fewer sleep files fit). A candidate, longest first, goes on the sleep slot that ends first only when it ends there by that end. PURE.
  */
-export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = new Map() }) {
+export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = new Map(), from = null }) {
   const k = sleepSlots(slots)
   const none = (why) => ({ cpu: files, sleep: [], k: 0, lines: [`sleep pool: none (${why})`] })
   if (fenced !== true) return none('the run is unfenced')
   if (k === 0) return none(`K = 0 at ${slots} slot${slots === 1 ? '' : 's'}`)
-  if (list === null || list === undefined) return none(`${SLEEP_LIST} could not be read`)
+  if (list === null || list === undefined) return none(`the list could not be read (data/${SLEEP_DATA}, ${SLEEP_LIST})`)
   if (list.why) return none(list.why)
   if (list.entries.length === 0) return none(`${SLEEP_LIST} lists no file`)
   const seconds = new Map([...(times ?? new Map())].map(([file, value]) => [keyOf(file), value]))
@@ -162,12 +169,13 @@ export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = n
   for (const file of files) {
     const one = listed.get(keyOf(file))
     if (one === undefined) continue
-    if (hashOf(file) !== one.hash) {
+    const stale = staleOf(file, one, hashOf, drift)
+    if (stale === 'changed') {
       changed.push(file)
       continue
     }
-    const drifted = drift.get(keyOf(file))
-    if (drifted !== undefined) {
+    if (stale !== null) {
+      const drifted = drift.get(keyOf(file))
       over.push(`${file} (${Math.round(drifted.seconds)} s over ${Math.round(drifted.limit)}) over band since ${drifted.since}: needs a measurement`)
       continue
     }
@@ -190,7 +198,7 @@ export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = n
     ...over,
     ...(noRoom.length > 0 ? [`no room before the CPU pool's end (${Math.round(cpuEnd)} s): ${noRoom.join(', ')}`] : []),
   ]
-  const lines = [`sleep pool: ${k} at once, ${sleep.size} file${sleep.size === 1 ? '' : 's'} (list of ${list.measured})${back.length > 0 ? `; back in the ${slots}: ${back.join('; ')}` : ''}`]
+  const lines = [`sleep pool: ${k} at once, ${sleep.size} file${sleep.size === 1 ? '' : 's'} (list of ${list.measured}${from === 'data' ? ' in data' : ''})${back.length > 0 ? `; back in the ${slots}: ${back.join('; ')}` : ''}`]
   return { cpu: files.filter((file) => !sleep.has(file)), sleep: files.filter((file) => sleep.has(file)), k, lines }
 }
 
@@ -253,23 +261,62 @@ const bytesOrNull = (file) => {
 }
 
 /**
- * sleepPlan for a go-live here: the list from `cwd`'s SLEEP_LIST, each listed file's hash from `cwd`, the drift from the landed gates the
+ * sleepPlan for a go-live here: the list listTextOf finds (the main checkout's data list, else `cwd`'s SLEEP_LIST), each listed file's hash from `cwd`, the drift from the landed gates the
  * main checkout keeps (`git` finds it, as testOrder's; none found: no drift known) since the list's oldest measurement. `read(path)` gives a
  * file's bytes or null (the tests' seam).
  */
 export function sleepPlanHere({ files, times, slots, fenced, git, cwd = process.cwd(), read = bytesOrNull }) {
-  const text = read(path.join(cwd, SLEEP_LIST))
-  const list = text === null ? null : sleepListOf(text.toString('utf8'))
+  const main = typeof git === 'function' ? mainCheckout(git) : null
+  const { text, from } = listTextOf({ data: main === null ? null : path.join(main, 'data'), repo: cwd, read })
+  const list = text === null ? null : sleepListOf(text, from === 'data' ? `data/${SLEEP_DATA}` : SLEEP_LIST)
   const hashOf = (file) => {
     const bytes = read(path.resolve(cwd, file))
     return bytes === null ? null : contentHash(bytes)
   }
   const entries = list?.entries ?? []
-  const main = entries.length > 0 && typeof git === 'function' ? mainCheckout(git) : null
   const textOf = (file) => read(file)?.toString('utf8') ?? null
   const oldest = entries.map((one) => one.measured).sort()[0]
-  const drift = main === null ? new Map() : driftOf({ entries, gates: gatesSince(textOf(path.join(main, 'data', 'landings.jsonl')), textOf, oldest) })
-  return sleepPlan({ files, list, hashOf, times, slots, fenced, drift })
+  const drift = main === null || entries.length === 0 ? new Map() : driftOf({ entries, gates: gatesSince(textOf(path.join(main, 'data', 'landings.jsonl')), textOf, oldest) })
+  return sleepPlan({ files, list, hashOf, times, slots, fenced, drift, from })
+}
+
+/**
+ * F169 (c): the list's text and where it came from, `{ text, from }`: the data folder's list (`from` 'data'), else, for one release (chat 1,
+ * 2026-12-12), the repo's SLEEP_LIST in `repo` ('repo'); `{ text: null, from: null }` when neither can be read. `data` null: no data
+ * folder known. `read(path)` a file's bytes or null. One reader for the gate, the measurement and the daily start. PURE but for read.
+ */
+export function listTextOf({ data, repo, read }) {
+  const own = data === null ? null : read(path.join(data, SLEEP_DATA))
+  if (own !== null) return { text: own.toString('utf8'), from: 'data' }
+  const old = read(path.join(repo, SLEEP_LIST))
+  return old === null ? { text: null, from: null } : { text: old.toString('utf8'), from: 'repo' }
+}
+
+/**
+ * Why a listed entry no longer holds, or null: 'changed' (its file's content now, `hashOf(file)`, is not what was measured) or
+ * `over its band since <day>` (driftOf's answer has it). One rule for the gate (sleepPlan) and the daily measurement (dueFiles). PURE but for
+ * hashOf.
+ */
+export function staleOf(file, one, hashOf, drift) {
+  if (hashOf(file) !== one.hash) return 'changed'
+  const drifted = drift.get(keyOf(file))
+  return drifted === undefined ? null : `over its band since ${drifted.since}`
+}
+
+/**
+ * F169 (c): the files a daily measurement takes, `[{ file, why }]`: of today's strict set (`strict`, sleepBound's rows `{ file, med }`) the
+ * files of LEAST_WALL_S or more at their median that have no entry ('no entry') or one that no longer holds (staleOf); the longest first,
+ * at most `most`. `entries` the list's, `hashOf` and `drift` as staleOf's. PURE but for hashOf.
+ */
+export function dueFiles({ strict, entries, hashOf, drift, most = DAILY_MOST }) {
+  const listed = new Map(entries.map((one) => [keyOf(one.file), one]))
+  const due = []
+  for (const row of [...strict].filter((one) => one.med >= LEAST_WALL_S).sort((a, b) => b.med - a.med)) {
+    const one = listed.get(keyOf(row.file))
+    const why = one === undefined ? 'no entry' : staleOf(row.file, one, hashOf, drift)
+    if (why !== null) due.push({ file: row.file, why })
+  }
+  return due.slice(0, most)
 }
 
 /** The listed files that are not there (`exists(file)` false): the guard's check, one rule. PURE but for what exists does. */

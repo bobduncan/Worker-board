@@ -1,6 +1,7 @@
 // The sleep pool's measurement (src/sleepPool.mjs; brief .claude/overview/briefs/sleep-pool.md, chat 2, 2026-12-06).
 //   node tools/sleepBound.mjs candidates          the strict set from the landed gates' logs, with each file's band (reads only)
-//   node tools/sleepBound.mjs measure [file...]   measures today's strict set (or those of its files named) and writes test/sleep-bound.json
+//   node tools/sleepBound.mjs measure [--list <file>] [file...]   measures today's strict set (or those of its files named) and writes the list:
+//                                                 the main checkout's data/sleep-bound.json (F169 (c)), or the file --list names
 // `measure` runs only alone in the queue, as a `measure-` job (tools/one-at-a-time.mjs runs a measure label with nothing beside it):
 //   node tools/one-at-a-time.mjs yield:measure-sleep-bound -- node tools/sleepBound.mjs measure
 // "The strict set" is the brief's rule re-run on the newest 60 landed gates (strictSet); a named file outside it is refused.
@@ -18,7 +19,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { contentHash, entryFault, LEAST_WALL_S, MOST_LISTED, MOST_THREADS, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
+import { contentHash, entryFault, LEAST_WALL_S, listTextOf, MOST_LISTED, MOST_THREADS, SLEEP_DATA, SLEEP_LIST, sleepListOf } from '../src/sleepPool.mjs'
 import { logTimes, mainCheckout } from '../src/testOrder.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
@@ -137,6 +138,15 @@ export function measureFiles({ asked, strict }) {
   return off.length > 0 ? { why: `not in today's strict set: ${off.join(', ')}` } : { files: asked }
 }
 
+/**
+ * F169 (c): where a measurement writes its list, and the files it was asked for: `--list <file>` first names it; else the main checkout's
+ * data list (`main` its folder), or the repo's SLEEP_LIST in this folder when no main checkout is known. PURE.
+ */
+export function listPathOf(words, main) {
+  if (words[0] === '--list' && typeof words[1] === 'string' && words[1] !== '') return { list: words[1], asked: words.slice(2) }
+  return { list: main === null ? SLEEP_LIST : path.join(main, 'data', SLEEP_DATA), asked: words }
+}
+
 /** The one folder the measurements keep their output in, emptied at each start. */
 export const LOGS = path.join(os.tmpdir(), 'sleep-bound-logs')
 
@@ -198,7 +208,7 @@ function runAlone(file, log) {
 async function main(words) {
   const [what, ...asked] = words
   if (what !== 'candidates' && what !== 'measure') {
-    console.error('use: node tools/sleepBound.mjs candidates | measure [file...]')
+    console.error('use: node tools/sleepBound.mjs candidates | measure [--list <file>] [file...]')
     return 2
   }
   // Alone: the queue gives a measure label no run beside it (HEAVY_RUN_AT_ONCE 1), inside its fence.
@@ -215,7 +225,8 @@ async function main(words) {
     for (const row of strict) console.log(`  ${row.med.toFixed(0).padStart(5)} s  band ${row.p10.toFixed(0)}-${row.p90.toFixed(0)}  fixed ${row.fixed.toFixed(2)}  ${row.file}`)
     return 0
   }
-  const picked = measureFiles({ asked: asked.map((file) => file.replace(/\\/g, '/')), strict: strict.map((row) => row.file) })
+  const where = listPathOf(asked, main)
+  const picked = measureFiles({ asked: where.asked.map((file) => file.replace(/\\/g, '/')), strict: strict.map((row) => row.file) })
   if (picked.why) {
     console.error(`tools/sleepBound.mjs: ${picked.why}`)
     return 2
@@ -255,7 +266,7 @@ async function main(words) {
     const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
     console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${words}  ${verdict}  ${file}`)
   }
-  const oldText = readOrNull(SLEEP_LIST)
+  const oldText = listTextOf({ data: path.dirname(where.list), repo: process.cwd(), read: readOrNull }).text
   const old = oldText === null ? { entries: [] } : sleepListOf(oldText)
   if (old.why) {
     console.error(`${old.why}: nothing written`)
@@ -268,8 +279,9 @@ async function main(words) {
     console.error(`the new list would not pass its guard (${fault ?? `${entries.length} files, over ${MOST_LISTED}`}): nothing written`)
     return 1
   }
-  writeFileSync(SLEEP_LIST, `${JSON.stringify({ entries }, null, 2)}\n`)
-  console.log(`${SLEEP_LIST}: ${entries.length} files`)
+  mkdirSync(path.dirname(where.list), { recursive: true })
+  writeFileSync(where.list, `${JSON.stringify({ entries }, null, 2)}\n`)
+  console.log(`${where.list}: ${entries.length} files`)
   return 0
 }
 
