@@ -33,7 +33,10 @@ export { isSessionId }
  * WORKER_BOARD_OPEN_CHECK_MS, WORKER_BOARD_OPEN_FIRST_MS: a whole number of ms over 0), as WORKER_BOARD_TICK_MS does the look; a real
  * board never sets them (no config, no land.ps1), so it keeps these defaults.
  */
-const msOfEnv = (name, ms) => (Number(process.env[name]) > 0 ? Number(process.env[name]) : ms)
+const msOfEnv = (name, ms) => {
+  const value = Number(process.env[name])
+  return Number.isFinite(value) && value > 0 ? value : ms
+}
 /** No hand checked in for this long: no chat with the Workers mod runs (a running one claims every 20 s). */
 export const HANDS_GONE_MS = msOfEnv('WORKER_BOARD_HANDS_GONE_MS', 60_000)
 /** The check runs once a minute, and once this long after the board starts. */

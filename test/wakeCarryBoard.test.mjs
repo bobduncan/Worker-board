@@ -11,7 +11,6 @@ import { describe, it as test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
-import { OPEN_FIRST_MS } from '../src/opener.mjs'
 import { foldOutbox } from '../src/store.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -167,6 +166,9 @@ const HELD = { B12: `Id: B12\nKind: step\nTitle: Plant the hedge\nState: in prog
  */
 const PASSES = { WORKER_BOARD_OPEN_FIRST_MS: '2000', WORKER_BOARD_OPEN_CHECK_MS: '5000' }
 const PASS_MS = 5000
+/** F166: only the first wake pass soon (2 s), the next a real minute on: for a case that needs a quiet minute after that first pass. */
+const FIRST_MS = 2000
+const FIRST_ONLY = { WORKER_BOARD_OPEN_FIRST_MS: String(FIRST_MS) }
 
 // B1554 (gate diet): the cases each start a board of their own on a port of their own and wait out the board's real minutes (the wake pass 10 s after the start, then once a
 // minute), so they run side by side: the four that wait for the minute start first, and the file takes about as long as the longest of them, not the sum of all twenty.
@@ -379,8 +381,9 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         let board = null
         for (let tries = 1; ; tries += 1) {
           if (board !== null) await board.stopBoard()
-          board = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true })
-          await new Promise(done => setTimeout(done, OPEN_FIRST_MS + 5000))
+          // F166: the first pass 2 s after the start (FIRST_ONLY; 10 s on a real board), the next still a minute on.
+          board = await boardWith(t, { refused: true, lines: [word], attempts: [attempt], byModel: true, env: FIRST_ONLY })
+          await new Promise(done => setTimeout(done, FIRST_MS + 5000))
           assert.deepEqual((await board.claim()).filter(job => job.id === word.id), [], 'no hand takes it')
           // Main busy on its own turn: its take does not get the word.
           await board.json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'busy', since: Date.now(), seq: 2, run: 1, word: null, turn: Date.now() - 1000 } })
@@ -509,12 +512,13 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
 
       test('chat 1\'s re-check 1: Resume all just began and Main runs: no courier word for the asleep holder (Main\'s list sends its line)', { timeout: 240_000 }, async t => {
         const pause = { state: 'resuming', since: Date.now() - 20_000, pausedSince: NOW - 60 * MIN, by: 'person' }
-        const { json, words } = await boardWith(t, { refused: true, pause, files: HELD })
+        const { json, words } = await boardWith(t, { refused: true, pause, files: HELD, env: PASSES })
         // The board's state has read Main's report (it runs) before the courier calls.
         await new Promise(done => setTimeout(done, 3000))
         await json('/api/bridge/wakes-due', {})
-        // The wake pass runs at the board's start, ten seconds on, then once a minute: past the next one.
-        await new Promise(done => setTimeout(done, 15_000))
+        // Past the next two wake passes (F166: about 2, 7 and 12 s after the start here, PASSES; ten seconds on, then once a minute on a
+        // real board, where the case waited past the one at ten seconds).
+        await new Promise(done => setTimeout(done, 2 * PASS_MS))
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2'), [])
       })
 

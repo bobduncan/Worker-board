@@ -217,7 +217,8 @@ test('the server: the wake\'s minute on its own timer, at the start and after Re
 
 /**
  * F166 (chat 1, 2026-12-11): the three times a board copy under test may shorten by its env. A real board sets none of them, so each keeps
- * its default; a value that is no whole number of ms over 0 counts as none. Read in a fresh node, as a board reads them at its start.
+ * its default; a value that is no finite time over 0 counts as none (chat 1, 2026-12-12: also 'Infinity'). Read in a fresh node, as a board
+ * reads them at its start.
  */
 const TIMES = ['WORKER_BOARD_HANDS_GONE_MS', 'WORKER_BOARD_OPEN_CHECK_MS', 'WORKER_BOARD_OPEN_FIRST_MS']
 const timesWith = values => new Promise((done, fail) => {
@@ -230,13 +231,14 @@ const timesWith = values => new Promise((done, fail) => {
   execFile(process.execPath, ['-e', read], { cwd: new URL('..', import.meta.url), env, windowsHide: true }, (error, out) => (error ? fail(error) : done(JSON.parse(out))))
 })
 const unset = timesWith(null)
-const unfit = timesWith(['0', 'abc', '-5'])
+const UNFIT = ['0', 'abc', '-5', 'Infinity']
+const unfit = Promise.all(UNFIT.map(value => timesWith(TIMES.map(() => value))))
 const FIT = [1500, 2500, 3500]
 const fit = timesWith(FIT.map(String))
 for (const [n, [name, ms]] of [['HANDS_GONE_MS', 60_000], ['OPEN_CHECK_MS', 60_000], ['OPEN_FIRST_MS', 10_000]].entries()) {
   test(`F166: ${name} is ${ms / 1000} s on a real board (no env), and an env value that is no time over 0 leaves it so; a time over 0 is taken`, async () => {
     assert.equal((await unset)[n], ms)
-    assert.equal((await unfit)[n], ms)
+    assert.deepEqual((await unfit).map(times => times[n]), UNFIT.map(() => ms), `${UNFIT.join(', ')} leave it`)
     assert.equal((await fit)[n], FIT[n])
   })
 }
