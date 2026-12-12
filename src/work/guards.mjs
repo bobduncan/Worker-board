@@ -27,6 +27,14 @@ export const waitIds = item => (valueOf(item, 'Waits for') ?? '').match(/\b[BQ]\
 /** B306: the words of a `Waits for` that names no id: they hold the step until the main chat or the person clears them. */
 export const waitWords = item => (waitIds(item).length === 0 ? valueOf(item, 'Waits for') : rethinkWords(item))
 /**
+ * B1885 (B1824's remark 4, one rule, one place): the words of a step's `Waits for` that hold it as its status says it (stepStatus.mjs
+ * `holdWordsOf`), trimmed; null for none (no field, empty, or "-"). The refine repair reads the same (refineWait.mjs `refineWaitOf`).
+ */
+export const holdWaitWords = item => {
+  const words = waitWords(item)
+  return typeof words === 'string' && words.trim() !== '' && words.trim() !== '-' ? words.trim() : null
+}
+/**
  * The ids the step's `Blocked by` and (B306) `Waits for` name that still hold it (one the store does not hold counts
  * as open). B1571: on purpose not `openBlockersOf` (item.mjs): this is the hand-out gate, which also reads asks (Q<n>,
  * answered or withdrawn) and errs on holding: a step blocked by an id it cannot find is not handed out until someone

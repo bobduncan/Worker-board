@@ -106,6 +106,19 @@ test('refine-again: a refine the Advisor took and did not write is asked again e
   assert.deepEqual(refines({ now: at(60), outbox: [refineWord('B712'), waiting] }), [])
 })
 
+// B1885 (B1824's remark 4, F144): a step held in words after its refine word arrived is never asked again, nor told to the person.
+test('refine-again: held after the word: a Waits for written after the word arrived ends the wait; no hold, or "-", is still asked', () => {
+  const held = step('B712', 'new', { 'Waits for': "the person's pick of the map layout" })
+  assert.equal(refineWaitOf(items(held), held, [refineWord('B712')]), null, 'the hold ends the wait')
+  assert.deepEqual(refines({ now: at(30), items: items(held) }), [], 'no ask again')
+  assert.deepEqual(refines({ now: at(120), items: items(held), outbox: [refineWord('B712'), ...asks('refine-again', 'B712')] }), [], 'no note to the person after three asks')
+  // A step with no hold, and one whose Waits for is cleared ("-"), are still asked again.
+  for (const free of [step('B712', 'new'), step('B712', 'new', { 'Waits for': '-' })]) {
+    assert.notEqual(refineWaitOf(items(free), free, [refineWord('B712')]), null)
+    assert.equal(refines({ now: at(30), items: items(free) }).length, 1)
+  }
+})
+
 test('refine-again: after the third ask the person is told once, with the words and the link', () => {
   const outbox = [refineWord('B712'), ...asks('refine-again', 'B712')]
   assert.equal(refines({ now: at(119), outbox }).length, 0, 'not before the fourth period')
