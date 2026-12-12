@@ -83,11 +83,12 @@
 // - B1901 (11 Dec: B1864's go-live gate waited 21 min behind yield:f163-round, a kept turn with no pieces job): any other command in
 //   such a turn gives way too, once a gate has waited KEPT_WAIT_MS (about 5 min) for it. So that it still ends, its next kept turn is
 //   whole: a gate that comes in that one waits for the whole run (at worst up to the 120-minute cap).
-// - F168 P4 (12 Dec, chat 2): a pieces job asked to give way in such a turn whose piece still runs KEPT_WAIT_MS after the ask, while a gate
-//   still waits, is stopped too; the pieces it finished are kept (tools/pieces.mjs), and the stopped piece runs again at its next turn.
+// - F168 P4 (12 Dec, chat 2): a pieces job asked to give way in such a turn whose piece still runs KEPT_WAIT_MS after a gate began to wait
+//   is stopped too, unless the gate could not start anyway; the rule and its limits: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`".
 // - F168 P1 (12 Dec, chat 2; B1643's gate waited 23 min behind a worktree's own copy from before B1901): real queue runs use the main
 //   checkout's copy. A worktree's copy started as `<label> -- <command>` on the PC's default lock (no HEAVY_RUN_LOCK), that is no gate
-//   (HEAVY_RUN_FIRST: a gate and its reruns run land.ps1's copy) and no run under another (HEAVY_RUN_HELD), imports the main checkout's copy
+//   (HEAVY_RUN_FIRST: land.ps1 checks out the head in its gate worktree, and a gate, its reruns, the daily run and the hold-place holder run
+//   that branch's own copy there) and no run under another (HEAVY_RUN_HELD), and whose lock folder is the temp folder, imports the main checkout's copy
 //   and runs its `cli` in this same process, so a stop by command line or TaskStop reaches the lock holder. HEAVY_RUN_OWN_COPY=1 keeps its
 //   own copy (a branch trying queue rules on the real lock) and says so; a main checkout's copy from before this rule (no cli), or one that
 //   cannot be loaded, leaves its own copy to run, with a line why. `cli` refuses an unknown argument and never reads a flag as a value.
@@ -694,6 +695,29 @@ export function gateWaits(file, slots = 1) {
   let held = 0
   for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) if (existsSync(slotPath(file, n))) held += 1
   return order.some((one) => one.first && !one.unknown && held >= Math.min(slots, 1 + one.beside))
+}
+
+/**
+ * F168 P4: whether a pieces job's piece is stopped for a gate (the cut): a gate waits (gateWaits' rule: a first-class ticket, and no room for
+ * it while every slot that is there counts), and (chat 1's review 4) it finds room once the runs that give way have: only the slots of
+ * runs that do not give way stay held (a lock without `yields`, or one that cannot be read; never this run's own, nor one whose process is
+ * gone). Beside a run that holds on, a cut would throw the piece away and the gate still could not start. One check for both, so the cut
+ * has one condition.
+ */
+export function cutHelps(file, slots = 1, pid = process.pid) {
+  let held = 0
+  let holding = 0
+  for (let n = 1, count = slotCountOf(file, slots); n <= count; n += 1) {
+    const lock = readLock(slotPath(file, n))
+    if (lock === null) continue
+    held += 1
+    if (lock.info && (lock.info.pid === pid || !pidRuns(lock.info.pid))) continue
+    if (lock.info?.yields !== true) holding += 1
+  }
+  return queueOf([`${file}.queue`]).some((one) => {
+    const need = Math.min(slots, 1 + one.beside)
+    return one.first && !one.unknown && held >= need && holding < need
+  })
 }
 
 /**
@@ -1440,7 +1464,8 @@ export async function runOneAtATime({
   const mayGiveWay = givesWay(label, env)
   // B1806: `bare`, the give-ways in a row in which its job kept no piece (piecesOf): only they count towards a turn of its own.
   // B1901: `owedWhole`, its next kept turn is whole (it gave way at the bound); F168: kept here, so its ticket says so too.
-  const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0, owedWhole: false }
+  // F168 P4, chat 1's review 1: `owedUncut`, its pieces job was cut in a kept turn before it kept a piece, so its next kept turn is not cut.
+  const gaveWay = { times: 0, since: new Date(came).toISOString(), bare: 0, owedWhole: false, owedUncut: false }
   // B1901: set by a give-way at the bound; the next turn the run keeps is whole.
   // F168 (chat 1): when a gate waited behind a whole turn, from when it was first seen to when last; its run-log line says it in seconds.
   const wholeGate = { since: null, until: null }
@@ -1508,9 +1533,12 @@ export async function runOneAtATime({
       const fillsIn = giveLockBack?.backfill === true
       const whole = keepsTurn && gaveWay.owedWhole
       if (whole) gaveWay.owedWhole = false
+      const uncutTurn = keepsTurn && gaveWay.owedUncut
+      if (uncutTurn) gaveWay.owedUncut = false
       let atBound = false
+      let cutBare = false
       const keptMs = positive(env.HEAVY_RUN_KEPT_MS, KEPT_WAIT_MS)
-      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way between its pieces; ${whole ? `any other run keeps this one whole, as it gave way at the bound last time: ${PIECES_HINT}` : `any other run gives way once a gate waited ${Math.round(keptMs / 60000)} min`})${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
+      if (keepsTurn) say(`one-at-a-time: ${label} keeps this turn: it gave way to a gate ${gaveWay.bare} times in a row without keeping a piece, so a gate that comes now waits for it (a pieces job that took its signal gives way when asked, roles/protocol.md's rule; ${whole ? `any other run keeps this one whole, as it gave way at the bound last time: ${PIECES_HINT}` : `any other run gives way once a gate waited ${Math.round(keptMs / 60000)} min`})${fillsIn ? '; it took a free slot ahead of a run that must be alone, and still gives way to that run' : ''}`)
       pieces = mayGiveWay ? piecesFileOf(lockPath(env), (turns += 1)) : null
       dropPieces()
       asked = false
@@ -1597,10 +1625,10 @@ export async function runOneAtATime({
               gateSince = null
               return
             }
+            gateSince ??= now()
             if (!piecesOf(pieces).taken) {
               if (!saidUntaken) say(`one-at-a-time: ${label} keeps its turn while a gate waits: its command took no pieces signal (it is no pieces job, or not one that far)`)
               saidUntaken = true
-              gateSince ??= now()
               if (whole) {
                 wholeGate.since ??= gateSince
                 wholeGate.until = now()
@@ -1622,20 +1650,28 @@ export async function runOneAtATime({
               say(`one-at-a-time: ${label} could not ask its pieces job to give way (${error.message}): it keeps its turn`)
               return
             }
-            // F168 P4: a piece that still runs keptMs after the ask, while a gate still waits, is stopped too (the pieces it finished stay
-            // kept, and this one runs again at its next turn); a turn that is whole is no exception: a pieces job is no command that must end.
-            const askedAt = now()
+            // F168 P4: a piece that still runs keptMs after the gate began to wait (chat 1's review 2: not from the ask, which a job that
+            // took its signal late makes later), while that gate still waits and could start once it is stopped (review 4, cutHelps), is
+            // stopped too: the pieces it finished stay kept, and this one runs again at its next turn. A turn that is whole is no exception:
+            // a pieces job is no command that must end. Review 1: a cut before the job kept a piece in this start owes its next kept turn
+            // uncut, so a pieces job always gets on (B1806).
+            if (uncutTurn) {
+              say(`one-at-a-time: ${label} lets its pieces job's piece end in this kept turn: it was cut last time before it kept a piece`)
+              return
+            }
+            const since = gateSince // set by the look that saw the gate, before the ask
             const cut = setInterval(() => {
               if (givingWay || capped || signalled) return
-              if (now() - askedAt < keptMs || !gateWaits(file, slotsOf(env))) return
+              if (now() - since < keptMs || !cutHelps(file, slotsOf(env))) return
               clearInterval(cut)
-              say(`one-at-a-time: ${label} stops its pieces job: its piece still ran ${Math.round(keptMs / 60000)} min after it was asked to give way to a gate (the pieces it finished are kept; this one runs again at its next turn)`)
+              cutBare = piecesOf(pieces).kept === 0
+              say(`one-at-a-time: ${label} stops its pieces job: its piece still ran ${Math.round(keptMs / 60000)} min after a gate began to wait (${cutBare ? 'it kept no piece in this start, so its next kept turn is not cut' : 'the pieces it finished are kept; this one runs again at its next turn'})`)
               giveWayTo('gate')
             }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
             cut.unref()
-            const uncut = () => clearInterval(cut)
-            child.on('exit', uncut)
-            child.on('error', uncut)
+            const endCut = () => clearInterval(cut)
+            child.on('exit', endCut)
+            child.on('error', endCut)
           }, giveWayLookOf(positive(env.HEAVY_RUN_POLL_MS, POLL_MS)))
           look.unref()
           const unlook = () => clearInterval(look)
@@ -1693,6 +1729,7 @@ export async function runOneAtATime({
       refilled = gaveTo === 'alone'
       // B1901: a whole turn lost to a run that must be alone is still owed.
       if (atBound || (whole && refilled)) gaveWay.owedWhole = true
+      if (cutBare) gaveWay.owedUncut = true
       if (refilled) {
         say(`one-at-a-time: ${label} gives way to a run that must be alone (it took a free slot ahead of it; its command starts over at its next turn)${mark}`)
         logGaveWay(kept, 'a run that must be alone')
@@ -1837,14 +1874,17 @@ export function startedDirectly({ argv1 = process.argv[1], self = fileURLToPath(
 export const OWN_COPY_WHY = 'HEAVY_RUN_OWN_COPY=1'
 
 /**
- * F168 P1: why a copy started here runs itself and not the main checkout's, or null when it may run the main checkout's: a gate and its
- * reruns (HEAVY_RUN_FIRST, land.ps1's copy in its gate worktree), a run under another (HEAVY_RUN_HELD), a lock of its own (HEAVY_RUN_LOCK,
- * the tests'), or HEAVY_RUN_OWN_COPY=1. PURE.
+ * F168 P1: why a copy started here runs itself and not the main checkout's, or null when it may run the main checkout's: a gate, its
+ * reruns, the daily run and the hold-place holder (HEAVY_RUN_FIRST: the branch's own copy, which land.ps1 checks out at the head in its
+ * gate worktree), a run under another (HEAVY_RUN_HELD), a lock of its own (HEAVY_RUN_LOCK, the tests'), a lock folder other than the temp
+ * folder (HEAVY_RUN_LOCK_DIR, a test's; chat 1's review, P1-4), or HEAVY_RUN_OWN_COPY=1. PURE but for the temp folder's name.
  */
-export function ownCopyWhy(env = process.env) {
+export function ownCopyWhy(env = process.env, temp = os.tmpdir()) {
   if (env.HEAVY_RUN_FIRST === '1') return 'a gate (HEAVY_RUN_FIRST)'
   if (env.HEAVY_RUN_HELD === '1') return 'a run under another (HEAVY_RUN_HELD)'
   if (env.HEAVY_RUN_LOCK) return 'a lock of its own (HEAVY_RUN_LOCK)'
+  const plain = (folder) => path.resolve(folder).toLowerCase().replace(/[\\/]+$/, '')
+  if (env.HEAVY_RUN_LOCK_DIR && plain(env.HEAVY_RUN_LOCK_DIR) !== plain(temp)) return 'a lock folder of its own (HEAVY_RUN_LOCK_DIR)'
   if (env.HEAVY_RUN_OWN_COPY === '1') return OWN_COPY_WHY
   return null
 }

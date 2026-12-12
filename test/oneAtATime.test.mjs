@@ -12,7 +12,7 @@ import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { GAVE_WAY_CODE } from '../tools/pieces.mjs'
 import { LOW_FACTOR_MAX } from '../src/landing.mjs'
-import { BEAT_STALE_MS, DEFAULT_SLOTS, PIECES_GAVE_WAY_CODE, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, gateWaits, giveWayLookOf, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf, ticketsIn, PIECES_HINT } from '../tools/one-at-a-time.mjs'
+import { BEAT_STALE_MS, DEFAULT_SLOTS, PIECES_GAVE_WAY_CODE, FIRST_LEAD_MS, HAND_OFF_LABEL, HOLD_MAX_MS, lockNames, MAX_AGE_MS, ORDER_MARK, TICKET_MAX_AGE_MS, aheadOf, cutHelps, gateWaits, giveWayLookOf, LANES_MARK, givesWay, idleRoomOf, isIdleRun, markOf, orderEntry, pidRuns, queueOrder, runOneAtATime, slotPath, slotsOf, whyStale, settleRoomOf, ticketsIn, PIECES_HINT } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-run-test-'))
@@ -671,6 +671,40 @@ test('P4 (chat 1, 2026-11-27, in place of core review 2): gateWaits: a first-cla
   assert.equal(gateWaits(lock, 2), true, 'an ordinary ticket 35 minutes older goes first, and the gate waits all the same')
 })
 
+// F168 P4, chat 1's review 4 (and its survivor of !gateWaits): the cut's one condition. A gate waits with no room, and it finds room once the
+// runs that give way have; this run's own slot and a holder whose process is gone count as giving way. This test process is the run; the
+// other holders are its parent, the test runner, which runs as long as it does.
+test('F168 P4, review 4: cutHelps: a gate waits, and only runs that give way (or this one) stand in its way', () => {
+  const lock = newLock()
+  const queue = `${lock}.queue`
+  mkdirSync(queue, { recursive: true })
+  const own = process.pid
+  const other = process.ppid
+  const put = (ago, more) => writeFileSync(join(queue, `${String(Date.now() - ago).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`), JSON.stringify({ pid: process.pid, label: 'x', cwd: 'C:/x', startedAt: new Date(Date.now() - ago).toISOString(), order: ORDER_MARK, beat: new Date().toISOString(), ...more }))
+  const gone = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid
+  put(3000, {})
+  assert.equal(cutHelps(lock, 2, own), false, 'only an ordinary ticket waits')
+  put(2000, { first: true })
+  assert.equal(cutHelps(lock, 2, own), false, 'a gate waits, but no slot is held: it has room, there is nothing to stop')
+  writeFileSync(lock, lockText({ pid: own }))
+  assert.equal(cutHelps(lock, 2, own), true, 'this run holds the only held slot')
+  writeFileSync(slotPath(lock, 2), lockText({ pid: other, yields: true }))
+  assert.equal(cutHelps(lock, 2, own), true, 'beside a run that gives way')
+  writeFileSync(slotPath(lock, 2), lockText({ pid: other }))
+  assert.equal(cutHelps(lock, 2, own), false, 'beside a run that does not give way, the gate could not start after a cut')
+  assert.equal(cutHelps(lock, 2, other), false, 'seen from the run in slot 2, this one (slot 1) does not give way')
+  writeFileSync(slotPath(lock, 2), lockText({ pid: gone }))
+  assert.equal(cutHelps(lock, 2, own), true, 'a holder whose process is gone holds nothing')
+  writeFileSync(slotPath(lock, 2), 'not a lock')
+  assert.equal(cutHelps(lock, 2, own), false, 'a lock that cannot be read holds on')
+  rmSync(slotPath(lock, 2))
+  rmSync(queue, { recursive: true })
+  mkdirSync(queue)
+  assert.equal(cutHelps(lock, 2, own), false, 'no gate waits')
+  writeFileSync(join(queue, `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`), 'not a ticket')
+  assert.equal(cutHelps(lock, 2, own), false, 'a ticket that cannot be read is no gate')
+})
+
 /** P4: a command that notes each start (its pid) in `marks`, and runs `ms` the first `long` times, else ends at once with 0. */
 const startsOver = (marks, long = 1, ms = 60000) => node(`const fs = require('fs'); fs.appendFileSync(${JSON.stringify(marks)}, process.pid + '\\n'); const n = fs.readFileSync(${JSON.stringify(marks)}, 'utf8').trim().split('\\n').length; setTimeout(() => process.exit(0), n <= ${long} ? ${ms} : 100)`)
 const startsOf = (marks) => (existsSync(marks) ? readFileSync(marks, 'utf8').trim().split('\n').filter(Boolean).map(Number) : [])
@@ -886,8 +920,9 @@ const PIECES = new URL('../tools/pieces.mjs', import.meta.url).href
  * B1806: a pieces job (tools/pieces.mjs) in a repository of its own, with a control and `count` pieces. Each waits for its go-file (`release`):
  * the control of start k for `control-<k>`, piece n for `p<n>` (at most 30 s), so a test decides where a gate finds it, whatever the PC's
  * speed. Its log says each start of the control, each start and end of a piece, and its exit code; its results stay between its starts.
+ * F168 P4, review 2: with `holdTake`, start k takes the queue's signal file only once `take-<k>` is there (its log says `begin` first).
  */
-function piecesJob({ count = 4 } = {}) {
+function piecesJob({ count = 4, holdTake = false } = {}) {
   const top = join(scratch, `job-${++counter}`)
   const repo = join(top, 'repo')
   const go = join(top, 'go')
@@ -912,7 +947,7 @@ const control = async () => {
   await until('control-' + readFileSync(log, 'utf8').split('\\n').filter((line) => line === 'control').length)
   return { answer: true, ok: true, text: 'control' }
 }
-const pieces = Array.from({ length: ${count} }, (_, n) => ({ name: 'p' + (n + 1), run: async () => { mark('start p' + (n + 1)); await until('p' + (n + 1)); mark('end p' + (n + 1)); return { answer: true, ok: true, text: 'right' } } }))
+${holdTake ? "mark('begin')\nawait until('take-' + readFileSync(log, 'utf8').split('\\n').filter((line) => line === 'begin').length)\n" : ''}const pieces = Array.from({ length: ${count} }, (_, n) => ({ name: 'p' + (n + 1), run: async () => { mark('start p' + (n + 1)); await until('p' + (n + 1)); mark('end p' + (n + 1)); return { answer: true, ok: true, text: 'right' } } }))
 // A test's own child: its job runs as a job of its own would, outside a test.
 const { NODE_TEST_CONTEXT: _test, ...env } = process.env
 const out = await runPieces({ folder: ${JSON.stringify(repo)}, results: ${JSON.stringify(join(top, 'results'))}, script: import.meta.filename, control, pieces, say: () => {}, env })
@@ -985,9 +1020,9 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
 })
 
-// F168 P4 (chat 2, 2026-12-12): a piece that still runs the bound (HEAVY_RUN_KEPT_MS) after the ask is stopped too. Mutants: no stop after
-// the ask; the bound taken as passed at the ask (the B1806 case above catches that one: its gate would not wait for the running piece).
-test('F168 P4: in its kept turn a pieces job whose piece still runs the bound after the ask is stopped: the gate runs, the piece it finished is kept, and the cut piece runs again at its next turn', async () => {
+// F168 P4 (chat 2, 2026-12-12): a piece that still runs the bound (HEAVY_RUN_KEPT_MS) after a gate began to wait is stopped too. Mutants: no
+// stop after the ask; the bound taken as passed at once (the B1806 case above catches that one: its gate would not wait for the running piece).
+test('F168 P4: in its kept turn a pieces job whose piece still runs the bound after a gate began to wait is stopped: the gate runs, the piece it finished is kept, and the cut piece runs again at its next turn', async () => {
   const lock = newLock()
   const label = 'yield:f168-cut'
   const job = piecesJob({ count: 3 })
@@ -1004,7 +1039,7 @@ test('F168 P4: in its kept turn a pieces job whose piece still runs the bound af
   const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
   await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
   await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate, once the bound after the ask passed (${seen(run, job)})`, 40000)
-  assert.match(run.err, new RegExp(`${label} stops its pieces job: its piece still ran 0 min after it was asked to give way to a gate \\(the pieces it finished are kept; this one runs again at its next turn\\)`))
+  assert.match(run.err, new RegExp(`${label} stops its pieces job: its piece still ran 0 min after a gate began to wait \\(the pieces it finished are kept; this one runs again at its next turn\\)`))
   assert.equal(job.times('end p2'), 0, 'the piece was stopped, not waited for')
   job.release('control-5', 'p2', 'p3')
   const [gateEnd, end] = await Promise.all([gate.done, run.done])
@@ -1015,6 +1050,167 @@ test('F168 P4: in its kept turn a pieces job whose piece still runs the bound af
   assert.deepEqual([job.times('start p2'), job.times('end p2')], [2, 1], `the stopped piece runs again at its next turn: ${all.join(', ')}`)
   assert.equal(job.times('end p3'), 1)
   assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
+})
+
+/** F168 P4: the three give-ways in its control that make the job's fourth start a turn of its own; it waits there in its control. */
+async function toKeptTurn(lock, run, job, label) {
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}`)
+  }
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+}
+/** F168 P4: a lock of slot `n` by hand, of this live test process: a run that gives way (`yields`) or one that does not. */
+const handLock = (lock, n, more = {}) => {
+  const at = new Date().toISOString()
+  writeFileSync(slotPath(lock, n), JSON.stringify({ pid: process.pid, label: 'by-hand', cwd: 'C:/by-hand', startedAt: at, since: at, beat: at, order: ORDER_MARK, lanes: LANES_MARK, ...more }))
+}
+const cutLine = (label) => new RegExp(`${label} stops its pieces job`, 'g')
+
+// F168 P4, chat 1's review 1: a cut before the job kept a piece in this start would let a job never get on; its next kept turn is not cut.
+// Mutants: the cut owes nothing; the owed turn is cut all the same.
+test('F168 P4, review 1: a cut before the job kept a piece in this start owes its next kept turn uncut: there the gate waits for the running piece', async () => {
+  const lock = newLock()
+  const label = 'yield:f168-bare'
+  const job = piecesJob({ count: 3 })
+  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '300' })
+  await toKeptTurn(lock, run, job, label)
+  job.release('control-4')
+  await seenWithin(() => job.times('start p1') === 1, () => `the first piece of its kept turn (${seen(run, job)})`, 40000)
+  await gateNow(lock, run, job, 'the gate of its kept turn, after the bound')
+  assert.match(run.err, new RegExp(`${label} stops its pieces job: its piece still ran 0 min after a gate began to wait \\(it kept no piece in this start, so its next kept turn is not cut\\)`))
+  assert.equal(job.times('end p1'), 0, 'the piece was stopped')
+  await seenWithin(() => job.times('control') === 5 && holding(lock, label), () => `its fifth start (${seen(run, job)})`, 40000)
+  job.release('control-5')
+  await seenWithin(() => job.times('start p1') === 2, () => `the first piece of its owed turn (${seen(run, job)})`, 40000)
+  assert.equal((run.err.match(/keeps this turn/g) ?? []).length, 2, 'a cut that kept nothing counts as a give-way without a piece')
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await seenWithin(() => new RegExp(`${label} lets its pieces job's piece end in this kept turn: it was cut last time before it kept a piece`).test(run.err), () => `the uncut ask (${seen(run, job)})`, 40000)
+  await pause(1200) // real time on purpose: the bound (300 ms) passes four times over while the gate waits; no cut may come
+  assert.doesNotMatch(gate.err, /gate runs now/, 'in the owed turn the gate waits for the running piece')
+  assert.equal((run.err.match(cutLine(label)) ?? []).length, 1, 'the owed turn is not cut')
+  job.release('p1')
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate, once the piece was kept (${seen(run, job)})`, 40000)
+  assert.equal((await gate.done).code, 0)
+  // The owed turn is paid: three give-ways without a piece later, its next kept turn is cut again at the bound.
+  for (let time = 6; time <= 8; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}`)
+  }
+  await seenWithin(() => job.times('control') === 9 && holding(lock, label), () => `its ninth start (${seen(run, job)})`, 40000)
+  job.release('control-9')
+  await seenWithin(() => job.times('start p2') === 1, () => `the second piece in its next kept turn (${seen(run, job)})`, 40000)
+  await gateNow(lock, run, job, 'the gate of its next kept turn, after the bound')
+  assert.equal((run.err.match(cutLine(label)) ?? []).length, 2, 'a kept turn after the owed one is cut again')
+  job.release('control-10', 'p2', 'p3')
+  const end = await run.done
+  assert.equal(end.code, 0, end.err)
+  assert.deepEqual([job.times('start p1'), job.times('end p1'), job.times('start p2'), job.times('end p2'), job.times('end p3')], [2, 1, 2, 1, 1], job.lines().join(', '))
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 0, 1, 0, 0, 0, 0], 'the log says what each give-way kept')
+})
+
+// F168 P4, chat 1's review 2: the bound runs from when the gate began to wait, not from the ask, which a job that takes its signal late
+// makes later. Mutant: the bound from the ask (the gate then waits three seconds longer).
+test('F168 P4, review 2: the bound of the cut runs from when the gate began to wait, also when the job took its signal later', async () => {
+  const lock = newLock()
+  const label = 'yield:f168-late'
+  const job = piecesJob({ count: 2, holdTake: true })
+  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '6000' })
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('begin') === time && holding(lock, label), () => `start ${time} before it takes its signal (${seen(run, job)})`, 40000)
+    job.release(`take-${time}`)
+    await seenWithin(() => job.times('control') === time, () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}`)
+  }
+  await seenWithin(() => job.times('begin') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await seenWithin(() => new RegExp(`${label} keeps its turn while a gate waits: its command took no pieces signal`).test(run.err), () => `the gate seen before the signal (${seen(run, job)})`, 40000)
+  const seenAt = Date.now()
+  await pause(3000) // real time on purpose: the job takes its signal three seconds after the gate began to wait, well inside the bound (6 s)
+  job.release('take-4', 'control-4')
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate (${seen(run, job)})`, 40000)
+  const waited = Date.now() - seenAt
+  assert.ok(waited < 8000, `the cut came at the bound after the gate began to wait (about 6 s), not after the ask (about 9 s): ${waited} ms`)
+  assert.match(run.err, cutLine(label))
+  job.release('take-5', 'control-5', 'p1', 'p2')
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.deepEqual([job.times('end p1'), job.times('end p2')], [1, 1], job.lines().join(', '))
+})
+
+// F168 P4, chat 1's review 4: beside a run that does not give way (a second slot), a cut would throw the piece away and the gate still could
+// not start. Mutants: no cutHelps in the cut's condition (also its survivor: no gate check there at all).
+test('F168 P4, review 4: no cut while another slot holds a run that does not give way; the cut comes once it is gone', async () => {
+  const lock = newLock()
+  const label = 'yield:f168-beside'
+  const job = piecesJob({ count: 3 })
+  const two = { HEAVY_RUN_SLOTS: '2' }
+  const run = start(lock, label, job.command, { ...settle, ...two, HEAVY_RUN_KEPT_MS: '300' })
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1', ...two })
+    await seenWithin(() => /gate runs now/.test(gate.err), () => `gate ${time} (${seen(run, job)})`, 40000)
+    assert.equal((await gate.done).code, 0)
+  }
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  job.release('control-4', 'p1')
+  await seenWithin(() => job.times('start p2') === 1, () => `the second piece of its kept turn (${seen(run, job)})`, 40000)
+  handLock(lock, 2)
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1', ...two })
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  await pause(1200) // real time on purpose: the bound (300 ms) passes four times over while the run in slot 2 holds on; no cut may come
+  assert.doesNotMatch(run.err, cutLine(label), 'no cut beside a run that does not give way')
+  assert.equal(job.times('end p2'), 0)
+  rmSync(slotPath(lock, 2))
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate, once slot 2 is free (${seen(run, job)})`, 40000)
+  assert.match(run.err, cutLine(label))
+  job.release('control-5', 'p2', 'p3')
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  assert.deepEqual([job.times('end p1'), job.times('end p2'), job.times('end p3')], [1, 1, 1], job.lines().join(', '))
+})
+
+// F168 P4, chat 1's review (its survivor of child.on('exit', ...)): once the job gave way by itself after the ask, its cut is over. Here a
+// second gate waits on a run by hand in slot 2 that gives way, so a cut left running would fire while the run waits for its next turn, and
+// stop no job (the run ends with an error). Mutant: the cut not ended with the job.
+test('F168 P4: once the pieces job gave way by itself after the ask, its cut never fires later, while the run waits for its next turn', async () => {
+  const lock = newLock()
+  const label = 'yield:f168-over'
+  const job = piecesJob({ count: 2 })
+  const two = { HEAVY_RUN_SLOTS: '2' }
+  const run = start(lock, label, job.command, { ...settle, ...two, HEAVY_RUN_KEPT_MS: '2500' })
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1', ...two })
+    await seenWithin(() => /gate runs now/.test(gate.err), () => `gate ${time} (${seen(run, job)})`, 40000)
+    assert.equal((await gate.done).code, 0)
+  }
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  job.release('control-4')
+  await seenWithin(() => job.times('start p1') === 1, () => `the first piece of its kept turn (${seen(run, job)})`, 40000)
+  const flag = join(scratch, `flag-${++counter}`)
+  const first = start(lock, 'gate', untilFlag(flag), { HEAVY_RUN_FIRST: '1', ...two })
+  const firstAt = Date.now()
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  job.release('p1')
+  await seenWithin(() => /gate runs now/.test(first.err), () => `the first gate, once the job gave way by itself (${seen(run, job)})`, 40000)
+  assert.doesNotMatch(run.err, cutLine(label), 'the job gave way by itself, inside the bound')
+  handLock(lock, 2, { label: 'yield:by-hand', yields: true })
+  const second = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1', ...two })
+  await seenWithin(() => /waiting for/.test(second.err), () => `the second gate waiting (${seen(run, job)})`, 40000)
+  await pause(Math.max(0, firstAt + 3500 - Date.now())) // real time on purpose: the bound (2.5 s from the first gate) has passed before the first gate ends
+  writeFileSync(flag, '')
+  assert.equal((await first.done).code, 0)
+  await pause(1200) // real time on purpose: the second gate waits on slot 2 for a second; a cut left running would fire in it
+  assert.equal(run.child.exitCode, null, `the run still waits for its next turn: ${run.err.trim().split('\n').slice(-3).join(' | ')}`)
+  assert.doesNotMatch(run.err, cutLine(label))
+  rmSync(slotPath(lock, 2))
+  await seenWithin(() => /gate runs now/.test(second.err), () => `the second gate, once slot 2 is free (${seen(run, job)})`, 40000)
+  job.release('control-5', 'p2')
+  const [secondEnd, end] = await Promise.all([second.done, run.done])
+  assert.deepEqual([secondEnd.code, end.code], [0, 0], end.err)
+  assert.deepEqual([job.times('start p1'), job.times('end p1'), job.times('end p2')], [1, 1, 1], job.lines().join(', '))
 })
 
 test('B1806: give-ways in which a pieces job kept a piece do not count towards a turn of its own: after four of them a gate still gets the slot at once', async () => {

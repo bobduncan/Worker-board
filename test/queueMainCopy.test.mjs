@@ -1,10 +1,11 @@
 // F168 part B, P1 (chat 2, 2026-12-12; chat 1's four conditions of that day): real queue runs use the main checkout's copy of
 // tools/one-at-a-time.mjs. B1643's gate waited 23 minutes behind a worktree's own copy from before B1901's bound: a worktree's copy may be
-// days old. A worktree's copy whose lock is the PC's default (no HEAVY_RUN_LOCK), that is no gate (HEAVY_RUN_FIRST: a gate and its reruns
-// run land.ps1's copy) and no run under another (HEAVY_RUN_HELD), runs the main checkout's copy in its own process (its exported cli), so a
-// stop by command line or TaskStop reaches the lock holder. HEAVY_RUN_OWN_COPY=1 keeps its own copy, and says so.
+// days old. A worktree's copy whose lock is the PC's default (no HEAVY_RUN_LOCK, its folder the temp folder), that is no gate
+// (HEAVY_RUN_FIRST: the branch's own copy, which land.ps1 checks out at the head in its gate worktree) and no run under another
+// (HEAVY_RUN_HELD), runs the main checkout's copy in its own process (its exported cli), so a stop by command line or TaskStop reaches the
+// lock holder. HEAVY_RUN_OWN_COPY=1 keeps its own copy, and says so.
 // Every case runs in a temporary main checkout with a worktree of it; the PC's default lock is a temporary folder (HEAVY_RUN_LOCK_DIR, the
-// seam), so no case ever meets the real lock.
+// seam, and the child's TEMP and TMP, so that it is the temp folder too), so no case ever meets the real lock.
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
@@ -45,7 +46,7 @@ function world(t) {
 /** No queue words of this run's own (a gate's fence, its lock, its first class) and no test context: the PC's default lock is `locks`. */
 const envOf = (w, extra = {}) => {
   const plain = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:HEAVY_RUN|GOLIVE|NODE_TEST)_/i.test(name)))
-  return { ...plain, HEAVY_RUN_LOCK_DIR: w.locks, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SLOTS: '1', ...extra }
+  return { ...plain, HEAVY_RUN_LOCK_DIR: w.locks, TEMP: w.locks, TMP: w.locks, HEAVY_RUN_POLL_MS: '50', HEAVY_RUN_SLOTS: '1', ...extra }
 }
 const run = (copy, args, env, cwd) => spawnSync(process.execPath, [copy, ...args], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 60_000 })
 const OWN = ['node', '-e', "console.log('own copy ran')"]
@@ -56,7 +57,10 @@ const MADE_UP = 'export async function cli(argv) { console.log(JSON.stringify({ 
 
 test('F168 P1: which copy runs: a gate, a run under another, a lock of its own and HEAVY_RUN_OWN_COPY keep their own; anything else on the PC\'s default lock goes to the main checkout\'s', () => {
   assert.equal(ownCopyWhy({}), null)
-  assert.equal(ownCopyWhy({ HEAVY_RUN_LOCK_DIR: 'C:/somewhere' }), null)
+  // Chat 1's review, P1-4: a lock folder that is not the temp folder is a test's (the same folder in other words is the temp folder).
+  assert.equal(ownCopyWhy({ HEAVY_RUN_LOCK_DIR: 'C:/somewhere' }, 'C:\\Somewhere\\'), null)
+  assert.match(ownCopyWhy({ HEAVY_RUN_LOCK_DIR: 'C:/somewhere' }, 'C:/temp'), /lock folder of its own/)
+  assert.equal(ownCopyWhy({ HEAVY_RUN_LOCK_DIR: os.tmpdir() }), null)
   assert.match(ownCopyWhy({ HEAVY_RUN_FIRST: '1' }), /gate/)
   assert.match(ownCopyWhy({ HEAVY_RUN_HELD: '1' }), /under another/)
   assert.match(ownCopyWhy({ HEAVY_RUN_LOCK: 'C:/elsewhere/heavy.lock' }), /lock of its own/)
@@ -92,10 +96,11 @@ test('F168 P1: on the PC\'s default lock a worktree\'s copy runs the main checko
   assert.match(ran.stderr, /^one-at-a-time: yield:try runs the main checkout's copy of the queue \(.+one-at-a-time\.mjs\)$/m)
 })
 
-test('F168 P1: a gate and its rerun alone (HEAVY_RUN_FIRST), a run under another, a lock of its own and HEAVY_RUN_OWN_COPY run their own copy; only HEAVY_RUN_OWN_COPY says so', (t) => {
+test('F168 P1: a gate and its rerun alone (HEAVY_RUN_FIRST), a run under another, a lock of its own, a lock folder other than the temp folder and HEAVY_RUN_OWN_COPY run their own copy; only HEAVY_RUN_OWN_COPY says so', (t) => {
   const w = world(t)
   writeFileSync(w.mainCopy, MADE_UP)
-  for (const [label, extra] of [['gate', { HEAVY_RUN_FIRST: '1' }], ['rerun', { HEAVY_RUN_FIRST: '1' }], ['inner', { HEAVY_RUN_HELD: '1' }], ['test', { HEAVY_RUN_LOCK: join(w.locks, 'own.lock') }], ['yield:rules', { HEAVY_RUN_OWN_COPY: '1' }]]) {
+  mkdirSync(join(w.locks, 'elsewhere'))
+  for (const [label, extra] of [['gate', { HEAVY_RUN_FIRST: '1' }], ['rerun', { HEAVY_RUN_FIRST: '1' }], ['inner', { HEAVY_RUN_HELD: '1' }], ['test', { HEAVY_RUN_LOCK: join(w.locks, 'own.lock') }], ['seam', { HEAVY_RUN_LOCK_DIR: join(w.locks, 'elsewhere') }], ['yield:rules', { HEAVY_RUN_OWN_COPY: '1' }]]) {
     const ran = run(w.wtCopy, [label, '--', ...OWN], envOf(w, extra), w.wt)
     assert.equal(ran.status, 0, `${label}: ${ran.stderr}`)
     assert.ok(ranOwn(ran.stdout), label)

@@ -351,8 +351,8 @@ their words (*What is wrong*, *What was expected*, *Where*) and their screenshot
   and the rule that judges an answer are the same (B1806: only that rule's parts in it and `src/landing.mjs` count, so most go-lives keep the results) and
   the worktree is clean. Its control always runs first, and a kept result always shows as kept. B1806: started by its script as `node <script>` under
   a `yield:` run, it tells the queue what it kept, so a gate stops it at once as before but every give-way that kept a piece starts the count
-  towards a turn of its own over; in such a turn it gives way by itself between pieces, once it kept one (`roles/protocol.md`, the row
-  "`<lock>.pieces-<pid>-<turn>`"). One job per run, and only under the board's queue: the game's copy passes no HEAVY_RUN_PIECES yet. Import it
+  towards a turn of its own over; in such a turn it is asked to give way, and gives way by itself between pieces once it kept one; when the queue
+  stops a running piece itself, and when not: `roles/protocol.md`, the row "`<lock>.pieces-<pid>-<turn>`". One job per run, and only under the board's queue: the game's copy passes no HEAVY_RUN_PIECES yet. Import it
   from the board's main checkout. It does not queue the job, stop a piece that hangs (its run must end its
   whole process tree itself at a limit, never by spawnSync's timeout: the header says how), put back what a piece itself writes, or see a
   change of node or the packages: after such an update use a new results folder.
