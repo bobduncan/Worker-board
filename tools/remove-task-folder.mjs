@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 import { folderHolders, holderWords } from '../src/work/holders.mjs'
 import { cleanLeftover, FILES, findLink, gitWrite, unlinkLink } from '../src/work/worktrees.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /** Most links taken from one folder before the command gives up (a runaway walk, never a real task folder). */
 const LINKS_MAX = 50
@@ -88,7 +89,7 @@ export async function removeTaskFolder(folder, { fs = FILES, git = gitWrite, rea
   return { ok: true, lines }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (ranDirectly(import.meta)) {
   const [folder, ...extra] = process.argv.slice(2)
   if (folder === undefined || extra.length > 0) {
     console.error(`Usage: node ${join(dirname(fileURLToPath(import.meta.url)), 'remove-task-folder.mjs')} <folder>`)

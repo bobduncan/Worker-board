@@ -181,6 +181,7 @@ import { claimUntilWritten } from './src/bridgeClaim.mjs'
 import { afterError, failingLine, fileLog, loopRecord, restBeforeEnd, settleWithin } from './src/loops.mjs'
 import { fileHolders } from './src/work/holders.mjs'
 import { isNoBranch } from './src/work/noBranch.mjs'
+import { ranDirectly } from './src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 // F24b (2026-11-14, chat 1's diagnosis): a chat's mod (re)started the board and Windows handed the chat's CPU "Low" on to it: Idle
 // priority on two cores that carry a hundred processes, so the board's thread got no CPU at all (the page in 8-11 s, /api/state in 30 s).
@@ -6404,7 +6405,7 @@ function keepBoard(args) {
   }
 }
 
-if (process.argv[1] !== undefined && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (ranDirectly(import.meta)) {
   const args = process.argv.slice(2)
   if (process.env.WORKER_BOARD_CHILD === '1' || args.includes('--launch-entry')) await main(args)
   else keepBoard(args)

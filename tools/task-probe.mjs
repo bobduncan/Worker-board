@@ -8,8 +8,8 @@
 // there (a file name, code, a step or ask id), and exits 1 on one. It knows nothing of the project's work.
 
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
 import { shootPage } from './evidence.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 // Runs in the page: opens the step's window, shows the tab, and answers the layout and what it holds.
 const MEASURE = tab => `(async () => {
@@ -66,6 +66,6 @@ async function main() {
   if (done.layout.bad.length > 0 || done.layout.loaded < done.layout.pictures) process.exit(1)
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (ranDirectly(import.meta)) {
   main().catch(error => { console.error(error.message); process.exit(1) })
 }

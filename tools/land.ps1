@@ -348,6 +348,9 @@ function Initialize-Settings {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\psText.mjs') -Destination (Join-Path $script:work 'src\psText.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\write.mjs') -Destination (Join-Path $script:work 'src\write.mjs')
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\callTrace.mjs') -Destination (Join-Path $script:work 'src\callTrace.mjs')
+  # B1689: landing.mjs asks the one started-directly rule (src/startedDirectly.mjs, node's own modules only); without this copy the
+  # copied landing.mjs would not load, and every go-live after this one would be refused at its lock.
+  Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\src\startedDirectly.mjs') -Destination (Join-Path $script:work 'src\startedDirectly.mjs')
   $script:remote = [string](Get-Setting 'remote' 'origin')
   $script:trialRemote = [string](Get-Setting 'trialRemote' 'local')
   $script:dataDir = Get-Full (Get-Setting 'dataDir' (Join-Path $script:mainDir 'data'))
