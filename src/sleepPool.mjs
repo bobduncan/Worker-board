@@ -66,7 +66,31 @@ export function entryFault(one) {
   return null
 }
 
-/** The list's text checked: `{ entries, measured }` (measured: the newest entry's date), or `{ why }` naming the list (`name`). PURE. */
+/**
+ * F169 (c), chat 1's review 4: why a measured file was not pooled. busy (over MOST_THREADS), failed, short (under LEAST_WALL_S), no band (none
+ * in the gate logs), noisy (the idle looks too far apart, or a negative reading). Such a file is kept in the list's `notPooled`, so the daily
+ * measurement takes it again only on new content or a stale band, not every day.
+ */
+export const NOT_POOLED_WHY = ['busy', 'failed', 'short', 'no band', 'noisy']
+
+/** What is wrong with one record of the files measured but not pooled, or null when it is whole. PURE. */
+export function notPooledFault(one) {
+  if (one === null || typeof one !== 'object' || Array.isArray(one)) return 'a record that is no object'
+  const name = typeof one.file === 'string' ? one.file : '(no file)'
+  if (!/^test\/[^\\]+\.test\.mjs$/.test(one.file ?? '')) return `${name}: the file is no test/….test.mjs path`
+  if (!HASH.test(one.hash ?? '')) return `${name}: no content hash`
+  if (!DAY.test(one.measured ?? '')) return `${name}: no date measured`
+  if (!AT.test(one.measuredAt ?? '') || Number.isNaN(Date.parse(one.measuredAt))) return `${name}: no time measured`
+  if (!NOT_POOLED_WHY.includes(one.why)) return `${name}: no known reason it was not pooled`
+  const band = one.band
+  if (band !== null && (!Array.isArray(band) || band.length !== 2 || !band.every(isSeconds) || band[0] > band[1] || band[1] <= 0)) return `${name}: a time band that is none`
+  return null
+}
+
+/**
+ * The list's text checked: `{ entries, notPooled, measured }` (measured: the newest entry's date; `notPooled` the files measured but not
+ * pooled, F169 (c), an empty list in an older one), or `{ why }` naming the list (`name`). PURE.
+ */
 export function sleepListOf(text, name = SLEEP_LIST) {
   let list
   try {
@@ -81,9 +105,16 @@ export function sleepListOf(text, name = SLEEP_LIST) {
     const fault = entryFault(one)
     if (fault !== null) return { why: `${name}: ${fault}` }
   }
-  const names = entries.map((one) => keyOf(one.file))
+  const notPooled = list.notPooled ?? []
+  if (!Array.isArray(notPooled)) return { why: `${name} has no list of files measured but not pooled` }
+  if (notPooled.length > MOST_LISTED) return { why: `${name} holds ${notPooled.length} files measured but not pooled, over ${MOST_LISTED}` }
+  for (const one of notPooled) {
+    const fault = notPooledFault(one)
+    if (fault !== null) return { why: `${name}: ${fault}` }
+  }
+  const names = [...entries, ...notPooled].map((one) => keyOf(one.file))
   if (new Set(names).size !== names.length) return { why: `${name} names a file twice` }
-  return { entries, measured: entries.map((one) => one.measured).sort().at(-1) ?? null }
+  return { entries, notPooled, measured: entries.map((one) => one.measured).sort().at(-1) ?? null }
 }
 
 /** When each of `lanes` slots ends, the files placed longest first (in `times`' order) on the slot that ends first. PURE. */
@@ -136,6 +167,8 @@ export function gatesSince(landings, readLog, since) {
 export function driftOf({ entries, gates }) {
   const drift = new Map()
   for (const one of entries) {
+    // A file measured but not pooled may have no band (F169 (c)): no drift to see.
+    if (!Array.isArray(one.band)) continue
     const key = keyOf(one.file)
     const limit = one.band[1] * BAND_SLACK
     const seen = gates.filter((gate) => Date.parse(gate.at) > Date.parse(one.measuredAt) && gate.times.has(key))
@@ -153,12 +186,12 @@ export function driftOf({ entries, gates }) {
  * The CPU pool's expected end is its files placed on `slots` slots by those times (a file without one counts 0 s: the end comes early, so
  * fewer sleep files fit). A candidate, longest first, goes on the sleep slot that ends first only when it ends there by that end. PURE.
  */
-export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = new Map(), from = null }) {
+export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = new Map(), from = null, fault = null }) {
   const k = sleepSlots(slots)
   const none = (why) => ({ cpu: files, sleep: [], k: 0, lines: [`sleep pool: none (${why})`] })
   if (fenced !== true) return none('the run is unfenced')
   if (k === 0) return none(`K = 0 at ${slots} slot${slots === 1 ? '' : 's'}`)
-  if (list === null || list === undefined) return none(`the list could not be read (data/${SLEEP_DATA}, ${SLEEP_LIST})`)
+  if (list === null || list === undefined) return none(fault === null ? `the list could not be read (data/${SLEEP_DATA}, ${SLEEP_LIST})` : `${fault}, and ${SLEEP_LIST} could not be read`)
   if (list.why) return none(list.why)
   if (list.entries.length === 0) return none(`${SLEEP_LIST} lists no file`)
   const seconds = new Map([...(times ?? new Map())].map(([file, value]) => [keyOf(file), value]))
@@ -198,7 +231,7 @@ export function sleepPlan({ files, list, hashOf, times, slots, fenced, drift = n
     ...over,
     ...(noRoom.length > 0 ? [`no room before the CPU pool's end (${Math.round(cpuEnd)} s): ${noRoom.join(', ')}`] : []),
   ]
-  const lines = [`sleep pool: ${k} at once, ${sleep.size} file${sleep.size === 1 ? '' : 's'} (list of ${list.measured}${from === 'data' ? ' in data' : ''})${back.length > 0 ? `; back in the ${slots}: ${back.join('; ')}` : ''}`]
+  const lines = [`sleep pool: ${k} at once, ${sleep.size} file${sleep.size === 1 ? '' : 's'} (list of ${list.measured}${from === 'data' ? ' in data' : ''}${fault === null ? '' : `; ${fault}: the repo's list`})${back.length > 0 ? `; back in the ${slots}: ${back.join('; ')}` : ''}`]
   return { cpu: files.filter((file) => !sleep.has(file)), sleep: files.filter((file) => sleep.has(file)), k, lines }
 }
 
@@ -267,7 +300,7 @@ const bytesOrNull = (file) => {
  */
 export function sleepPlanHere({ files, times, slots, fenced, git, cwd = process.cwd(), read = bytesOrNull }) {
   const main = typeof git === 'function' ? mainCheckout(git) : null
-  const { text, from } = listTextOf({ data: main === null ? null : path.join(main, 'data'), repo: cwd, read })
+  const { text, from, fault = null } = listTextOf({ data: main === null ? null : path.join(main, 'data'), repo: cwd, read })
   const list = text === null ? null : sleepListOf(text, from === 'data' ? `data/${SLEEP_DATA}` : SLEEP_LIST)
   const hashOf = (file) => {
     const bytes = read(path.resolve(cwd, file))
@@ -277,19 +310,22 @@ export function sleepPlanHere({ files, times, slots, fenced, git, cwd = process.
   const textOf = (file) => read(file)?.toString('utf8') ?? null
   const oldest = entries.map((one) => one.measured).sort()[0]
   const drift = main === null || entries.length === 0 ? new Map() : driftOf({ entries, gates: gatesSince(textOf(path.join(main, 'data', 'landings.jsonl')), textOf, oldest) })
-  return sleepPlan({ files, list, hashOf, times, slots, fenced, drift, from })
+  return sleepPlan({ files, list, hashOf, times, slots, fenced, drift, from, fault })
 }
 
 /**
  * F169 (c): the list's text and where it came from, `{ text, from }`: the data folder's list (`from` 'data'), else, for one release (chat 1,
  * 2026-12-12), the repo's SLEEP_LIST in `repo` ('repo'); `{ text: null, from: null }` when neither can be read. `data` null: no data
- * folder known. `read(path)` a file's bytes or null. One reader for the gate, the measurement and the daily start. PURE but for read.
+ * folder known. `read(path)` a file's bytes or null. One reader for the gate, the measurement and the daily start. Chat 1's review: the
+ * data list is outside git, so one that fails its check (sleepListOf) is passed over for the repo's, and `fault` says why. PURE but for read.
  */
 export function listTextOf({ data, repo, read }) {
   const own = data === null ? null : read(path.join(data, SLEEP_DATA))
-  if (own !== null) return { text: own.toString('utf8'), from: 'data' }
+  const checked = own === null ? null : sleepListOf(own.toString('utf8'), `data/${SLEEP_DATA}`)
+  if (checked !== null && checked.why === undefined) return { text: own.toString('utf8'), from: 'data' }
+  const fault = checked === null ? {} : { fault: checked.why }
   const old = read(path.join(repo, SLEEP_LIST))
-  return old === null ? { text: null, from: null } : { text: old.toString('utf8'), from: 'repo' }
+  return old === null ? { text: null, from: null, ...fault } : { text: old.toString('utf8'), from: 'repo', ...fault }
 }
 
 /**
@@ -306,10 +342,11 @@ export function staleOf(file, one, hashOf, drift) {
 /**
  * F169 (c): the files a daily measurement takes, `[{ file, why }]`: of today's strict set (`strict`, sleepBound's rows `{ file, med }`) the
  * files of LEAST_WALL_S or more at their median that have no entry ('no entry') or one that no longer holds (staleOf); the longest first,
- * at most `most`. `entries` the list's, `hashOf` and `drift` as staleOf's. PURE but for hashOf.
+ * at most `most`. `entries` the list's, `hashOf` and `drift` as staleOf's. Chat 1's review 4: a file measured but not pooled
+ * (`notPooled`) counts as one with an entry: due again only on new content or a stale band. PURE but for hashOf.
  */
-export function dueFiles({ strict, entries, hashOf, drift, most = DAILY_MOST }) {
-  const listed = new Map(entries.map((one) => [keyOf(one.file), one]))
+export function dueFiles({ strict, entries, notPooled = [], hashOf, drift, most = DAILY_MOST }) {
+  const listed = new Map([...entries, ...notPooled].map((one) => [keyOf(one.file), one]))
   const due = []
   for (const row of [...strict].filter((one) => one.med >= LEAST_WALL_S).sort((a, b) => b.med - a.med)) {
     const one = listed.get(keyOf(row.file))

@@ -13416,15 +13416,27 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   `ℹ sleep pool ended at S s, CPU pool at C s`, and after the file times, in every ordered main run, pool or none, `sleep pool: CPU files at
   1.00x their median` (over the newest 10 landed gates; `(over 1.15 while the sleep pool ran)` only with a pool, so the gates without one
   are the baseline).
-- **Getting back in** always takes a new measurement. **The daily measurement** (F169 (c), tools/sleepDaily.mjs; chat 1's conditions of
-  2026-12-12) takes it: once a day, after a landing, land.ps1 (Start-SleepDaily, the main checkout's copy at the landed head) starts it
-  hidden and on its own and says `sleep pool: measuring <files> after this go-live, alone on a quiet PC (its log: …)` or why none (started
-  today already; one still runs; nothing is due); the go-live waits for nothing. Due (src/sleepPool.mjs dueFiles, the stale rule staleOf
-  shared with the plan): of today's strict set the files of 20 s or more with no entry, a changed one or one over its band, the longest
-  first, at most 6. The job: a worktree detached at main's head in tempRoot (never the live folder; the packages linked), the measurement
-  there as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (a quiet PC), writing data/sleep-bound.json; no turn in 20 h: its files roll to
-  the next day. The worktree goes on every way out, a failure too (tools/remove-task-folder.mjs: the link first, never --force). Its log
-  and state: data/sleep-daily.log, data/sleep-daily.json. On for the PC's own go-live; under -Config only with `"sleepDaily": true`.
+- **Getting back in** always takes a new measurement. **The daily measurement** (F169 (c), tools/sleepDaily.mjs; chat 1's conditions and
+  review of 2026-12-12) takes it: once a day, after a landing, land.ps1 (Start-SleepDaily, the main checkout's copy at the landed head) starts
+  it and says `sleep pool: measuring <files> after this go-live, alone on a quiet PC (its log: …)` or why none (started today already; one
+  still runs; nothing is due; the job could not be started); the go-live waits for nothing. The job is made by WMI (keeperStart's route,
+  F157), hidden: it holds no handle of the go-live's, so a chat that pipes land.ps1's output gets its end at once. Its state names its pid
+  and time; it counts as running only while that pid's process was made then (a pid given out again is not it). Due (src/sleepPool.mjs
+  dueFiles, the stale rule staleOf shared with the plan): of today's strict set the files of 20 s or more with no entry, a changed one or one
+  over its band, and of the files measured but not pooled those with new content or a stale band; the longest first, at most 6. The job
+  waits in the queue as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (alone, on a quiet PC), holding nothing; its turn sweeps what a
+  stopped turn left, makes a worktree detached at main's head in tempRoot (never the live folder; the packages linked), measures one file
+  at a time (`done (exit N): <file>`), and removes the worktree on every way out: what was started in it stopped first (tools/test.mjs
+  stopInside), then tools/remove-task-folder.mjs (the link first, never --force). A turn stopped from outside leaves its folder; the next
+  turn, or the next start while no job of its own runs, sweeps it (only this board's sleep-daily-* worktrees in tempRoot). After a give-way
+  to a gate the job stops its queue process and waits again with the files not yet measured, from a new place: its turn is never kept, so
+  a gate never waits for it. No turn in 20 h: its files roll to the next day; the whole job ends by 22 h. Its log and state:
+  data/sleep-daily.log, data/sleep-daily.json. On for the PC's own go-live; under -Config only with `"sleepDaily": true`.
+- **The list** (data/sleep-bound.json, outside git; the repo's test/sleep-bound.json for one release when it is missing or fails its check,
+  and the line says so): `entries` the pooled files, `notPooled` the files measured but not pooled (busy, failed, short, no band, noisy),
+  each with its day and hash, so they are not measured again every day. Written whole (a new file moved into place). A named file that
+  left the strict set by the job's turn is dropped and said; the rest are measured. The strict set reads only the newest 60 landed gates'
+  logs (the start runs inside the landing lock).
   **Not in it:** the broad set; K to 0 by itself after slow gates.
 
 Failing looks like: a gate with two `ℹ tests` lines, two failing-test recaps or an ERR_INTERNAL_ASSERTION of the spec reporter; a file
@@ -13432,7 +13444,9 @@ missing from the file times; a sleep pool in a Low or unfenced gate; a listed fi
 its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
 against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
 test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs, test/sleepDaily.test.mjs (the daily
-measurement: due, start, its job's worktree on success and failure, the queue's wait), test/landScriptFull.test.mjs (land.ps1's start).
+measurement: due, start through WMI with a piped PowerShell caller, its queue run and job, the real queue with gates that never wait, its
+turn's worktree on success and failure, the sweep, a job stopped while it waits and a turn stopped mid-measurement), test/landScriptFull.test.mjs
+(land.ps1's start).
 
 ## Small remarks, batch 6 (B1720)
 

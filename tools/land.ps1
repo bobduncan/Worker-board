@@ -1424,8 +1424,9 @@ function Invoke-DailyRun([string]$WorkDir) {
 }
 
 # F169 (c): the sleep pool's daily measurement (tools/sleepDaily.mjs), once a day after a landing. The main checkout's copy (main is at the
-# landed head now) starts it hidden and on its own and says what it took; the job waits in the queue for a quiet PC and measures alone in a
-# worktree of its own. This go-live waits for nothing and is refused nothing. On for the PC's own run (no -Config), or with "sleepDaily": true.
+# landed head now) has WMI make it, hidden, so it holds none of this script's handles (chat 1's review: a chat piping this output got no end),
+# and says what it took; the job waits in the queue for a quiet PC holding nothing and measures alone in a worktree its turn makes. This
+# go-live waits for nothing and is refused nothing. On for the PC's own run (no -Config), or with "sleepDaily": true.
 function Start-SleepDaily {
   if (-not [bool](Get-Setting 'sleepDaily' ($null -eq $cfg))) { return }
   $tool = Join-Path $script:mainDir 'tools\sleepDaily.mjs'
