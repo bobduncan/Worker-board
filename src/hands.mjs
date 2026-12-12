@@ -45,6 +45,7 @@ import { ownerFirst } from './talkPartner.mjs'
 import { DOUBT_MS, isInDoubt } from './store.mjs'
 import { SIDE_WORD } from './work/sideWord.mjs'
 import { compactingAt } from './chatReport.mjs'
+import { SETTLE_MS, msOfEnv } from './limits.mjs'
 
 export { DOUBT_MS, isInDoubt }
 
@@ -97,8 +98,11 @@ export const isMootSpawn = (message, onBoard) => message?.command === 'spawn' &&
  * reading is this old: the week and 5-hour stops (B742, B758) and the old-reading rule need fresh ones.
  */
 export const USAGE_EVERY_MS = 10 * 60_000
-/** B768: a lookup job goes again after this long when the last one brought no reading. */
-export const USAGE_AGAIN_MS = 2 * 60_000
+/**
+ * B768: a lookup job goes again after this long when the last one brought no reading. F167 (chat 1, 2026-12-12): a board copy under test
+ * may shorten it by its env (WORKER_BOARD_USAGE_AGAIN_MS, as limits.mjs `msOfEnv`), read once at load; a real board keeps 2 minutes.
+ */
+export const USAGE_AGAIN_MS = msOfEnv('WORKER_BOARD_USAGE_AGAIN_MS', 2 * 60_000)
 
 /**
  * B768: whether a lookup of the limits is due: the newest of the board's `readings` (`{ at }`) is older than
@@ -119,8 +123,11 @@ export function usageDue({ readings = [], givenAt = -Infinity, now, seen = null 
   // After a switch: a reading of the account in use that says something of the 5-hour limit (its figure, or that there is none).
   return !looked.some(one => one?.account === app && Number.isFinite(one.at) && one.at > seen.from && (one.fiveHour != null || one.isNone === true))
 }
-/** B1725 point 9: the lookup after a switch waits this long: a reading in the first minute is nobody's (limits.mjs SETTLE_MS). */
-export const USAGE_SETTLE_MS = 60_000
+/**
+ * B1725 point 9: the lookup after a switch waits this long: a reading in the first minute is nobody's. F167: exactly limits.mjs SETTLE_MS
+ * (one rule, one place: its env seam WORKER_BOARD_LIMIT_SETTLE_MS moves both).
+ */
+export const USAGE_SETTLE_MS = SETTLE_MS
 
 /**
  * B769 (the person, 2026-10-28: "Yes, B next"): the person's Stop task and Remove worker, by code. A worker whose

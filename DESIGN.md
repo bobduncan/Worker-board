@@ -1242,6 +1242,9 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
     app must be seen on the account from a minute before the one until a minute after the other (finding 1: a late answer from
     across a switch is nobody's). Any other reading is nobody's: it can start or keep a stop, never end one. Only while no account
     was ever seen (`seen.ever`; no app file) is every reading the one account's, as before.
+    F167 (2026-12-12): `SETTLE_MS` can be shortened by a board copy's env only (WORKER_BOARD_LIMIT_SETTLE_MS, a finite number of ms
+    over 0, read once at load as WORKER_BOARD_TICK_MS), for test/oldLimitBoard.test.mjs; no config or land.ps1 sets it, so a real
+    board keeps the minute (checked by test/limitSeams.test.mjs). `hands.mjs` `USAGE_SETTLE_MS` is exactly this `SETTLE_MS`.
   - *What ends a stop before its window ends:* a newer, clear, low reading (below the line, or, for the 5-hour limit only, an
     answer that gives the week's figure and names only weekly windows: `readingOfAnswer` `isNone`; a window without a figure or
     with a name the board does not know ends nothing; a sample never says it) of the account in use, or of the stop's own
@@ -1266,6 +1269,8 @@ as the title". The picture is `art-inbox/worker-board/2026-10-13-b113-limits-res
     kept stop (finding 4); otherwise the
     other account's stop would last until the next 10-minute lookup. The health summary marks a stop that stands only by a
     reading that is not the account in use's ("a lookup on the account in use ends it", `byOther`).
+    F167 (2026-12-12): its 2 minutes (`USAGE_AGAIN_MS`) can be shortened by a board copy's env only (WORKER_BOARD_USAGE_AGAIN_MS, as
+    WORKER_BOARD_LIMIT_SETTLE_MS above), for test/oldLimitBoard.test.mjs; a real board keeps 2 minutes (test/limitSeams.test.mjs).
   - *What failing looks like:* work goes on although the account in use is at or over the line, also just after a switch back; or
     the board says "Limit reached" or holds the work over 15 minutes after the account in use showed room or named no such limit.
     Trials: `logs/old-limit-trial/` (README); tests `test/oldLimit.test.mjs` (the 11 stories, the real switches, the doubts, chat 1's
