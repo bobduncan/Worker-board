@@ -1268,3 +1268,16 @@ test('B1885: every module of that circle loads first in a fresh process', async 
     assert.equal(run.status, 0, `${file} first: ${run.stderr.split('\n').find(line => /Error/.test(line)) ?? run.stderr.slice(0, 300)}`)
   }
 })
+
+test('B1885: a round written by hand, with no History line of the refine call, is Done by its round number; an ask that opens beside it is not', () => garden(async g => {
+  const { id } = await g.do('Lead', { action: 'new', title: 'Light the pond', activity: 'Lamps', text: 'Warm light.' })
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  const word = { ...said.message, id: 'w-mine', at: g.now, state: 'delivered' }
+  g.pass(2 * MIN)
+  await g.ask('Lead', id)
+  assert.equal(refineDone(word, await g.step(id)), null, 'an ask alone is no round')
+  const at = new Date(g.now + MIN)
+  const stampOf = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+  await g.byHand(id, text => text.replace('## History', `## Refined\n  Refined (round 1, by Advisor, ${stampOf(at)}):\n  Summary: A lamp by the pond.\n  Size: about 1 hour\n\n## History`))
+  assert.equal(refineDone(word, await g.step(id))?.words, 'refined', 'its round number reached the round asked for')
+}))

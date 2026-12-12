@@ -562,11 +562,14 @@ export function sweepDone(word, sweep) {
  * B1885 (B1687's remark 2, B1659's review 4 and 8): a word that kept the count of rounds written (`roundsBefore`, say.mjs) is done only
  * once the step's History says more rounds were written or made ready (reportLines.mjs `roundsWrittenOf`): the block's key also
  * changes with the asks under the step and with an answer to the refine's own question, and the first "Done" seen is kept (`doneAt`).
- * A word without the count (from before this change) is judged as before. Failing would look like: "Done: refined" with no round written.
+ * The block's own round reaching the round the word asked for (`round`) counts too: a block written by hand, with no History line of
+ * the refine call, is done that way (the key changes with the asks, the round number never does). A word without the count (from before
+ * this change) is judged as before. Failing would look like: "Done: refined" with no round written, or a written round never "Done".
  */
 export function refineDone(word, step) {
   if (step === undefined || step === null || step.refined === undefined || step.refined === null || !isBlockWritten(step.refined, word)) return null
-  if (Number.isInteger(word.roundsBefore) && roundsWrittenOf(step.item?.history) <= word.roundsBefore) return null
+  const roundAsked = (step.refined.round ?? 0) >= (Number.isInteger(word.round) ? word.round : 1)
+  if (Number.isInteger(word.roundsBefore) && !roundAsked && roundsWrittenOf(step.item?.history) <= word.roundsBefore) return null
   const written = refinedAt(step.refined)
   return { at: isTime(written) ? Math.max(written, minuteOf(word.at)) : null, words: 'refined', link: null }
 }
