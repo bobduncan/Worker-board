@@ -56,13 +56,14 @@ async function stop(child) {
   await gone
 }
 
+// F166: a wait that ends without its event fails by an assertion (a mutant counts only so).
 async function until(check, what) {
   for (const end = Date.now() + 90_000; Date.now() < end;) {
     const found = await check()
     if (found) return found
     await new Promise(done => setTimeout(done, 200))
   }
-  throw new Error(`Not within 90 s: ${what}`)
+  assert.fail(`Not within 90 s: ${what}`)
 }
 
 /**
@@ -131,12 +132,19 @@ const ROUND_1 = [{ key: '1. Lava', verdict: 'approved' }, { key: '2. Cliffs', ve
 describe('the Send on a goal demo', { concurrency: 2 }, () => {
   test('B1577, the file\'s real-time case: the board at its own timings (the reconciler every 30 s, the look every minute): a next try done while round 2 is made reaches the partner by the reconciler\'s own pass', { timeout: 300_000 }, async t => {
     const { work, outbox, send } = await demoBoard(t, { fast: false })
+    // F166 (chat 1, 2026-12-12: the case took 61.5 s): the next try is filed in the Send's minute, just before it (a step filed in that
+    // minute is one of its next tries: src/recapCard.mjs nextTriesOf), so every read of the store after the Send's own write holds it,
+    // and the board's first 30 s pass sends the word. Filed after the Send, it raced the read that follows the Send's answer: when that
+    // read came first, the store's kept read (src/work/read.mjs, 30 s) hid it from the first pass, and the second, a minute on, sent it.
+    const filed = Date.now()
+    await writeFile(join(work, 'B20.md'), nextTry('B20'))
     const sent = await send({ round: 1, parts: ROUND_1 })
     assert.equal(sent.status, 200, sent.body)
+    // A minute that turned between the two: filed again, now after the Send and in its minute (the word may then come a pass later).
+    if (Math.floor(filed / MIN) !== Math.floor(Date.now() / MIN)) await writeFile(join(work, 'B20.md'), nextTry('B20'))
     // B1577 (chat 1's review): the word that waits on a timer. The Send's own word to the partner is written before its answer; the
     // "recap-round" word for a next try that turns done comes only from a reconciler pass, here the board's own every 30 s (no chat
     // reports idle in this case, the other start of a pass).
-    await writeFile(join(work, 'B20.md'), nextTry('B20'))
     const nudged = await until(async () => { const found = (await outbox()).filter(message => message.command === 'recap-round'); return found.length > 0 ? found : null }, 'the word for the next try that is done, by the 30 s pass')
     assert.equal(nudged.length, 1)
     assert.equal(nudged[0].text.split('\n')[0], 'recap: G6 round 2: B20 is done; write the round with its row, `pending` for the rest')

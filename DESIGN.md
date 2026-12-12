@@ -6696,7 +6696,7 @@ timers. Now each chat says it (principle 3, know don't guess).
   work. An archived chat has no lane, as before.
   F166 (2026-12-11): a board copy's env alone may set the off time in ms, below the settings' least minute
   (WORKER_BOARD_OFF_AFTER_MS, src/state.mjs `OFF_AFTER_ENV_MS`, `offAfterMsOf`), for test/boardDeafLive.test.mjs; no config or
-  land.ps1 sets it, so a real board keeps `offAfterMinutes` (test/chatReport.state.test.mjs pins it).
+  land.ps1 sets it, so a real board keeps `offAfterMinutes` (pinned in test/chatReport.state.test.mjs).
 - **When the board hears no chat (B736, X73, X87, X89):** on 2026-10-27 from 21:12 to 21:21 no chat's report was kept
   while every chat worked: each ping waited for a whole read of the board (a read takes 1 to 2 s idle, the store alone
   over a second, and each reset started another read beside the one under way), so every lane read Unknown, then Not
