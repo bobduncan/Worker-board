@@ -55,6 +55,8 @@ const PRIORITY = 'process.stdout.write("PRIO " + require("node:os").getPriority(
 test('B1920 (HEAVY_RUN_LOW_START=1, the game, B1520): an unfenced run starts its command at below normal; without the switch at its own priority', { skip: process.platform === 'win32' ? false : 'Windows only' }, () => {
   const low = runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1' })
   assert.match(low.out, /PRIO 10/, `below normal: ${low.out} ${low.err}`)
+  const held = runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1', HEAVY_RUN_HELD: '1' })
+  assert.match(held.out, /PRIO 10/, `a run under another starts below normal too (the game's B1520): ${held.out}`)
   const plain = runWith(PRIORITY)
   assert.match(plain.out, /PRIO (-?\d+)/)
   assert.ok(Number(plain.out.match(/PRIO (-?\d+)/)[1]) < 10, `the board keeps its own priority: ${plain.out}`)
