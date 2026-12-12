@@ -1856,32 +1856,20 @@ export function ownCopyWhy(env = process.env) {
  */
 export function mainCopyOf(self = SCRIPT) {
   const checkout = path.dirname(path.dirname(self))
-  const dotGit = path.join(checkout, '.git')
-  let gitdir
-  try {
-    if (statSync(dotGit).isDirectory()) return null
-    const found = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(dotGit, 'utf8'))
-    if (found === null) return null
-    gitdir = path.resolve(checkout, found[1])
-  } catch {
-    return null
-  }
   let common
   try {
+    // A main checkout's (and a clone's) .git is a folder, which cannot be read as a file; a worktree's is a file naming its gitdir.
+    const found = /^gitdir:\s*(.+?)\s*$/m.exec(readFileSync(path.join(checkout, '.git'), 'utf8'))
+    if (found === null) return null
+    const gitdir = path.resolve(checkout, found[1])
+    // Only a worktree's gitdir has a commondir (a submodule's or a separate git folder's has none).
     common = path.resolve(gitdir, readFileSync(path.join(gitdir, 'commondir'), 'utf8').trim())
   } catch {
     return null
   }
+  // A bare repository's worktree has no main checkout.
   if (path.basename(common).toLowerCase() !== '.git') return null
   const main = path.dirname(common)
-  const whole = (one) => {
-    try {
-      return realpathSync(one).toLowerCase()
-    } catch {
-      return path.resolve(one).toLowerCase()
-    }
-  }
-  if (whole(main) === whole(checkout)) return null
   const copy = path.join(main, 'tools', path.basename(self))
   return existsSync(copy) ? { copy } : { copy: null, why: `the main checkout (${main}) has no tools/${path.basename(self)}` }
 }

@@ -71,6 +71,11 @@ test('F168 P1: a worktree\'s copy knows the main checkout\'s; the main checkout 
   const clone = join(w.root, 'clone')
   gitIn(w.root, 'clone', '-q', w.main, clone)
   assert.equal(mainCopyOf(join(clone, 'tools', 'one-at-a-time.mjs')), null)
+  // A bare repository's worktree: no main checkout (its parent folder is none).
+  const bare = join(w.root, 'bare.git')
+  gitIn(w.root, 'clone', '-q', '--bare', w.main, bare)
+  gitIn(bare, 'worktree', 'add', '-q', '--detach', join(w.root, 'bare-wt'))
+  assert.equal(mainCopyOf(join(w.root, 'bare-wt', 'tools', 'one-at-a-time.mjs')), null)
   // A main checkout without the file: no copy, and why.
   rmSync(w.mainCopy)
   assert.deepEqual([mainCopyOf(w.wtCopy).copy, /has no tools/.test(mainCopyOf(w.wtCopy).why)], [null, true])
