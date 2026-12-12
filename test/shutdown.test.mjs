@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { watchDecision } from '../src/boardWatcher.mjs'
 import { startEnv } from '../src/keeper.mjs'
-import { PERSON_STARTS, SHUTDOWN_WAIT_MS, isHeldSign, isShutdownDue, shutdownSign, shutdownView, startAllowed } from '../src/shutdown.mjs'
+import { PERSON_STARTS, SHUTDOWN_REASON_WORDS, SHUTDOWN_WAIT_MS, shutdownReason, isHeldSign, isShutdownDue, shutdownSign, shutdownView, startAllowed } from '../src/shutdown.mjs'
 import { openPage } from './pageHarness.mjs'
 import { asSent, build } from './partnerState.mjs'
 
@@ -144,4 +144,18 @@ test('the banner: a board gone for a shutdown says so and how to start it, not "
     await page.advance(31_000)
     assert.equal(page.text('#updated'), 'Shut down at 09:30 · start it again with its icon, or npm run resume')
   } finally { await page.close() }
+})
+
+test('B1886: shutdownReason says why the board ends, by isShutdownDue\'s own rule: now, safe, timeout; the log line has words for each', () => {
+  const shutdown = { at: AT, isNow: false }
+  const safe = { state: 'pausing', isSafe: true, chats: [] }
+  const command = { state: 'pausing', isSafe: true, chats: [{ name: 'W', background: 'command' }] }
+  assert.equal(shutdownReason({ shutdown: { at: AT, isNow: true }, pause: null, now: AT }), 'now')
+  assert.equal(shutdownReason({ shutdown, pause: safe, now: AT + 1 }), 'safe')
+  assert.equal(shutdownReason({ shutdown, pause: command, now: AT + 1 }), null)
+  assert.equal(shutdownReason({ shutdown, pause: command, now: AT + SHUTDOWN_WAIT_MS }), 'timeout', 'safe, but a command still runs: the wait ended, not "every chat ended")')
+  assert.equal(shutdownReason({ shutdown, pause: null, now: AT + SHUTDOWN_WAIT_MS }), 'timeout')
+  assert.equal(shutdownReason({ shutdown: null, pause: safe, now: AT }), null)
+  for (const reason of ['now', 'safe', 'timeout']) assert.equal(typeof SHUTDOWN_REASON_WORDS[reason], 'string')
+  assert.match(SHUTDOWN_REASON_WORDS.timeout, /wait for the chats ended/)
 })

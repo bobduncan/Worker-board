@@ -133,6 +133,7 @@ test('retro: the server asks once: the button\'s route is a page route under the
   // B1886: the stranded word is looked for before a word is made, and a found one is never said again.
   assert.ok(run.indexOf('strandedWord({') > 0 && run.indexOf('strandedWord({') < run.indexOf('await store.say(message)'))
   assert.match(run, /if \(stranded === null\) await store\.say\(message\)/)
+  assert.match(run, /to: message\.to, wordId: message\.id/, 'the run file names the word\'s own receiver, not the current Main')
   assert.match(server, /if \(pathname === '\/api\/retro-page'\) \{[^]*?retroPage\(searchParams\.get\('date'\) \?\? ''\)/)
   const html = await readFile(new URL('../public/index.html', import.meta.url), 'utf8')
   assert.match(html, /data-tab="spending">Spending<\/button>\s*<button class="tab" type="button" data-tab="retro">Retrospective<\/button>/)

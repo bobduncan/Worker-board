@@ -62,7 +62,7 @@ import { bugsState, fileBug, waitingFolder } from './src/bugs.mjs'
 import { ideasFile, ideasOver, placeReferences } from './src/ideas.mjs'
 import { REST_LIMIT_MS, boardView, countedLater, guardedRun, keptStart, lastStopOf, leavingNoticeMs, namedCut, openWork, restLine, stopWhy, waitedWork, writeStop } from './src/boardSelf.mjs'
 import { START_ANEW, keep, startEnv } from './src/keeper.mjs'
-import { isShutdownDue, shutdownSign, shutdownView } from './src/shutdown.mjs'
+import { SHUTDOWN_REASON_WORDS, shutdownReason, shutdownSign, shutdownView } from './src/shutdown.mjs'
 import { boardAddress, gamePortFor, workerPort, boardsFile, readBoards, recordingBoardPort, launchEntry, registerHome, resolvePort, withEntry } from './src/ports.mjs'
 import { findClaude, marketsFile, modVersions, pluginsFile } from './src/setup.mjs'
 import { dayRecaps } from './src/dayRecap.mjs'
@@ -3531,7 +3531,7 @@ async function main(args) {
       const message = stranded ?? { id: randomBytes(8).toString('hex'), at: clock(), ...retroWords(main, RETRO_SKILL), state: 'waiting' }
       if (stranded === null) await store.say(message)
       await mkdir(dirname(RETRO_RUN), { recursive: true })
-      await writeAtomic(RETRO_RUN, `${JSON.stringify({ requestedAt: message.at, by: typeof body?.by === 'string' ? body.by : null, to: main, wordId: message.id })}\n`)
+      await writeAtomic(RETRO_RUN, `${JSON.stringify({ requestedAt: message.at, by: typeof body?.by === 'string' ? body.by : null, to: message.to, wordId: message.id })}\n`)
       readState.reset()
       return { ok: true, result: await retroNow() }
     },
@@ -4269,11 +4269,12 @@ async function main(args) {
     } catch {
       // the state could not be read: the wait's end still stops the board
     }
-    if (!isShutdownDue({ shutdown, pause, now: clock() })) return
+    const reason = shutdownReason({ shutdown, pause, now: clock() })
+    if (reason === null) return
     clearInterval(shutdownTimer)
     isClosing = true
     leaving = { at: clock(), why: 'shutdown' }
-    console.log(`Shut down: ${shutdown.isNow ? 'at once, on the person\'s word' : pause?.isSafe === true ? 'every chat ended its turn and its background work' : 'the wait for the chats ended'}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
+    console.log(`Shut down: ${SHUTDOWN_REASON_WORDS[reason]}; the board stops and stays down until it is started again (npm run resume, or its icon).`)
     await restBeforeExit('Shut down', () => endAwayAtShutdown({ cpu, keepers: awayKeepers, settle: settleWithin, ms: AWAY_END_MS, log: line => console.log(line) }))
     stopBy = 'command'
     process.exit(0)
