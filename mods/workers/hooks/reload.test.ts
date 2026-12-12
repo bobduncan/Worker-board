@@ -1099,6 +1099,8 @@ describe('0.38.1: no clear and no compaction goes out while a turn is doubted (i
     const { w, clock } = at
     await asked($, at)
     await $.session.end({ reason: 'clear', sessionId: 'units', resume: { id: 'units' } } as never)
+    w.rows = [] // the new conversation holds no question
+    await started($)
     expect(recordOf(w).isTurnDoubted).not.toBe(true)
     w.handover = ENVELOPE
     await pass(clock, 5_000)
