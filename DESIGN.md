@@ -7022,7 +7022,10 @@ decides on, **status** is what the pill shows.
   (`TEST_READ_EVERY_MS`), never inside a state build or a work call; the build takes the kept `{ runs, at }` as its option
   `testQueue`. A read that failed keeps nothing, and one over 60 s old (`TEST_READ_FRESH_MS`) gives no test status: the rows show
   Working, as before. The read is a job of the stall log ("test queue read") and its time on the main thread that job's block
-  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". The page counts the minutes
+  (rebuildMarks `job('test queue')`), so a stall it held says "held by the test queue's read 0.4 s". B1916: the board's own log says
+  the median and longest of its first 20 reads once per start (`measureWords`), and every read over 300 ms (`TEST_READ_SLOW_MS`, the
+  line past which the read should leave the main thread). The rows and the Supervisor's `testQueueOf` know a step's runs by the same
+  ids (`runIdsOf`: its own and the step its check task checks). The page counts the minutes
   itself from `since`. What failing would look like: a worker whose run waits in the line shown as Running tests (or the reverse);
   "Waiting for a test slot" during the worker's turn; a test status over Waiting for you, Held or Stopped; one run on two rows; a
   place that counts the running ones; a test status left standing a minute after the queue could no longer be read; a word that
