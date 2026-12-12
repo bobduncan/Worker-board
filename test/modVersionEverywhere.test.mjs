@@ -1,4 +1,4 @@
-// Workers mod 0.48.0 (0.47.0, 0.46.0, 0.45.0,0.44.0, 0.43.0, 0.42.0, 0.41.0, 0.40.0, 0.39.0, 0.38.1, 0.38.0, 0.37.1, 0.37.0, 0.36.0, 0.35.0, 0.34.0, 0.33.0, 0.32.0, 0.31.2, 0.31.1, 0.31.0, 0.30.0, 0.29.1, 0.29.0 and 0.28.0 before it): the version stands the same in the plugin's manifest and in the mod's code (the header every call to
+// Workers mod 0.49.0 (0.48.0, 0.47.0, 0.46.0, 0.45.0,0.44.0, 0.43.0, 0.42.0, 0.41.0, 0.40.0, 0.39.0, 0.38.1, 0.38.0, 0.37.1, 0.37.0, 0.36.0, 0.35.0, 0.34.0, 0.33.0, 0.32.0, 0.31.2, 0.31.1, 0.31.0, 0.30.0, 0.29.1, 0.29.0 and 0.28.0 before it): the version stands the same in the plugin's manifest and in the mod's code (the header every call to
 // the board carries), and the manifest's release note names what this release does.
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
@@ -7,10 +7,12 @@ import { fileURLToPath } from 'node:url'
 
 const mod = path => fileURLToPath(new URL(`../mods/workers/${path}`, import.meta.url))
 
-test('0.48.0 stands in the manifest and in MOD_VERSION, and the release note says what it does', async () => {
+test('0.49.0 stands in the manifest and in MOD_VERSION, and the release note says what it does', async () => {
   const manifest = JSON.parse(await readFile(mod('.claude-plugin/plugin.json'), 'utf8'))
   const code = (await readFile(mod('hooks/board.ts'), 'utf8')).match(/export const MOD_VERSION = '([^']+)'/)?.[1]
-  assert.equal(manifest.version, '0.48.0')
+  assert.equal(manifest.version, '0.49.0')
+  // 0.49.0 (B1927): the asset action's seconds.
+  assert.ok(manifest.description.includes('0.49.0 (B1927): the work tool\'s asset action takes seconds'), '0.49.0')
   // 0.48.0 (B1643): the Workers pane marks Running tests and Waiting for a test slot as at work.
   assert.ok(manifest.description.includes('0.48.0 (B1643): the Workers pane marks the board\'s two new statuses of a worker, Running tests'), '0.48.0')
   // 0.35.0 (B1274): the probe's note and its removal's.

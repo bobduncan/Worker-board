@@ -89,7 +89,7 @@ export const TOOL_FIELDS = [
   'options', 'pictures', 'play', 'to', 'result', 'merged', 'on', 'title', 'activity', 'goal', 'as', 'why', 'summary',
   'picture', 'size', 'questions', 'what', 'advice', 'lines', 'parts', 'partnerDecides', 'youDecide', 'decided', 'needs',
   'from', 'priority', 'where', 'commit', 'next', 'standard', 'evidence', 'points', 'score', 'effort', 'model', 'subject',
-  'rule', 'key', 'fix', 'follows', 'picked',
+  'rule', 'key', 'fix', 'follows', 'picked', 'seconds',
   // P3 (0.39.0): the go-live line's head, chat 1's go, and the item to go in front of.
   'head', 'go', 'before',
 ]

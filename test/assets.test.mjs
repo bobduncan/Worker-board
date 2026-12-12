@@ -45,7 +45,7 @@ test('assets: the folder sits beside the work store; ids count up; a change is w
   // Two at once never get the same id.
   assert.deepEqual([one.id, two.id], ['A1', 'A2'])
   assert.deepEqual(one, {
-    id: 'A1', who: 'Digger', of: 'B1', kind: 'visual', provider: 'codex', mode: 'auto', text: 'a hedge', pictures: [], follows: null,
+    id: 'A1', who: 'Digger', of: 'B1', kind: 'visual', provider: 'codex', mode: 'auto', text: 'a hedge', pictures: [], follows: null, seconds: null,
     state: 'waiting', why: '', files: [], ask: null, pick: null, times: { asked: NOW, started: null, ended: null },
   })
   assert.deepEqual(await readAsset(dir, 'A1'), one)
@@ -137,7 +137,7 @@ test('the queue: one request at a time per provider, oldest first; another provi
   await queue.pass()
   assert.deepEqual(codexLike.made.map(one => one.text), ['first', 'second'])
   // The request as the provider got it: its own folder, whole paths.
-  assert.deepEqual(codexLike.made[1], { id: 'A2', kind: 'visual', text: 'second', pictures: [], folder: assetFolder(dir, 'A2'), edits: false })
+  assert.deepEqual(codexLike.made[1], { id: 'A2', kind: 'visual', text: 'second', pictures: [], folder: assetFolder(dir, 'A2'), edits: false, seconds: null })
   await codexLike.release()
   await queue.idle()
   assert.deepEqual((await readAsset(dir, 'A2')).files, ['1.png'])
@@ -253,6 +253,24 @@ test('codex provide: one picture through makePicture, with only the request\'s w
   assert.deepEqual(await codex.provide({ text: 'x', folder }, { makePicture: make, findCodex: async () => null }), { failed: 'Codex not found' })
   assert.deepEqual(await codex.provide({ text: 'x', folder }, { makePicture: async () => ({ ok: false, why: 'Codex took longer than 60 seconds and was stopped.' }), findCodex: async () => 'C:\\codex.exe' }), { failed: 'Codex took longer than 60 seconds and was stopped.' })
   assert.deepEqual(await codex.provide({ text: 'x', folder }, { makePicture: async () => { throw new Error('x') }, findCodex: async () => 'C:\\codex.exe' }), { failed: 'Codex could not be asked for the picture' })
+})
+
+test('B1927 the queue hands a stored request\'s seconds to the provider, which sends duration_seconds', async t => {
+  const { fetch, calls } = fakeFetch()
+  const { queue, ask } = await queueOf(t, { elevenlabs }, { tools: () => ({ key: KEY, fetch }) })
+  await ask({ kind: 'sound effect', provider: 'elevenlabs', text: 'a door creaks', seconds: 3.5 })
+  await queue.pass()
+  await queue.idle()
+  assert.deepEqual(calls.filter(one => one.url.includes('sound-generation')).map(one => JSON.parse(one.options.body)), [{ text: 'a door creaks', duration_seconds: 3.5 }])
+})
+
+test('B1927 elevenlabs provide: seconds is sent as duration_seconds, left out sends today\'s body', async t => {
+  const folder = await tempDir(t)
+  const { fetch, calls } = fakeFetch()
+  await elevenlabs.provide({ id: 'A1', kind: 'sound effect', text: 'a door creaks', seconds: 3.5, folder }, { key: KEY, fetch })
+  await elevenlabs.provide({ id: 'A2', kind: 'sound effect', text: 'a door creaks', seconds: null, folder }, { key: KEY, fetch })
+  assert.deepEqual(JSON.parse(calls[0].options.body), { text: 'a door creaks', duration_seconds: 3.5 })
+  assert.deepEqual(JSON.parse(calls[1].options.body), { text: 'a door creaks' })
 })
 
 test('elevenlabs provide: POST sound-generation with the key in one header; the mp3 kept; the key in no answer', async t => {

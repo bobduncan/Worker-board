@@ -15,6 +15,7 @@
 //   provider  the provider in use for the kind when it was asked (a later switch on the Settings tab leaves it as it is)
 //   mode      that provider's mode: auto, person or pick
 //   pictures  whole paths of the reference pictures, in order
+//   seconds   how long a sound effect should be (optional, a number), or null
 //   follows   the earlier request (A<n>) this is the next iteration of, or null
 //   state     waiting, running, ready or failed; `why` says why it failed ('' otherwise)
 //   files     the names of the provider's files in the folder, once ready
@@ -75,7 +76,7 @@ export function newAsset(dir, fields, now = Date.now()) {
     await mkdir(assetFolder(dir, id))
     const record = {
       id, who: fields.who ?? 'server', of: fields.of ?? null, kind: fields.kind, provider: fields.provider, mode: fields.mode,
-      text: fields.text ?? '', pictures: fields.pictures ?? [], follows: fields.follows ?? null,
+      text: fields.text ?? '', pictures: fields.pictures ?? [], follows: fields.follows ?? null, seconds: fields.seconds ?? null,
       state: 'waiting', why: '', files: [], ask: null, pick: null, times: { asked: now, started: null, ended: null },
     }
     await write(dir, record)

@@ -1586,6 +1586,12 @@ async function asset(body, w) {
   const atWork = givenOf === '' ? [...(w.store?.items?.values() ?? [])].filter(one => kindOf(one) === 'step' && ASSET_AT_WORK.includes(stateOf(one)) && isOwner(one, w.who, w.prefix)) : []
   const of = givenOf !== '' ? givenOf : atWork.length === 1 ? valueOf(atWork[0], 'Id') : ''
   const filedUnder = givenOf === '' && of !== '' ? ` Filed under ${of}.` : ''
+  let seconds = null
+  if (body.seconds !== undefined && body.seconds !== null && body.seconds !== '') {
+    if (kind !== 'sound effect') return refuse(400, `"seconds" is for a sound effect, not ${kind}.`)
+    if (typeof body.seconds !== 'number' || !Number.isFinite(body.seconds)) return refuse(400, '"seconds" is a number: how long the sound should be.')
+    seconds = body.seconds
+  }
   const follows = line(body.follows, 20)
   if (follows !== '') {
     const before = ASSET_ID.test(follows) ? await readAsset(assets.dir, follows) : null
@@ -1610,15 +1616,18 @@ async function asset(body, w) {
   if (set === null || typeof set.provider?.provide !== 'function') return refuse(409, `No provider the board can ask is set for ${kind}: the person sets one on the Settings tab.`)
   const { provider } = set
   const title = provider.card?.title ?? provider.name
+  const range = provider.seconds ?? null
+  if (seconds !== null && range !== null && (seconds < range.min || seconds > range.max)) return refuse(400, `${title} makes a sound of ${range.min} to ${range.max} seconds: "seconds" ${seconds} is outside that.`)
+  const lengthNote = seconds !== null && range === null ? ` ${title} does not set a length: the ${seconds} seconds stay on the request only.` : ''
   let record
   try {
-    record = await newAsset(assets.dir, { who: w.who, of: of === '' ? null : of, kind, provider: provider.name, mode: provider.mode, text, pictures, follows: follows === '' ? null : follows }, w.now)
+    record = await newAsset(assets.dir, { who: w.who, of: of === '' ? null : of, kind, provider: provider.name, mode: provider.mode, text, pictures, seconds, follows: follows === '' ? null : follows }, w.now)
   } catch (error) {
     return refuse(500, `The request could not be kept: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown'}`)
   }
   const { id } = record
   const folder = assetFolder(assets.dir, id)
-  const answer = (text, more = {}) => ({ ok: true, result: { id, place: null, provider: provider.name, mode: provider.mode, folder, text: `${text}${filedUnder}`, changed: false, ...more } })
+  const answer = (text, more = {}) => ({ ok: true, result: { id, place: null, provider: provider.name, mode: provider.mode, folder, text: `${text}${lengthNote}${filedUnder}`, changed: false, ...more } })
   if (provider.mode === 'auto') {
     // Its place: the requests of its provider that wait or run, oldest first, up to it.
     const inLine = (await listAssets(assets.dir)).filter(one => one.provider === provider.name && ['waiting', 'running'].includes(one.state))
@@ -1627,7 +1636,7 @@ async function asset(body, w) {
   }
   let made
   try {
-    made = await provider.provide({ id, kind, text, pictures, folder }, { ...(assets.tools?.() ?? {}), ...(set.folder === null || set.folder === undefined ? {} : { folder: set.folder }) })
+    made = await provider.provide({ id, kind, text, pictures, seconds, folder }, { ...(assets.tools?.() ?? {}), ...(set.folder === null || set.folder === undefined ? {} : { folder: set.folder }) })
   } catch {
     made = { failed: `${title} could not be asked` }
   }

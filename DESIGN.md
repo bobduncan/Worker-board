@@ -7204,6 +7204,9 @@ do: no work action, no mod change, no Codex run of its own.
   environment, else on Windows the user variable) and `GET /v1/user/subscription` (no credits) takes it within 10 s: why "works"
   with the plan (free: "for testing only") and the credits left, "ElevenLabs refused the key", "ElevenLabs did not answer", or
   "No ElevenLabs key". The key goes only to api.elevenlabs.io and is in no why, state or error; making sounds is part 2.
+  B1927: `work asset` of kind `sound effect` takes an optional `seconds` (a number, kept on the request); a provider with a range
+  (`elevenlabs`: `SECONDS_RANGE`, the one place it stands) refuses one outside it with a 400 and sends it as `duration_seconds`;
+  a provider with none keeps it and says it sets no length. A change of the tool's fields needs a mod release (0.49.0) before chats see it.
   `index.mjs` holds the known providers by name, `providerFor(settings, kind)` and `checkProviders(settings, tools)`,
   which answers `[{ kind, provider, mode, ok, why }]` in the order visual, music, sound effect. Part 2's
   `provide(request, tools)` has its place in the same face; it is not built.

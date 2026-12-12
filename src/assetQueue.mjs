@@ -111,7 +111,7 @@ export function assetQueue({ dir, tools = () => ({}), fileAsk = async () => null
         edits = true
       }
     }
-    return { id: record.id, kind: record.kind, text: record.text, pictures, folder, edits }
+    return { id: record.id, kind: record.kind, text: record.text, pictures, folder, edits, seconds: record.seconds ?? null }
   }
 
   /**
