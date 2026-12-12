@@ -3,7 +3,7 @@ import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { getPriority, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
@@ -52,14 +52,14 @@ test('B1920: a run under another (HEAVY_RUN_HELD) keeps the fence it was born wi
 })
 
 const PRIORITY = 'process.stdout.write("PRIO " + require("node:os").getPriority(0))'
-test('B1920 (HEAVY_RUN_LOW_START=1, the game, B1520): an unfenced run starts its command at below normal; without the switch at its own priority', { skip: process.platform === 'win32' ? false : 'Windows only' }, () => {
-  const low = runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1' })
-  assert.match(low.out, /PRIO 10/, `below normal: ${low.out} ${low.err}`)
-  const held = runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1', HEAVY_RUN_HELD: '1' })
-  assert.match(held.out, /PRIO 10/, `a run under another starts below normal too (the game's B1520): ${held.out}`)
-  const plain = runWith(PRIORITY)
-  assert.match(plain.out, /PRIO (-?\d+)/)
-  assert.ok(Number(plain.out.match(/PRIO (-?\d+)/)[1]) < 10, `the board keeps its own priority: ${plain.out}`)
+const prioOf = (run) => Number((run.out.match(/PRIO (-?\d+)/) ?? [])[1])
+test('B1920 (HEAVY_RUN_LOW_START=1, the game, B1520): an unfenced run starts its command at below normal at the lowest; without the switch at the priority it was started with', { skip: process.platform === 'win32' ? false : 'Windows only' }, () => {
+  // this test may itself run low (inside a fenced run): below normal never lifts, and the board's own case keeps what it was given
+  const own = getPriority(0)
+  const lowest = Math.max(10, own)
+  assert.equal(prioOf(runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1' })), lowest, 'on: below normal, never higher than the one it was started with')
+  assert.equal(prioOf(runWith(PRIORITY, { HEAVY_RUN_LOW_START: '1', HEAVY_RUN_HELD: '1' })), lowest, 'a run under another starts below normal too (the game\'s B1520)')
+  assert.equal(prioOf(runWith(PRIORITY)), own, 'off: the board keeps its own priority')
 })
 
 test('B1920: the queue file is self-contained (only node: imports), because the game holds a byte copy of it', () => {
