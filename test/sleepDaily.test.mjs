@@ -218,7 +218,7 @@ test('F169 (c), review 2: the job is made by WMI, hidden, in the temp folder, wi
   const job = { board, data, temp, files: ['test/a.test.mjs'], log, platform: 'win32' }
   const scripts = []
   assert.deepEqual(await startJob({ ...job, run: async (script) => scripts.push(script) && 'ret=0 pid=4321\r\n' }), { pid: 4321, why: null })
-  assert.match(scripts[0], /Invoke-CimMethod -ClassName Win32_Process -MethodName Create/)
+  assert.match(scripts[0], /Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @\{[^\n]*ProcessStartupInformation = \$startup \}/)
   assert.match(scripts[0], /ShowWindow = \[uint16\]0/)
   const node = /\s/.test(process.execPath) ? `"${process.execPath}"` : process.execPath
   assert.ok(scripts[0].includes(`CommandLine = '${node} ${join(board, 'tools', 'sleepDaily.mjs')} run --board ${board} --data ${data} --temp ${temp} --log ${log} test/a.test.mjs'`), scripts[0])
@@ -308,8 +308,9 @@ if (mode === 'long') hold()
   assert.equal(given.idle, '1', 'it waits for a quiet PC')
   assert.equal(lower(given.cwd), lower(temp), 'in the temp folder, never the board\'s')
   assert.equal(lines.some((line) => line.startsWith('waiting for')), false, 'the queue\'s waiting lines stay out of the log')
-  // Its turn came before the end of its wait: never stopped by it; the files it finished are named.
-  const ran = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'turn' }, waitUntil: Date.now() + 100, hardEnd: Date.now() + 60_000 })
+  // Its turn came before the end of its wait: never stopped by it; the files it finished are named. (The wait's end far off: a loaded PC
+  // may take seconds to start the made-up queue.)
+  const ran = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'turn' }, waitUntil: Date.now() + 30_000, hardEnd: Date.now() + 60_000 })
   assert.deepEqual(picked(ran), { done: ['test/a.test.mjs'], ranNow: true, gaveWay: false, timedOut: false })
   assert.equal(ran.code, 0)
   assert.ok(lines.includes('measuring test/b.test.mjs'), lines.join('\n'))
@@ -318,8 +319,9 @@ if (mode === 'long') hold()
   const gave = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'giveway' }, waitUntil: Date.now() + 60_000, hardEnd: Date.now() + 60_000 })
   assert.deepEqual(picked(gave), { done: [], ranNow: true, gaveWay: true, timedOut: false })
   assert.ok(Date.now() - began < 20_000)
-  // Review (cheap 3): a turn that still runs at the job's hard end is stopped with all it started.
-  const hard = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'long' }, waitUntil: Date.now(), hardEnd: Date.now() + 500 })
+  // Review (cheap 3): a turn that still runs at the job's hard end is stopped with all it started. (Its turn comes well before both ends,
+  // also on a loaded PC.)
+  const hard = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'long' }, waitUntil: Date.now() + 4000, hardEnd: Date.now() + 4500 })
   assert.deepEqual(picked(hard), { done: [], ranNow: true, gaveWay: false, timedOut: true })
 })
 
