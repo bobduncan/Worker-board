@@ -2,12 +2,12 @@
 import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { FENCE_ENV } from '../tools/one-at-a-time.mjs'
+import { FENCE_ENV, switchOn } from '../tools/one-at-a-time.mjs'
 
 const HELPER = fileURLToPath(new URL('../tools/one-at-a-time.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'heavy-game-rules-'))
@@ -67,4 +67,17 @@ test('B1920: the queue file is self-contained (only node: imports), because the 
   const requires = [...text.matchAll(/\brequire\(\s*['"]([^'"]+)['"]/g)].map(one => one[1])
   assert.ok(froms.length > 3, 'the imports were found')
   for (const spec of [...froms, ...dynamic, ...requires]) assert.ok(spec.startsWith('node:'), `${spec}: only node: modules, the game's copy could not resolve anything else`)
+})
+
+test('B1920: a switch is the environment\'s word where it has one, else the switches file beside the queue file (none: off); the board has no such file', () => {
+  const file = join(scratch, 'switches.json')
+  writeFileSync(file, JSON.stringify({ HEAVY_RUN_LOW_START: '1' }))
+  assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, file), true, 'on by the file')
+  assert.equal(switchOn('HEAVY_RUN_STRIP_FENCE', {}, file), false, 'a switch the file does not name is off')
+  assert.equal(switchOn('HEAVY_RUN_LOW_START', { HEAVY_RUN_LOW_START: '0' }, file), false, 'the environment says off over the file')
+  assert.equal(switchOn('HEAVY_RUN_STRIP_FENCE', { HEAVY_RUN_STRIP_FENCE: '1' }, file), true, 'the environment says on')
+  assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, join(scratch, 'none.json')), false, 'no file: off')
+  writeFileSync(file, 'not json')
+  assert.equal(switchOn('HEAVY_RUN_LOW_START', {}, file), false, 'a file that cannot be read: off')
+  assert.equal(existsSync(new URL('../tools/one-at-a-time.switches.json', import.meta.url)), false, 'the board keeps both rules off')
 })

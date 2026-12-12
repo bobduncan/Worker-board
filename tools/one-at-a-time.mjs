@@ -116,7 +116,7 @@
 //   (chat 1's core review). A backfill in a kept turn still gives way to the run that must be alone before it.
 // - B1920 (2026-12-12): ONE FILE, TWO PLACES. The game holds a byte copy of this file (its tools/sync-queue.mjs writes it, a game test fails when
 //   they differ), so a board step that changes it owes the game's sync, and it imports only node: modules (a test holds it). Two rules of the
-//   game's own are here behind switches its scripts set, off for the board: HEAVY_RUN_STRIP_FENCE=1 (a run of its own never passes on a fence it
+//   game's own are here behind switches (the environment, else tools/one-at-a-time.switches.json, which the game has and the board does not), off for the board: HEAVY_RUN_STRIP_FENCE=1 (a run of its own never passes on a fence it
 //   did not set: FENCE_ENV) and HEAVY_RUN_LOW_START=1 (an unfenced run starts its command at below normal).
 
 import { execFile, spawn, spawnSync } from 'node:child_process'
@@ -1258,6 +1258,20 @@ function stopTree(child, name) {
 export const FENCE_PRIORITY = { full: 'BelowNormal', low: 'Idle' }
 /** B1920 (the game's S5 fix of 2026-11-27, behind HEAVY_RUN_STRIP_FENCE=1): the words a fenced run gives its command, and only a run under it may pass on. */
 export const FENCE_ENV = Object.freeze(['HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', 'HEAVY_RUN_PRIORITY'])
+
+/**
+ * B1920: whether a switch of the game's own rules is on: the environment's word ('1' on, anything else off) where it has one, else the
+ * switches file beside this file (`one-at-a-time.switches.json`, `{ "HEAVY_RUN_LOW_START": "1" }`). The game ships one, the board none, so
+ * the same bytes act as each place needs and no call site has to set anything. `file` is the tests' seam.
+ */
+export function switchOn(name, env = process.env, file = fileURLToPath(new URL('one-at-a-time.switches.json', import.meta.url))) {
+  if (env[name] !== undefined) return env[name] === '1'
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'))?.[name] === '1'
+  } catch {
+    return false
+  }
+}
 /** How old the mode file's beat may be (the board beats on every CPU pass, every few seconds). */
 export const MODE_STALE_MS = 2 * 60 * 1000
 
@@ -1487,14 +1501,14 @@ export async function runOneAtATime({
         // HEAVY_RUN_MAX_MS, a go-live's cap on Low (125 minutes): a run its tests start keeps the cap it was given, else the queue's own.
         // B1806: nor another run's HEAVY_RUN_PIECES: only this run's own, for a run that gives way.
         const { HEAVY_RUN_FIRST: _first, HEAVY_RUN_IDLE: _idle, HEAVY_RUN_YIELD: _yield, HEAVY_RUN_MARK: _mark, HEAVY_RUN_CAME_AT: _came, HEAVY_RUN_AT_ONCE: _atOnce, HEAVY_RUN_MAX_MS: _maxMs, HEAVY_RUN_PIECES: _pieces, ...kept } = env
-        // B1920 (the game's S5 fix of 2026-11-27), only with HEAVY_RUN_STRIP_FENCE=1 (the game's scripts set it; the board's tests read the inherited
-        // fence words, so it is off here): a run of its own (not under another) never passes on a fence it did not set.
-        const strips = env.HEAVY_RUN_STRIP_FENCE === '1' && env.HEAVY_RUN_HELD !== '1'
+        // B1920 (the game's S5 fix of 2026-11-27), only with HEAVY_RUN_STRIP_FENCE=1 (on in the game by its switches file; the board's tests read the
+        // inherited fence words, so it is off here): a run of its own (not under another) never passes on a fence it did not set.
+        const strips = switchOn('HEAVY_RUN_STRIP_FENCE', env) && env.HEAVY_RUN_HELD !== '1'
         const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name) && !(strips && FENCE_ENV.includes(name))))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
-        // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's scripts) an unfenced run of its own starts its command at below normal, so the
+        // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's switches file) an unfenced run of its own starts its command at below normal, so the
         // person's programs go first; the board leaves it at its own priority (its tools/test.mjs lowers its node --test).
-        const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : env.HEAVY_RUN_LOW_START === '1' ? 'BelowNormal' : null
+        const priority = env.HEAVY_RUN_HELD === '1' ? null : fence.fenced ? fence.priority : switchOn('HEAVY_RUN_LOW_START', env) ? 'BelowNormal' : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
         child.on('error', (error) => {
           say(`one-at-a-time: could not start the command: ${error.message}`)
