@@ -302,6 +302,72 @@ test('through a folder link: the board itself starts and answers on its made-up 
   }
 })
 
+// Chat 1's condition (1): a board started the normal ways is started as before. Its demo on a made-up port, owned by this file's
+// process (F134: none stays up when this run is ended before its clean-up), in the copy; every case stops what it started.
+const page = async (port, path = '/', options = {}) => {
+  try {
+    return await fetch(`http://127.0.0.1:${port}${path}`, { signal: AbortSignal.timeout(3000), ...options })
+  } catch {
+    return null
+  }
+}
+const until = async (ready, ms, what) => {
+  for (const end = Date.now() + ms; Date.now() < end; await new Promise(done => setTimeout(done, 200))) if (await ready()) return
+  assert.fail(what)
+}
+const stopDemo = (port, folder = board) => spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--stop', '--demo', '--port', String(port)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 90000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+
+for (const [how, folder] of [['by its full path from another folder (the app\'s Run pane)', board], ['through a folder link', boardLink]]) {
+  test(`start-board.mjs ${how} starts the board; land.ps1's restart brings it back; --stop ends it`, { timeout: 240000, skip: process.platform !== 'win32' && 'the keeper starts through WMI' }, async t => {
+    const port = await freePort()
+    t.after(() => stopDemo(port))
+    const started = spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 180000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+    assert.equal(started.status, 0, `${started.stdout}${started.stderr}`)
+    assert.match(started.stdout, new RegExp(`^The worker board runs: http://127\\.0\\.0\\.1:${port}/ \\(process \\d+`))
+    const first = await page(port)
+    assert.equal(first?.status, 200)
+    // As land.ps1 restarts a board: POST /api/restart with the page's token; its keeper starts the child anew by its real path.
+    const token = /[0-9a-f]{64}/.exec(await first.text())?.[0]
+    assert.ok(token, 'the page holds its token')
+    const headers = { 'X-Board-Token': token, Origin: `http://127.0.0.1:${port}`, 'Content-Type': 'application/json' }
+    // As land.ps1 reads it: /api/version's version.since, or /api/state's for a board with no light version read (a copy outside git).
+    const read = async path => { const got = await page(port, path, { headers }); return got?.status === 200 ? got.json().catch(() => null) : null }
+    const since = async () => ((await read('/api/version')) ?? (await read('/api/state')))?.version?.since ?? null
+    const was = await since()
+    assert.notEqual(was, null, 'it says when it started')
+    assert.equal((await page(port, '/api/restart', { method: 'POST', headers, body: '{}' }))?.status, 200)
+    await until(async () => { const now = await since(); return now !== null && now !== was }, 120000, 'the board came back after its restart')
+    const stopped = stopDemo(port)
+    assert.equal(stopped.status, 0, `${stopped.stdout}${stopped.stderr}`)
+    await until(async () => (await page(port)) === null, 30000, 'the board is gone after --stop')
+  })
+}
+
+test("a board whose own start check fails says so in data/board.log, and its keeper ends ('before it was up') instead of a board that does nothing", { timeout: 120000 }, () => {
+  // The keeper as src/keeperStart.mjs starts it (--log); its child's read of a path is held a moment, so Node's main file can't tell.
+  const held = join(scratch, 'held-child.mjs')
+  writeFileSync(held, `import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+const was = fs.realpathSync
+if (process.env.WORKER_BOARD_CHILD === '1') {
+  fs.realpathSync = Object.assign((...args) => {
+    if (/startedDirectly[.]mjs:[0-9]/.test(new Error('who calls').stack)) throw Object.assign(new Error('EBUSY: held a moment'), { code: 'EBUSY' })
+    return was(...args)
+  }, was)
+  syncBuiltinESMExports()
+}
+`)
+  const log = join(board, 'data', 'board.log')
+  mkdirSync(dirname(log), { recursive: true })
+  writeFileSync(log, '')
+  const keeper = spawnSync(process.execPath, ['--import', pathToFileURL(held).href, join(boardLink, 'server.mjs'), '--log', '--demo', '--port', '1', '--owner', String(process.pid)],
+    { cwd: board, encoding: 'utf8', windowsHide: true, timeout: 90000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+  const said = readFileSync(log, 'utf8')
+  assert.equal(keeper.status, 1, `${keeper.stdout}${keeper.stderr}${said}`)
+  assert.match(said, /^server\.mjs: cannot tell whether it was started itself, so nothing was started: EBUSY: held a moment$/m)
+  assert.match(said, /keeper: The board ended with code 1 before it was up: the keeper does not start it again\./)
+})
+
 test("server.mjs passes the board's load check (src/version.mjs: imported with -e): it starts nothing and says nothing", { timeout: 120000 }, () => {
   const out = run(['--input-type=module', '-e', "await import(process.argv[1]); console.log('loaded'); process.exit(0)", pathToFileURL(join(board, 'server.mjs')).href], { cwd: board })
   assert.deepEqual([out.status, out.out.trim(), out.err], [0, 'loaded', ''])
