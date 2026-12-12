@@ -6965,7 +6965,9 @@ decides on, **status** is what the pill shows.
   holds that), and `history.jsonl` keeps the old `state` (the day bars name it through the page's old-state map). In the
   person's pause it keeps beside it that the status was Paused (`paused: true`, B1646, *Pause truth*, item 1); the day bar reads it, and
   the two counts of worked time (B1651: a marked line is no worked time).
-- **The statuses, the first that holds wins.** 1 **Working**: a fresh report says busy (also background work after a reported
+- **The statuses, the first that holds wins.** 0 **Paused** (B1612, *Who holds a pause*): in the person's pause, a chat held only by a
+  background command (the pause card says "background command runs": a command alone, no helper; `statusOf`'s `pausedBackground`) reads
+  Paused, why "background command runs", before Working; a chat that works for its pictures or waits for the partner keeps row 1. 1 **Working**: a fresh report says busy (also background work after a reported
   step, and a wait for the partner; the why says which). A fresh busy report beats a pause note read from a lagging
   transcript; only the app's own stop line and the person's pause keep `Paused` over it. 2 **Waiting for you**: a fresh report
   says asking, or a blocking ask is open (attention). For a worker on the hand-over: 3 **Checking** (its report's result
@@ -10184,7 +10186,7 @@ can't read its messages", point 9), for the landing and its rollback alike; B177
   process knows of itself, from the one function `versionOwn` that `/api/state`'s `version` takes them from too; no state build, the
   page's token only), because a fresh main board under load serves calls but can't build its first state in the 10 s a poll waited
   (three rollbacks of a good board in ~240 landings: 2026-11-14, 11-20, 12-05). Once the commit matches and nothing is unread, ONE full
-  `/api/state` read must answer too, with a per-call limit of 60 s, never past the 90 s come-back deadline (`Read-BoardState`): a board
+  `/api/state` read must answer too, with a per-call limit of 60 s, cut to the time left until the 90 s come-back deadline but never under 10 s, so a read that starts in the last 10 s runs up to 10 s past the deadline (`Read-BoardState`; N3339): a board
   that answers its version but never builds its state is rolled back ("came back with <commit> but built no state within 90 s"). An
   older board (a 404 on `/api/version`: before the restart the boards run the old code, and a rollback may restart older code) is read
   from `/api/state` with 10 s as before, and the log says "has no light version read". `Get-BoardVersion` stays the one reader of every
@@ -11230,7 +11232,8 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
   - Why a room and not a rank in `queueOrder`: an old copy would still see an earlier idle ticket as ahead of it, and an old run
     waiting for the idle run while the idle run waits for the old one never ends. With the room, the queue's order, FIRST_LEAD_MS
     and the old-copy rules are unchanged.
-  - There is no cap on an idle run's wait (chat 1). A measure job may wait for hours on a busy day. The game's slow-tier runner counts as alive past
+  - There is no cap on the board's own idle runs' wait (chat 1). A measure job may wait for hours on a busy day. The one exception is the game's
+    slow tier, which waits at most 4 hours (see *The game's slow tier*, below). The game's slow-tier runner counts as alive past
     its 3-hour rule while its run waits in the room or holds a slot (lava-tactics tools/slow-tier-lib.mjs `slowTierQueued`, a run in a
     `lava-slow-tier-` folder), and it renews its file before each commit it plays (`touchRunner`), so its unqueued folder, worktree
     and npm ci count from there. A second runner then does not start and remove the first one's folder unless one commit's npm ci
@@ -11258,6 +11261,9 @@ clock stands still while the PC sleeps (both ended with 124, late). Plan: .claud
     `since`). That covers the moments after a wake before the holder's first beat. An old copy as holder, which does not move its
     `since`, is freed after them as before.
 - **The game's slow tier** (lava-tactics tools/slow-tier-lib.mjs, chat 1's review):
+  - Its wait for an idle PC is capped (B1688, game main 463d4ea7; B1886): a run that has waited 4 hours (`LATE_AFTER_MS`) goes again as an ordinary
+    run, labelled `slow-tier-late` (lava-tactics tools/slow-run.mjs), and every check says so when main has had changes without a result for 12
+    hours (`MISSING_AFTER_MS`). tools/one-at-a-time.mjs is unchanged; the numbers stand in that file only (one rule, one place).
   - A run the queue stopped with 124 is "could not run" (it tries again on the next request), never a red of main.
   - The runner renews its file before each phase: the commit, the run and the result. It stops at once when the file is no longer
     its own, because another runner took over, so it never plays that runner's commit.
@@ -13549,3 +13555,18 @@ DevTools error answer, a screenshot with no data and a layout error answer, none
 through the default runner; closeLeft waiting for each call; the command's lines. F163b: a browser asked to close ends by itself and
 gets no taskkill; a stalled one gets its taskkill at once after the deadline (well under the 2 s wait); another case's leftovers are not
 swept.
+
+## Small remarks, part B (B1886, 2026-12-12)
+
+The open small remarks of batches B1650, B1687 and B1824 that sit in the page, the server's words, docs, tests and tools, with N3339's.
+- *The Retrospective button* (B1687, 4): the press writes the word, then `data/retro-run.json`. When that file cannot be written, the word
+  stays alone in the outbox; the next press finds it (`strandedWord`, src/retro.mjs: a word of its own that the button would still read as
+  asked for or running) and only writes the file for it, with the word's own time. One press, one word. Failing would look like: Main gets
+  two retro-run words after a blocked file. A word a page ended, or that was dropped, failed or is too old, is none: a new word goes.
+- *Shut down says what it waits for* (B1650, 5): the page, the comments and the log line say "once each has ended its turn and its
+  background work", as `isShutdownDue` does.
+- *The status list* (B1650, 4) starts with the pause case of B1612 (row 0): a chat held only by a background command reads Paused.
+- *Tests*: a /clear ends the doubt before the next turn (P4h, reload.test.ts); the Supervisor's run never waits for its line's write
+  (the syncOffLoop stand-in has `saved()`, so that mutant fails by an assertion); the heavy-run lock, its mode file and its runs file sit
+  in one folder (heavyRoot.test.mjs). tools/one-at-a-time.mjs stays one file with no import of src/, since the game holds a verbatim copy.
+- *Crossed out*: B1824 remark 3 (leaveTaken's `rowsRead = null`, a line no case reaches): a new mod number is not worth it.

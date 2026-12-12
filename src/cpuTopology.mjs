@@ -133,7 +133,8 @@ export function writesModeOf({ platform = process.platform, config, isDemo, isSh
 /**
  * Where the mode file is: beside the heavy-run queue's lock, by tools/one-at-a-time.mjs lockPath's rule (HEAVY_RUN_LOCK, else
  * one-heavy-run.lock in HEAVY_RUN_LOCK_DIR, else in the temp folder; S12). Written out here, not imported: a board copied without its
- * tools folder (the test boards) loads this file. test/heavyRoot.test.mjs holds the two equal.
+ * tools folder (the test boards) loads this file; and tools/one-at-a-time.mjs is copied byte for byte into the game, which has no src/, so its
+ * place cannot move into one file under src/ (B1886, B1824 remark 5). test/heavyRoot.test.mjs holds the places equal.
  */
 export function modeFileOf(env = process.env) {
   return `${env.HEAVY_RUN_LOCK || join(env.HEAVY_RUN_LOCK_DIR || tmpdir(), 'one-heavy-run.lock')}.mode.json`

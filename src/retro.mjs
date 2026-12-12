@@ -103,3 +103,15 @@ export function runView({ run = null, pages = [], outbox = [], now = Date.now() 
 
 /** Whether a new run may be asked for now: never while one is asked for or runs. */
 export const mayRun = view => view.state !== 'requested' && view.state !== 'running'
+
+/**
+ * B1886 (B1687 remark 4): the newest word of its own (`retro-run`) in the outbox that the run file does not name, and that the button
+ * would still read as asked for or running (`runView` as if the file named it). The press writes the word first and the file after it:
+ * when the file cannot be written, the word stays alone in the outbox, and a second press must find it and only write the file for
+ * it (with the word's own time), never send a second word. A word a page ended, or that was dropped, failed or is too old, is none.
+ * `pages`: `{ at }` of each page; null when there is none.
+ */
+export function strandedWord({ outbox = [], pages = [], now = Date.now() } = {}) {
+  const own = outbox.filter(one => one.command === 'retro-run' && Number.isFinite(one.at)).sort((a, b) => b.at - a.at)
+  return own.find(word => !mayRun(runView({ run: { requestedAt: word.at, to: word.to, wordId: word.id, takenAt: word.takenAt }, pages, outbox, now }))) ?? null
+}

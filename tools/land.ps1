@@ -33,7 +33,8 @@
 #     files go on while every one that was refused failed for the PC; the first refused for its own tests ends them (own-gate), a refusal after
 #     the last file is pc-fault. When none is refused, the gate counts as passed, and the log and the landings line say why. Never
 #     a second full run. The gate runs under the lock (F39: taken before it, beaten every minute while it runs).
-#     Limits (one check, 2026-11-30), in minutes the PC is awake and from a run's own slot: 20 for the main run, 20 for all reruns
+#     Limits (one check, 2026-11-30), Full's, in minutes the PC is awake and from a run's own slot (on Low each is LOW_FACTOR_MAX, src/landing.mjs,
+#     times longer: DESIGN.md, "Longer on Low"): 20 for the main run, 20 for all reruns
 #     together, 10 for the daily run, 20 for the mod check, and 120 for a wait for the slot. A run that hangs or runs out of time refuses as could-not-check
 #     (never "the change failed"), or as own-gate when it hung in the change's own test files only (src/runStop.mjs).
 #     The first go-live of each day that gets that far also runs test/landScriptFull.test.mjs, the test of this script, by itself: after the
