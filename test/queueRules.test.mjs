@@ -64,7 +64,7 @@ async function until(check, what, ms = 15000) {
 /** A holder's lock as a copy writes it while it runs (this test's own process is its live pid), with `more` beside. */
 function holderLock(more = {}) {
   const now = new Date().toISOString()
-  return { pid: process.pid, label: 'held-run', cwd: 'C:\\Web\\elsewhere', since: now, ticket: 'x', order: tool.ORDER_MARK, lanes: tool.LANES_MARK, startedAt: now, beat: now, ...more }
+  return { pid: process.pid, label: 'held-run', cwd: 'C:/elsewhere', since: now, ticket: 'x', order: tool.ORDER_MARK, lanes: tool.LANES_MARK, startedAt: now, beat: now, ...more }
 }
 
 test('F168, the case of F166\'s rerun: a run that keeps an earlier place (HEAVY_RUN_CAME_AT 20 min ago) says how long it waited itself, and the place it kept', async () => {
@@ -99,7 +99,7 @@ test('F168: a holder\'s lock and its run-log line carry the rules mark and the p
 })
 
 test('F168, the case of B1643\'s gate: a waiter names a holder whose lock has no rules mark, or a lower one, as an older copy of the queue', async () => {
-  for (const [what, more, older] of [['no mark', {}, true], ['a lower mark', { rules: RULES_MARK - 1 }, true], ['this mark', { rules: RULES_MARK, script: 'C:\\x\\one-at-a-time.mjs' }, false]]) {
+  for (const [what, more, older] of [['no mark', {}, true], ['a lower mark', { rules: RULES_MARK - 1 }, true], ['this mark', { rules: RULES_MARK, script: 'C:/copy/one-at-a-time.mjs' }, false]]) {
     const lock = newLock()
     writeFileSync(lock, JSON.stringify(holderLock(more)))
     const run = start(lock, 'waiter', node('0'))
@@ -123,7 +123,7 @@ test('F168: the board\'s readers of the queue read a lock and a run log with the
   assert.equal(before.length, 1, 'the holder is read')
   assert.deepEqual(marked, before, 'the test queue on the board: the same rows')
   const at = Date.parse('2026-12-12T03:00:00Z')
-  const line = (n, more) => JSON.stringify({ at: new Date(at + n * 60_000).toISOString(), label: `run-${n}`, cwd: 'C:\\Web\\x', first: n === 0, slots: 2, waitedS: 5, ranS: 120, exit: 0, fence: 'full', stopped: null, ...more })
+  const line = (n, more) => JSON.stringify({ at: new Date(at + n * 60_000).toISOString(), label: `run-${n}`, cwd: 'C:/somewhere', first: n === 0, slots: 2, waitedS: 5, ranS: 120, exit: 0, fence: 'full', stopped: null, ...more })
   const period = { from: new Date(at - 60_000).toISOString(), to: new Date(at + 60 * 60_000).toISOString(), slots: 2 }
   const runsOf = (more) => [0, 1, 2].map((n) => line(n, more)).join('\n')
   assert.deepEqual(periodReport(period, { runsText: runsOf({ rules: RULES_MARK, script: HELPER }) }), periodReport(period, { runsText: runsOf({}) }), 'the slots comparison: the same report')

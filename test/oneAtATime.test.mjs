@@ -180,7 +180,8 @@ test('it says who it waits for once in a while, not at every look', async () => 
   const from = performance.now()
   const waiting = start(lock, 'second', quick)
   const said = (err) => err.split('\n').filter((line) => line.startsWith('waiting for'))
-  await until(() => /waiting for someone in C:\/elsewhere \(since \d\d:\d\d\)/.test(waiting.err), 'the waiting line')
+  // F168: a lock without the rules mark is an older copy's, and the line says so after its time.
+  await until(() => /waiting for someone in C:\/elsewhere \(since \d\d:\d\d(?:; an older copy of the queue[^)]*)?\)/.test(waiting.err), 'the waiting line')
   // F156: the lock goes once a second line was said, so there are surely two looks with a say between them.
   await until(() => said(waiting.err).length >= 2, 'the second waiting line')
   rmSync(lock)
