@@ -28,15 +28,15 @@
     },
     {
       "file": "test/oneLoopProcess.test.mjs",
-      "hash": "20af4b8758aed849a7afebb203aa24b569bc114d8732b3895ba7561597c83f48",
-      "wallS": 28,
+      "hash": "f3b15327a4a33c5dc85f53d4fb4a7e08b50eabe07053d5f9ebcf5bbea69092e6",
+      "wallS": 27.5,
       "cpuS": 8.2,
-      "threads": 0.293,
-      "measured": "2026-12-09",
-      "measuredAt": "2026-12-09T18:02:26.699Z",
+      "threads": 0.299,
+      "measured": "2026-12-12",
+      "measuredAt": "2026-12-12T06:40:44.067Z",
       "band": [
-        27.9,
-        32.5
+        27.6,
+        30.1
       ]
     },
     {
