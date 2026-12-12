@@ -28,11 +28,11 @@ export const waitIds = item => (valueOf(item, 'Waits for') ?? '').match(/\b[BQ]\
 export const waitWords = item => (waitIds(item).length === 0 ? valueOf(item, 'Waits for') : rethinkWords(item))
 /**
  * B1885 (B1824's remark 4, one rule, one place): the words of a step's `Waits for` that hold it as its status says it (stepStatus.mjs
- * `holdWordsOf`), trimmed; null for none (no field, empty, or "-"). The refine repair reads the same (refineWait.mjs `refineWaitOf`).
+ * `holdWordsOf`), trimmed; null for none (no field, empty, or "-": valueOf reads "-" as none). The refine repair reads the same (refineWait.mjs `refineWaitOf`).
  */
 export const holdWaitWords = item => {
   const words = waitWords(item)
-  return typeof words === 'string' && words.trim() !== '' && words.trim() !== '-' ? words.trim() : null
+  return typeof words === 'string' && words.trim() !== '' ? words.trim() : null
 }
 /**
  * The ids the step's `Blocked by` and (B306) `Waits for` name that still hold it (one the store does not hold counts

@@ -888,6 +888,20 @@ test("B1885: a failed endHandover with why and netAt, after another board's clos
   assert.deepEqual([A.outbox()[0].state, A.outbox()[0].closedAt, A.outbox()[0].netAt], ['dropped', 2500, undefined], 'as the file says')
 })
 
+// B1885 (chat 1's review, 4): a failed endHandover whose netAt replaced an earlier one puts the earlier value back.
+test('B1885: a failed endHandover that replaced an earlier netAt puts the earlier netAt back; the file keeps it too', async t => {
+  const dir = await folder(t)
+  const { store: A, io } = await stepped(dir)
+  await A.say(word('e', { command: 'handover' }))
+  assert.equal(await A.endHandover('e', { netAt: 1000 }, 1000), true)
+  io.fail = true
+  await assert.rejects(A.endHandover('e', { netAt: 2000 }, 2000))
+  io.fail = false
+  assert.equal(A.outbox()[0].netAt, 1000, 'the earlier netAt is back in memory')
+  await A.reload()
+  assert.equal(A.outbox()[0].netAt, 1000, 'as the file says')
+})
+
 test('the review of B1717, 3: a failed endHandover is undone on the word as it is now, after a reload put a new object in its place', async t => {
   const dir = await folder(t)
   const { store: A, io } = await stepped(dir)
