@@ -1132,9 +1132,15 @@ test('B1885: refine and refined in the click\'s own minute count only when writt
   const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
   const word = { ...said.message, id: 'w-mine', at: g.now, state: 'delivered' }
   assert.equal(refineDone(word, await g.step(id)), null, 'the round written before the click, in its minute, is none of it')
-  // A Send again or a retry copies the word's fields (store.mjs addCopies, retryFailed): the count goes with it.
-  const { id: _old, ...rest } = word
-  const copy = { ...rest, id: 'w-copy', state: 'waiting' }
+  // A retry of a word the chat could not type is a copy made by the store (retryFailed): the count goes with it.
+  const outbox = memoryStore()
+  await outbox.say({ ...word, state: 'waiting' })
+  const keep = { messageMs: 1e12, answerMs: 1e12, pause: null }
+  await outbox.take('Advisor', g.now, keep)
+  await outbox.settle('Advisor', { failed: ['w-mine'], why: { 'w-mine': 'busy' } }, g.now, { newId: () => 'x' })
+  assert.deepEqual(await outbox.retryFailed(g.now + HOUR, keep, { newId: () => 'w-copy' }), ['w-copy'])
+  const copy = outbox.outbox().find(one => one.id === 'w-copy')
+  assert.equal(copy.roundsBefore, word.roundsBefore)
   g.pass(20 * SEC)
   await g.ready(id)
   for (const one of [word, copy]) assert.equal(refineDone(one, await g.step(id))?.words, 'refined', `${one.id}: made ready after the click, in its minute`)
