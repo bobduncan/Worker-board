@@ -955,8 +955,9 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   const lock = newLock()
   const label = 'yield:b1737-proof'
   const job = piecesJob({ count: 4 })
-  // B1901: a bound far under the wait below, so it must not apply to a pieces job.
-  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '200' })
+  // F168 P4: the bound applies to a running piece from the ask on (the case below); far above this case's wait, so the gate waits for the
+  // running piece.
+  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '60000' })
   // Each of the first three gates finds the job in its control, before it keeps a piece.
   for (let time = 1; time <= 3; time += 1) {
     await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
@@ -981,6 +982,38 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   assert.equal(all.at(-1), 'code 0', all.join(', '))
   for (let n = 1; n <= 4; n += 1) assert.equal(job.times(`end p${n}`), 1, `p${n} ran to its end once: ${all.join(', ')}`)
   assert.equal(job.times('start p1'), 1, 'the piece it kept is not run again')
+  assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
+})
+
+// F168 P4 (chat 2, 2026-12-12): a piece that still runs the bound (HEAVY_RUN_KEPT_MS) after the ask is stopped too. Mutants: no stop after
+// the ask; the bound taken as passed at the ask (the B1806 case above catches that one: its gate would not wait for the running piece).
+test('F168 P4: in its kept turn a pieces job whose piece still runs the bound after the ask is stopped: the gate runs, the piece it finished is kept, and the cut piece runs again at its next turn', async () => {
+  const lock = newLock()
+  const label = 'yield:f168-cut'
+  const job = piecesJob({ count: 3 })
+  const run = start(lock, label, job.command, { ...settle, HEAVY_RUN_KEPT_MS: '300' })
+  for (let time = 1; time <= 3; time += 1) {
+    await seenWithin(() => job.times('control') === time && holding(lock, label), () => `start ${time} in its control (${seen(run, job)})`, 40000)
+    await gateNow(lock, run, job, `gate ${time}`)
+  }
+  await seenWithin(() => job.times('control') === 4 && holding(lock, label), () => `its fourth start (${seen(run, job)})`, 40000)
+  // Its kept turn: p1 ends, and p2 runs until the test says, which it does not before the gate.
+  job.release('control-4', 'p1')
+  await seenWithin(() => job.times('start p2') === 1, () => `the second piece of its kept turn (${seen(run, job)})`, 40000)
+  assert.match(run.err, new RegExp(`${label} keeps this turn: it gave way to a gate 3 times in a row without keeping a piece`))
+  const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
+  await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
+  await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate, once the bound after the ask passed (${seen(run, job)})`, 40000)
+  assert.match(run.err, new RegExp(`${label} stops its pieces job: its piece still ran 0 min after it was asked to give way to a gate \\(the pieces it finished are kept; this one runs again at its next turn\\)`))
+  assert.equal(job.times('end p2'), 0, 'the piece was stopped, not waited for')
+  job.release('control-5', 'p2', 'p3')
+  const [gateEnd, end] = await Promise.all([gate.done, run.done])
+  assert.deepEqual([gateEnd.code, end.code], [0, 0], end.err)
+  const all = job.lines()
+  assert.equal(all.at(-1), 'code 0', all.join(', '))
+  assert.deepEqual([job.times('start p1'), job.times('end p1')], [1, 1], `the piece it finished is kept: ${all.join(', ')}`)
+  assert.deepEqual([job.times('start p2'), job.times('end p2')], [2, 1], `the stopped piece runs again at its next turn: ${all.join(', ')}`)
+  assert.equal(job.times('end p3'), 1)
   assert.deepEqual(gaveWayLog(lock, label).map((one) => one.kept ?? 0), [0, 0, 0, 1], 'the log says what each give-way kept')
 })
 

@@ -12244,9 +12244,12 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   tools/one-at-a-time.mjs (`mayBackfill`, `aloneWaits`); test/queueBackfill.test.mjs.
 - **A kept turn has a bound (B1901, 2026-12-11).** B1864's go-live gate waited 21 min (12:32-12:53) behind yield:f163-round, whose
   kept turn (B1806) was no pieces job, so nothing bounded the wait. Now a command that took no pieces signal gives way once a gate has
-  waited `KEPT_WAIT_MS` (5 min) for it, and its next kept turn is whole, so it still ends. A pieces job is unchanged (it gives way
-  between pieces). Worst wait of a gate: about 5 min behind a first kept turn; behind the whole turn the rest of the run, up to the
-  120-minute cap, once per two kept turns. Tests: test/oneAtATime.test.mjs (B1901).
+  waited `KEPT_WAIT_MS` (5 min) for it, and its next kept turn is whole, so it still ends. A pieces job gives way between pieces, and
+  since F168 P4 (2026-12-12) its piece is bounded too: one that still runs `KEPT_WAIT_MS` after the ask, while a gate still waits, is
+  stopped; the pieces it saved are kept and the stopped one runs again at its next turn (a whole turn changes nothing for a pieces job).
+  Worst wait of a gate: about 5 min behind a first kept turn or a pieces job's piece; behind the whole turn of a command that is no
+  pieces job the rest of the run, up to the 120-minute cap, once per two kept turns. `RULES_MARK` 2. Tests: test/oneAtATime.test.mjs
+  (B1901, F168 P4).
 - **What a go-live's wait says (F168, 2026-12-12).** B1643's gate waited 23 min behind yield:b1902-load2, run by its worktree's own copy
   of this tool from before B1901 (no bound), and F166's rerun "waited 367 s" while it waited none (its words counted from its gate's
   place). Now a holder's lock and its run-log line carry `rules` (`RULES_MARK`, the one place of the mark) and `script` (the copy's path),
@@ -12255,6 +12258,20 @@ measuring. Plan: .claude/plans/test-slots-plan.md. tools/one-at-a-time.mjs:
   line". A run owed a whole turn says "make it a pieces job (tools/pieces.mjs)" on its ticket (`hint`) and in its whole turn's line, and
   that turn's run-log line says how long a gate waited behind it (`gateBehindWholeS`; chat 1: over 10 min, the whole turn is looked at
   again with that number). Tests: test/queueRules.test.mjs, test/oneAtATime.test.mjs (B1901's case).
+- **Real queue runs use the main checkout's copy (F168 P1, 2026-12-12; chat 1's four conditions).** A worktree's copy may be days old
+  (B1643's gate waited behind one from before B1901). A worktree's copy started as `<label> -- <command>` (tools/one-at-a-time.mjs
+  startHere, mainCopyOf: the worktree's .git file and commondir, no git program) runs the main checkout's copy when its lock is the PC's
+  default (no HEAVY_RUN_LOCK), and it is no gate or rerun (HEAVY_RUN_FIRST: land.ps1's copy in the gate worktree runs itself) and no run
+  under another (HEAVY_RUN_HELD) (ownCopyWhy). It imports that copy and runs its exported `cli` in the same process: one process, so a
+  stop by command line or TaskStop reaches the lock holder, and the lock's `script` names the main checkout's copy. HEAVY_RUN_OWN_COPY=1
+  keeps the worktree's copy, for a branch trying queue rules on the real lock, and says so. A main checkout's copy without `cli` (from
+  before this rule) or one that cannot be loaded leaves the worktree's copy to run, with a line why. `cli` refuses an unknown argument, a
+  flag given twice and a flag without a value (a flag is never read as a value), exit 2. A trial copy (a clone) and the main checkout run
+  their own. Tests: test/queueMainCopy.test.mjs (a temporary main checkout and worktree; the PC's default lock in a temporary folder by
+  HEAVY_RUN_LOCK_DIR).
+- **A change of tools/one-at-a-time.mjs also syncs the game in the same step (chat 1, 2026-12-12; F168 part B is the first).** After
+  the board's go-live, `node tools/sync-queue.mjs` in a game worktree writes the game's byte copy and tools/one-at-a-time.from, then the
+  game's queue tests and npm run check run, and the game goes live. The rule lives in one place: the game's docs/process/feature-workflow.md.
 - **Unread tickets, for any mix.** Each may be a gate's or not, and a run starts only when it may in every line that gives. Only the LATEST
   gate moves a settling run back, so n unread tickets need n + 1 lines (`linesOf`), not 2^n: the oldest k as gates, the others as ordinary,
   for each k. Chats 2 and 4 built the count apart from each other, and both were right. Chat 4's stays, because the start rule and the
