@@ -352,3 +352,22 @@ test('B1885: at a save, another version\'s file and the old name go once not wri
   await look(await start(), dir, keep)
   assert.ok(!(await left()).includes(`app-chats-kept.${'e'.repeat(16)}.json`), 'the next process sweeps it')
 })
+
+test('B1885 (chat 1): today\'s version file is never swept, also when it is old; another version saved within the 7 days stays', async t => {
+  const { root, dir } = await appFolder(t)
+  const folder = join(root, 'project', '.claude')
+  const board = await start()
+  const own = board.appChatsKeptName()
+  const old = new Date(Date.now() - 2 * board.KEPT_SWEEP_MS)
+  const within = new Date(Date.now() - board.KEPT_SWEEP_MS + 60_000)
+  // Today's file stays old: the writer of this board copy touches no file, so only the sweep could remove it.
+  await writeFile(join(folder, own), '{}')
+  await utimes(join(folder, own), old, old)
+  const other = `app-chats-kept.${'f'.repeat(16)}.json`
+  await writeFile(join(folder, other), '{}')
+  await utimes(join(folder, other), within, within)
+  board.setKeepIo({ write: async () => {} })
+  await look(board, dir, join(folder, own))
+  assert.deepEqual(board.appChatsKeptCounts(join(folder, own)), { saves: 1, failures: 0 }, 'a save ran, so the sweep ran')
+  assert.deepEqual((await readdir(folder)).filter(name => name.startsWith('app-chats-kept')).sort(), [other, own].sort())
+})
