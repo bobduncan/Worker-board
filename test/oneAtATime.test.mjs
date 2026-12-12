@@ -701,6 +701,8 @@ test('F168 P4, review 4: cutHelps: a gate waits, and only runs that give way (or
   rmSync(queue, { recursive: true })
   mkdirSync(queue)
   assert.equal(cutHelps(lock, 2, own), false, 'no gate waits')
+  put(1000, {})
+  assert.equal(cutHelps(lock, 2, own), false, 'only an ordinary ticket waits, while this run holds its slot')
   writeFileSync(join(queue, `${String(Date.now()).padStart(15, '0')}-${String(process.pid).padStart(8, '0')}.json`), 'not a ticket')
   assert.equal(cutHelps(lock, 2, own), false, 'a ticket that cannot be read is no gate')
 })
