@@ -1,7 +1,7 @@
 // F59 on a running board (a copy on a made-up project in a temporary folder), the real case of 2026-11-24: at 10:23 the app relaunched
 // itself and every board chat's process ended; no hand claimed, the board launched five chats (all "the app did not start it") and the
 // courier got an empty list at each run. Here five closed chats (Main, Workers 1, 2, 4 and 5) each have a word waiting, no hand claims
-// (the hands' window, HANDS_GONE_MS, a minute on a real board; F59 review 2's quiet, NO_HANDS_MS, 3 minutes; F167: 10 and 25 seconds in
+// (the hands' window, HANDS_GONE_MS, a minute on a real board; F59 review 2's quiet, NO_HANDS_MS, 3 minutes; F167: 10 and 30 seconds in
 // this copy, with a wake pass every 3 s, by their env seams: SEAMS below), and the copy records its launches in a file
 // (WORKER_BOARD_OPEN_STUB) instead of starting the program.
 
@@ -28,11 +28,12 @@ const pause = ms => new Promise(done => setTimeout(done, ms))
 /**
  * F167 (chat 1, 2026-12-12: the file took 126 s of a gate): this copy's wake times by their env seams, in the same order as a real
  * board's. The wake pass 2 s after the start, then every 3 s (src/opener.mjs OPEN_FIRST_MS, OPEN_CHECK_MS: 10 s and a minute); the
- * hands' window 10 s (HANDS_GONE_MS, a minute); F59's quiet 25 s (server.mjs NO_HANDS_MS, 3 minutes; 90 s in this copy before F167).
+ * hands' window 10 s (HANDS_GONE_MS, a minute); F59's quiet 30 s (server.mjs NO_HANDS_MS, 3 minutes; 90 s in this copy before F167).
  */
 const PASS_MS = 3_000
 const HANDS_GONE = 10_000
-const NO_HANDS = 25_000
+// Chat 1's review (2026-12-12): 30 s, so case 1's check before the quiet has 13 s of room after it under a gate's load.
+const NO_HANDS = 30_000
 const SEAMS = { WORKER_BOARD_OPEN_FIRST_MS: '2000', WORKER_BOARD_OPEN_CHECK_MS: String(PASS_MS), WORKER_BOARD_HANDS_GONE_MS: String(HANDS_GONE), WORKER_BOARD_NO_HANDS_MS: String(NO_HANDS) }
 
 const freePort = () => new Promise(done => {
@@ -126,6 +127,11 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   const launchFile = join(dir, 'launches.jsonl')
   const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, ...SEAMS })
   const upAt = Date.now()
+  // Chat 1's review: the hands' window and the quiet count from the board's own start (server.mjs `startedAt`, kept in data/started.json),
+  // which is earlier than `upAt` by the board's start-up time.
+  let boardStart = null
+  await until(async () => (boardStart = await readFile(join(board, 'data', 'started.json'), 'utf8').then(text => JSON.parse(text).at, () => null)) !== null, 'the board\'s start time', 30_000)
+  assert.ok(Number.isFinite(boardStart) && boardStart <= upAt, `the board's start time: ${boardStart}`)
   const base = `http://127.0.0.1:${up}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const call = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.1' }, body: JSON.stringify(body) })
@@ -155,8 +161,11 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   const state = () => fetch(`${base}/api/state`, { headers: { 'X-Board-Token': token } }).then(reply => reply.json())
   /** Waits until the hands' window (HANDS_GONE) has passed since the board's start. */
   const handsGone = () => pause(Math.max(0, upAt + HANDS_GONE + 5_000 - Date.now()))
-  /** F167: waits until past the hands' window and some passes after it, but 5 s before F59's quiet (NO_HANDS): nothing for the courier yet. */
-  const beforeQuiet = () => pause(Math.max(0, upAt + NO_HANDS - 5_000 - Date.now()))
+  /**
+   * F167, chat 1's review: waits until two wake passes after the hands' window and 1 s more, counted from the board's own start: 13 s
+   * before F59's quiet (NO_HANDS), so nothing for the courier yet, whatever the board's start-up took.
+   */
+  const beforeQuiet = () => pause(Math.max(0, boardStart + HANDS_GONE + 2 * PASS_MS + 1_000 - Date.now()))
   /** Waits until F59's quiet (NO_HANDS) has passed since the board's start: from then the board reads no hands. */
   const handsQuiet = () => pause(Math.max(0, upAt + NO_HANDS + 5_000 - Date.now()))
   return { out, call, json, claim, courier, words, carried, record, launches, state, handsGone, beforeQuiet, handsQuiet, keepRunning, upAt, spell, now }
@@ -168,7 +177,8 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
   it('F59, the 10:23 case: no hand, five wakes due, the courier called before the board started (kept, review 5): nothing until the hands are quiet (review 2), then ONE courier word each, no launch before its window; the courier takes each once and keeps them', { timeout: 300_000 }, async t => {
     const { claim, courier, carried, record, launches, beforeQuiet } = await boardOf(t, { courierAgo: 5 })
     // Past the hands' window and the wake passes after it, before the quiet: no word yet, and the launch waits (the courier counts).
-    // F167: 5 s before the quiet (with a pass every 3 s, a check after it would find the words already; a real board's next pass came later).
+    // F167: 13 s before the quiet by the board's clock (with a pass every 3 s, a check after it would find the words already; a real board's
+    // next pass came later).
     await beforeQuiet()
     assert.deepEqual(await carried(), [], 'no courier word before NO_HANDS_MS of quiet')
     assert.deepEqual(await launches(), [], 'no launch while the hands may be back and the courier calls')
@@ -255,9 +265,9 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     // last called so long ago that it counts only until about 95 s from now (COURIER_ALIVE_MS).
     const word = (spell, now) => [{ id: 'c0c0c0c0c0c0c0f9', at: now - MIN, to: 'the courier', command: 'wake-carry', about: 'Worker 4', forModel: true, spell, session: appId('Worker 4'), wakeText: 'The worker board holds words for you: run work next', text: 'Wake Worker 4', state: 'waiting' }]
     const attempt = (spell, now) => [{ path: 'message', at: now - MIN, by: 'the courier', jobId: 'c0c0c0c0c0c0c0f9', sentAt: null, runBefore: 1, verdict: null, verdictAt: null, why: null, step: null, carry: 'courier' }]
-    // F167: the courier counts until 35 s after the case's `now` (it was about 95 s), the mark 5 s before that, both from `now`, so the
-    // board's start-up eats no margin.
-    const { words, record, launches, keepRunning, now } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 35 / 60 })
+    // F167: the courier counts until 45 s after the case's `now` (it was about 95 s), the mark 15 s before that (chat 1's review: a read
+    // stamped before the mark may return late under a gate's load), both from `now`, so the board's start-up eats no margin.
+    const { words, record, launches, keepRunning, now } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 45 / 60 })
     const mark = now + 30_000
     const carry = async () => (await words()).find(one => one.id === 'c0c0c0c0c0c0c0f9')
     // While the courier counts (the passes every 3 s): the word waits, no launch.
