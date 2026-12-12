@@ -3147,11 +3147,11 @@ async function main(args) {
       modsLately: isDemo ? demoMods() : await modsNow(),
       keptReadings,
       providers,
+      // B1643: the kept read of the test queue (`{ runs, at }`, or null), for the worker rows' test status; never read here.
+      testQueue: testReads.view(),
       // Signals change 7 (B914): when each worker's own plan words last changed, as the last read saw them (memory only).
       planSeen,
       noWorkSeen,
-      // B1643: the kept read of the test queue (`{ runs, at }`, or null), for the worker rows' test status; never read here.
-      testQueue: testReads.view(),
       now: built(clock()),
       config: { ...config, project },
     }, mark))().finally(() => {
