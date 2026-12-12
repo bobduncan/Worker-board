@@ -24,7 +24,7 @@ import { keptRecapWaitOf, recapWaitWords, waitsOnOf } from './work/waitsOn.mjs'
 import { assetSuspension, assetWaitOf, assetWaitWords, assetWorkOf } from './work/assetWait.mjs'
 import { afterPause, isHolding } from './work/pause.mjs'
 import { heldFrom, isHeld } from './work/askHold.mjs'
-import { waitWords } from './work/guards.mjs'
+import { holdWaitWords } from './work/guards.mjs'
 import { goWaitedMs, landHeadOf } from './work/goliveLine.mjs'
 
 const MIN = 60_000
@@ -131,10 +131,10 @@ export { keptRecapWaitOf, recapWaitWords }
  * to them still open makes the status "waits for your answers" above, never a stop, so it is never red. A step with a hold (its
  * Waits for, or held by the hand-out) says the hold, with no Send again; any other stop names who picks it up, Send again quiet.
  */
-/** A step's hold, as its status says it: "waits for <words>" of its `Waits for` that hold it (guards.mjs `waitWords`), else the hand-out's why, else null. */
+/** A step's hold, as its status says it: "waits for <words>" of its `Waits for` that hold it (guards.mjs `holdWaitWords`), else the hand-out's why, else null. */
 function holdWordsOf(step, held) {
-  const words = waitWords(step)
-  if (typeof words === 'string' && words.trim() !== '' && words !== '-') return `waits for ${words.trim()}`
+  const words = holdWaitWords(step)
+  if (words !== null) return `waits for ${words}`
   const handOut = Array.isArray(held) ? held.find(one => one.id === valueOf(step, 'Id'))?.why : undefined
   return typeof handOut === 'string' && handOut !== '' ? handOut : null
 }

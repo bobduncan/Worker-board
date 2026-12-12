@@ -6,6 +6,7 @@
 import { refinedAt, refinedKey, refinedOf, refineStateOf, withAsks } from '../backlog.mjs'
 import { refineStop } from '../refineGate.mjs'
 import { stepNotes } from './adapter.mjs'
+import { holdWaitWords } from './guards.mjs'
 import { valueOf } from './item.mjs'
 import { closedAsksOf, freedAsksOf, refineAsksOf } from './stepAsks.mjs'
 
@@ -41,9 +42,13 @@ export const arrivedAt = message => (message.state === 'taken' || message.state 
  * refine has its own follow-up, refineGate `FIX_RETRY_MS`), the board's newest refine word about it arrived (`since`),
  * no block was written since, the block (if any) does not wait for the person's answers, and the board has not stopped
  * on it (`refineStop`). Null otherwise. `items` the store's items, `outbox` the board's words.
+ * B1885 (B1824's remark 4, F144): also null for a step held in words (its `Waits for`, read as its status reads it: guards.mjs
+ * `holdWaitWords`), also when the hold came after the word arrived: the refine repair (repair.mjs `refineAgain`) never asks again for
+ * a step someone held on purpose, and never tells the person after three asks. The gate already sends it no word (refineGate.mjs `rowsOf`).
  */
 export function refineWaitOf(items, item, outbox) {
   if ((valueOf(item, 'Kind') ?? 'step') !== 'step' || valueOf(item, 'State') !== 'new' || valueOf(item, 'Fix of') !== null) return null
+  if (holdWaitWords(item) !== null) return null
   const id = valueOf(item, 'Id')
   const word = outbox.findLast(one => one.command === 'refine' && one.about === id)
   const since = word === undefined ? null : arrivedAt(word)

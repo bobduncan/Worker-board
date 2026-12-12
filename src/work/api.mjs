@@ -3539,12 +3539,30 @@ async function lineLanded(body, w) {
     const state = stateOf(found.item)
     // Once per landed head (the short check, 4): a leftover item (the line's write after this very record failed) says nothing twice, and a
     // step landed in review and closed by the person after is never told it was closed while it landed.
-    const saidAlready = (found.item.sections.get('History') ?? []).some(one => String(one).includes(WENT_LIVE_WORDS) && String(one).includes(` as ${String(merged).slice(0, 8)}`))
-    if (saidAlready) return { ok: true, result: { id, text: `${id}: its landing as ${String(merged).slice(0, 8)} is on the step already.`, changed: false, left: state } }
-    const item = ordered(appendHistory(found.item, 'server', `${liveWords}; the step was ${state} while it landed`, w.now))
-    const done = await save(item, found.text, w)
-    if (!done.ok) return done
-    await makeNote(w, 'main', [`${id} was ${state} while it landed: its head ${String(merged).slice(0, 8)} is live on main (${valueOf(found.item, 'Branch') ?? 'its branch'}). Nothing else was done for it.`], id)
+    const short = String(merged).slice(0, 8)
+    const landedLines = (found.item.sections.get('History') ?? []).filter(one => String(one).includes(WENT_LIVE_WORDS) && String(one).includes(` as ${short}`))
+    // A step that went live in line → review and was closed by the person after has its plain Went live line: nothing to tell.
+    if (landedLines.length > 0 && !landedLines.some(one => String(one).includes(' while it landed'))) return { ok: true, result: { id, text: `${id}: its landing as ${short} is on the step already.`, changed: false, left: state } }
+    const saidAlready = landedLines.length > 0
+    // B1885 (B1788's remark 1, chat 1's): the History line is saved first and Main's note made after it, so a note that failed (its save,
+    // or a throw) would be lost: the line alone made the next look say nothing. Now the next look also looks for Main's note of this
+    // step and head in the store (the call's one read) and makes it when it is missing; a note that stands is never made again. Until
+    // the note stands, the answer is a refusal, so the line keeps the item and looks again. Failing would look like: Main never hears
+    // that a dropped step's code went live (the note lost), or hears it twice.
+    const toldMain = [...(w.store?.items?.values() ?? [])].some(one => valueOf(one, 'Kind') === 'note' && valueOf(one, 'To') === 'main'
+      && (one.sections.get('About') ?? []).includes(id) && String(valueOf(one, 'Text') ?? '').includes(`while it landed: its head ${short} is live on main`))
+    if (saidAlready && toldMain) return { ok: true, result: { id, text: `${id}: its landing as ${short} is on the step already.`, changed: false, left: state } }
+    let item = found.item
+    if (!saidAlready) {
+      item = ordered(appendHistory(found.item, 'server', `${liveWords}; the step was ${state} while it landed`, w.now))
+      const done = await save(item, found.text, w)
+      if (!done.ok) return done
+    }
+    if (!toldMain) {
+      const noted = await makeNote(w, 'main', [`${id} was ${state} while it landed: its head ${short} is live on main (${valueOf(found.item, 'Branch') ?? 'its branch'}). Nothing else was done for it.`], id)
+        .catch(error => refuse(503, `${id}: Main's note of its landing could not be made (${error?.message ?? error}); the line tries again at its next look.`))
+      if (!noted.ok) return noted
+    }
     return changed(item, `${id} was ${state} while it landed: its landing is on the step and Main is told.`, { left: state })
   }
   if (stateOf(found.item) !== 'in line') return refuse(409, `${id} is ${stateOf(found.item)}, not in the go-live line.`)

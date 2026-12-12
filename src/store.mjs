@@ -761,10 +761,14 @@ function storeOver(lines, messages, alive, write, clock = CLOCK, first = { outbo
         // Only what this call set, and only while it still says so: an answer of the chat's that came meanwhile stays. B1717: on the
         // word as it is now (a reload may have put a new object in its place), and only while it is still this call's (its time,
         // as a take's takenAt): an equal value is no proof, as another board drops an envelope with the same why (the review, R3).
+        // B1885 (B1797's remark 2, chat 1's T1): two groups, each by its own time: the close ({ state, why, closedAt }) while the word's
+        // closedAt is this call's, and netAt on its own while the word's netAt is this call's. Another board's close merged in by a
+        // reload (its own closedAt, no netAt) keeps its close, and this call's netAt still goes: else the worker reads Unknown
+        // (handover.mjs) until this process's next reload.
         const current = nowOf({ id })
-        const isThisCall = 'state' in fields ? current.closedAt === now : current.netAt === now
-        for (const [key, value] of isThisCall ? before : []) {
-          if (current[key] !== fields[key]) continue
+        const isThisCall = key => (key === 'netAt' ? current.netAt === now : current.closedAt === now)
+        for (const [key, value] of before) {
+          if (!isThisCall(key) || current[key] !== fields[key]) continue
           if (value === undefined) delete current[key]
           else current[key] = value
         }

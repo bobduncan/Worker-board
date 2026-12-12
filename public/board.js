@@ -3205,7 +3205,7 @@ function drawRestart(state) {
   const shutdownParts = []
   if (shutdown !== null) {
     const row = el('div', 'restart-ask')
-    const why = shutdown.isNow ? 'The board is shutting down now.' : `Shutting down: every chat is paused, and the board stops once each has ended its turn, at ${clock(shutdown.until)} at the latest.`
+    const why = shutdown.isNow ? 'The board is shutting down now.' : `Shutting down: every chat is paused, and the board stops once each has ended its turn and its background work, at ${clock(shutdown.until)} at the latest.`
     row.append(line('', `${why} It stays stopped until you start it again (its icon, or npm run resume).`))
     if (!shutdown.isNow) row.append(button('Shut down now', 'is-quiet', 'shutdown-now'))
     shutdownParts.push(row)

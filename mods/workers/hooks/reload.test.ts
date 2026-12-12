@@ -1093,6 +1093,21 @@ describe('0.38.1: no clear and no compaction goes out while a turn is doubted (i
     expect(cleared(w)).toEqual(['save-log', '/clear'])
   }, { between: older, after: { answers: { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } } })
 
+  // B1886 (B1650 remark 2, mutant P4h): a /clear is a new conversation, so the doubt ends with it, before any next turn starts. Without
+  // leaveTaken in session.end the next hand-over's clear is refused as long as the doubt stands.
+  copies('a /clear ends the doubt at once: the next hand-over\'s clear runs, with no turn started in between', inTurn, async ($, at) => {
+    const { w, clock } = at
+    await asked($, at)
+    await $.session.end({ reason: 'clear', sessionId: 'units', resume: { id: 'units' } } as never)
+    w.rows = [] // the new conversation holds no question
+    await started($)
+    expect(recordOf(w).isTurnDoubted).not.toBe(true)
+    w.handover = ENVELOPE
+    await pass(clock, 5_000)
+    w.handover = null
+    expect(cleared(w)).toEqual(['save-log', '/clear'])
+  }, { between: older, after: { answers: { 'save-log': { log: '.claude/chat-logs/x.txt', file: 'D:\\x.txt' } } } })
+
   copies('the supervisor\'s chat: no /clear while it is doubted; its turn\'s end ends the doubt, and it is cleared as before', inTurn, async ($, at) => {
     await asked($, at)
     expect(cleared(at.w)).toEqual([])
