@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 
 import { lockPath } from './one-at-a-time.mjs'
 import { parsePeriod, periodReport, reportText, worktreesAllowingMore } from '../src/slotsCompare.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)))
 
@@ -75,4 +76,4 @@ export function main(args, { here = HERE, env = process.env, log = console.log }
   return 0
 }
 
-if (process.argv[1] && /slots-compare\.mjs$/i.test(process.argv[1].replace(/\\/g, '/'))) process.exit(main(process.argv.slice(2)))
+if (ranDirectly(import.meta)) process.exit(main(process.argv.slice(2)))

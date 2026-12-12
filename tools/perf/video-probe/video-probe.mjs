@@ -11,10 +11,11 @@ import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { browserFolder } from '../../evidence.mjs'
 import { dataFolder } from '../run-share.mjs'
+import { ranDirectly } from '../../../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 export const PAGE = join(HERE, 'page.html')
@@ -121,7 +122,7 @@ function argOf(argv, name) {
   return i >= 0 ? argv[i + 1] : undefined
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (ranDirectly(import.meta)) {
   const argv = process.argv.slice(2)
   if (argv.includes('--make-clip')) {
     const ffmpeg = argOf(argv, '--ffmpeg') ?? process.env.FFMPEG ?? 'ffmpeg'

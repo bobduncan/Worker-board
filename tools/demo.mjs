@@ -28,13 +28,14 @@
 // line>" }, dated not before their Send. An answer in words (a new note) and a grid row need no close-up, only the "shows". The tool also
 // checks the "before" picture and every frame (there, a picture type, under the limit) and writes their paths relative to demo.json.
 
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { PICTURE_BYTES } from '../src/pictures.mjs'
 import { checkList, filesOfPicture, orderedPictures } from '../src/demo.mjs'
 import { FEEDBACK_BYTES, FEEDBACK_FILE } from '../src/demoFeedback.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const TYPES = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif'])
@@ -149,13 +150,8 @@ function argsOf(argv) {
   return args
 }
 
-function isCommand() {
-  if (process.argv[1] === undefined) return false
-  const same = path => { const real = realpathSync(resolve(path)); return process.platform === 'win32' ? real.toLowerCase() : real }
-  try { return same(process.argv[1]) === same(fileURLToPath(import.meta.url)) } catch { return false }
-}
-
-if (isCommand()) {
+// B1689: a path that cannot be read is no longer a quiet no: the one rule (src/startedDirectly.mjs) ends a started tool with 1.
+if (ranDirectly(import.meta)) {
   const args = argsOf(process.argv.slice(2))
   const gameRepo = await import('../src/config.mjs').then(({ loadConfig }) => loadConfig(join(BOARD, 'config.json'))).then(config => config.gameRepo, () => '')
   writeDemo({ listFile: args.list, out: args.out, hasArena: arenaCheckOf(gameRepo) })

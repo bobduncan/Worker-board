@@ -11,6 +11,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { PARTS, WAIT_PARTS, callCause, callCauseWords, partsOf, sharesOf, slowCalls } from '../src/callTrace.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 // B1535: the parts, the slow calls and their shares live in src/callTrace.mjs now (the rule board-slow reads them too).
 export { PARTS, partsOf, sharesOf, slowCalls }
@@ -76,4 +77,4 @@ function main(argv) {
   if (whole > 0) console.log(`where the slow calls waited: ${Object.entries(shares).sort((a, b) => b[1] - a[1]).map(([part, ms]) => `${part} ${Math.round((ms / whole) * 100)}%`).join(', ')}`)
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === process.argv[1]) main(process.argv.slice(2))
+if (ranDirectly(import.meta)) main(process.argv.slice(2))

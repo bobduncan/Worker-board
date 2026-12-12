@@ -13,6 +13,7 @@ import { mkdir } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { shootPage } from './evidence.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const TOLERANCE = 2
 const TEXT_TOLERANCE = 0.5 // a text size, weight or line height must be equal
@@ -95,6 +96,6 @@ async function main() {
   console.log('All measures match option B (distances within 2 px, text equal).')
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (ranDirectly(import.meta)) {
   main().catch(error => { console.error(error.message); process.exit(1) })
 }

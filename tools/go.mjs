@@ -18,6 +18,7 @@ import { fileURLToPath } from 'node:url'
 
 import { again } from '../src/write.mjs'
 import { goFileOf, readGosStrict, withGo, withWithdrawn, writeGos } from '../src/work/goliveGo.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)))
 /** A lock older than this is a run that died: taken over. */
@@ -119,7 +120,7 @@ export async function recordGo({ branch, head, by, step = null, withdraw = false
   }
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1].replace(/\\/g, '/').replace(/^([a-z]):/, (_, d) => `${d.toUpperCase()}:`) || process.argv[1]?.endsWith('go.mjs')) {
+if (ranDirectly(import.meta)) {
   const { words, found } = options(process.argv.slice(2))
   const result = await recordGo({ branch: words[0], head: words[1], by: found.by, step: found.step ?? null, withdraw: found.withdraw === true })
   console.log(result.line)

@@ -11,7 +11,7 @@
 
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /** The old name of each line, and the name that replaces it. */
 export const RENAMED = { 'Vibe picture': 'Goal definition picture', 'Vibe agreed': 'Goal definition agreed', Vibe: 'Goal definition' }
@@ -58,6 +58,6 @@ export async function run(args, { log = console.log } = {}) {
   return 0
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (ranDirectly(import.meta)) {
   process.exitCode = await run(process.argv.slice(2))
 }

@@ -24,7 +24,7 @@
 // "none (nothing on screen)".
 
 import { spawn } from 'node:child_process'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync } from 'node:fs'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, extname, join, resolve } from 'node:path'
@@ -32,6 +32,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { resolveStored } from '../src/projectPaths.mjs'
 import { runHere } from '../src/spawnThread.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const BOARD = join(dirname(fileURLToPath(import.meta.url)), '..')
 const VALUED = ['reference', 'result', 'before', 'after', 'points', 'score', 'target', 'step', 'title', 'out', 'height']
@@ -448,13 +449,7 @@ async function main() {
   for (const line of savedLines(done)) console.log(line)
 }
 
-/** Whether this file is the command that was run: the same file, whatever path or letter case named it. */
-function isCommand() {
-  if (process.argv[1] === undefined) return false
-  const same = path => { const real = realpathSync(resolve(path)); return process.platform === 'win32' ? real.toLowerCase() : real }
-  try { return same(process.argv[1]) === same(fileURLToPath(import.meta.url)) } catch { return false }
-}
-
-if (isCommand()) {
+// B1689: a path that cannot be read is no longer a quiet no: the one rule (src/startedDirectly.mjs) ends a started tool with 1.
+if (ranDirectly(import.meta)) {
   main().catch(error => { console.error(error.message); process.exit(1) })
 }

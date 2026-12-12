@@ -28,7 +28,6 @@
 
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import { caseNames, excusedNote, neverCompared, nextStep, runResult } from '../src/compareWithMain.mjs'
 import { dailyDue, dailyOf, ownDaily } from '../src/goliveDaily.mjs'
@@ -37,6 +36,7 @@ import { guardFiles } from '../src/guardFiles.mjs'
 import { STALE_LOCK_MS, asciiJson, checkOf, gateFactor, levelsSeen, pidRuns, gateVerdict, inspectorDecision, landingLine, refreshLock, releaseLock, takeLock } from '../src/landing.mjs'
 import { stopKind } from '../src/runStop.mjs'
 import { wholeOnly } from '../src/testEvents.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const MIN = 60_000
 
@@ -258,7 +258,7 @@ export function command(name, args) {
   throw new Error(`a wrong call: the command ${name} is not one of gate-check, guard-rerun, check-of, daily-due, daily-own, daily-run, stop-kind, run-result, rerun-step, awake-gap, gate-limit, lock-take, lock-refresh, lock-release, inspect, log-line`)
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (ranDirectly(import.meta)) {
   try {
     process.exitCode = await command(process.argv[2] ?? '', process.argv.slice(3))
   } catch (error) {

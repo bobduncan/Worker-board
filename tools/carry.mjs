@@ -31,6 +31,7 @@ import { recordFileFor, readRecord } from '../src/carry/record.mjs'
 import { secretValuesOf } from '../src/carry/guards.mjs'
 import { save } from '../src/carry/save.mjs'
 import { load } from '../src/carry/load.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(dirname(fileURLToPath(import.meta.url)))
 const fs = { readFile, writeFile, mkdir, rm, stat, readdir, utimes, copyFile, access }
@@ -230,7 +231,7 @@ export async function main(argv) {
   return done.ok ? 0 : 1
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (ranDirectly(import.meta)) {
   main(process.argv.slice(2)).then(code => { process.exitCode = code }, error => { console.error(`carry: ${error?.message ?? error}`); process.exitCode = 1 })
 }
 

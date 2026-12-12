@@ -12683,10 +12683,40 @@ needs the line "fail N". `tools/test.mjs --guards` through a link gave no output
   import reads both paths. A read that fails for a moment (EACCES, EPERM, EBUSY, EMFILE) must not end the live board or one of its threads.
 - **tools/test.mjs uses that function with its own `self` and `main`.** Both belong to the file that asks. With the queue tool's, a normal
   start would be taken for an import and end with 0.
-- **Left:** the other tools and server.mjs still have their own comparison (B1689 gives them one helper with this rule). The queue tool keeps its own,
-  because it is also copied into the game.
+- **The rest: one helper (B1689, below).** The queue tool keeps its own copy, because it is also copied into the game.
 
 Tests: test/startedDirectly.test.mjs, on a copy of the tools; its junction points only at that copy and is taken away first, with rmdir.
+
+## B1689: every board file asks one helper (2026-12-12)
+
+Before, 20 of the board's own files asked "was I started directly?" each in its own way; started through a folder link, 16 of them did
+nothing and ended with 0 (the board, start-board, landing.mjs, carry, remove-task-folder, the watcher, npm run save, ...), which looks as
+if they worked. land.ps1 would have got no answer from landing.mjs and refused the go-live at its lock.
+
+- **src/startedDirectly.mjs** holds F120's rule (above) once more, word for word, and `ranDirectly(import.meta)`, which every file of
+  server.mjs, start-board.mjs, src and tools calls before its work. Each gives its own whole import.meta: a helper that read its own
+  import.meta.main would always get false, and `--entry-url`, a preload that replaces argv[1], and starting the folder (package.json names
+  the file) would end with 0 and nothing done. It loads node's own modules only (start-board.mjs and the watcher load very little).
+- **When it can't tell**, a started tool writes one line on stderr, `<file>: cannot tell whether it was started itself, so nothing was
+  started: <why>`, and ends with 1, never 0. An import never ends: a path held a moment is an import when import.meta.main is false.
+- **What failing looks like:** a tool that prints nothing and ends with 0 through a link (the old way back), or a started tool that ends with
+  that one line. If server.mjs itself ended with it in a restart (import.meta.main true and a path held a moment), its keeper ends too ("ended
+  before it was up"); the watcher (tools/watch-boards.mjs, every 5 minutes) and the chats' Workers mod start the board again. So a start can
+  now fail on a read that is held a moment (EBUSY, EPERM from realpathSync, a virus scanner): safe in a go-live, which then rolls back with
+  the old board up (test/startedDirectlyLand.test.mjs), and the next start goes on as before.
+- **Node:** "an import never ends" leans on import.meta.main, which Node has from 24.2 on; package.json's engines still allows 24.0, where it is
+  undefined ("not known"), so a held read in an import there would end the program.
+- **The go-live:** land.ps1 copies the helper aside with landing.mjs, and src/goliveFiles.mjs RUNNER_FILES (so LAND_GLOBS) names it.
+  Without the copy this change would go live, but every go-live after it would be refused.
+- **Left as they were:** tools/one-at-a-time.mjs and tools/test.mjs (F120's own copy), tools/pieces.mjs (asks which of its job's scripts node
+  started), tools/fileTemp.mjs (names its folder after the started file), src/version.mjs's load check (imports server.mjs with -e).
+
+Tests: test/startedDirectlyHelper.test.mjs (the rule's table on both copies; a made-up tool's starts, errors and imports, also with a path that
+can't be read; each kind of board file through a junction to a copy with a made-up port, data and PC list; a guard that no other file reads
+argv[1] or import.meta.main; a tool that keeps its own question is caught there, through a junction), test/awakeClock.test.mjs (what land.ps1
+copies aside) and test/startedDirectlyLand.test.mjs: two go-lives in a row by a made-up main's own script, the first with the old files bringing
+the helper, the second through a folder link; and a board version whose own check fails, rolled back with both boards up on the old code. (A
+tool's own question in landing.mjs is not seen there: land.ps1 runs landing.mjs from its copy in its temp folder, a real path.)
 
 ## What counts as a report (B1642, 2026-12-01)
 

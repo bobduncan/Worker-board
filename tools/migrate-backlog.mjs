@@ -22,7 +22,7 @@
 
 import { copyFile, mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { isDeepStrictEqual } from 'node:util'
 
 import { parseBacklog } from '../src/backlog.mjs'
@@ -32,6 +32,7 @@ import { isLegacyId } from '../src/work/line.mjs'
 import { GENERATED, migrateBacklog } from '../src/work/migrate.mjs'
 import { readStore, writeStore } from '../src/work/store.mjs'
 import { backlogView, writeView } from '../src/work/view.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const IN_FLIGHT = ['queued', 'taken', 'in progress', 'waiting on you', 'review', 'open']
 const FLOW = join(dirname(fileURLToPath(import.meta.url)), '..', 'examples', 'work', 'flow.json')
@@ -259,6 +260,6 @@ async function makeStore(args, log) {
   return 0
 }
 
-if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (ranDirectly(import.meta)) {
   process.exitCode = await run(process.argv.slice(2))
 }
