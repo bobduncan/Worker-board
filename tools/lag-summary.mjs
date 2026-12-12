@@ -6,9 +6,10 @@
 
 import { readFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
-import { fileURLToPath, pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 
 import { culpritsOf, linesOf, spikesPerHour } from '../src/lag.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000
 
@@ -33,7 +34,7 @@ function argOf(argv, name) {
   return i >= 0 ? argv[i + 1] : undefined
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (ranDirectly(import.meta)) {
   const argv = process.argv.slice(2)
   const file = argOf(argv, '--file') ?? join(dirname(fileURLToPath(import.meta.url)), '..', 'data', 'perf', 'lag.jsonl')
   const toWord = argOf(argv, '--to')

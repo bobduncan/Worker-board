@@ -26,11 +26,11 @@
 
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 
 import { gapsOf, parseHistory } from '../src/history.mjs'
 import { ALARMS_VERSION, alarmsOf, dayLineOf, dayOf, dayStartOf, interventionsOf, measuredOf, mergedOutbox, nextDayStartOf } from '../src/stability.mjs'
 import { parseItem, sinceMs, valueOf } from '../src/work/item.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -182,4 +182,4 @@ async function main(argv) {
   return 0
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) process.exitCode = await main(process.argv)
+if (ranDirectly(import.meta)) process.exitCode = await main(process.argv)

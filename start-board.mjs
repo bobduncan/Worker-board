@@ -47,6 +47,7 @@ import { gitRunner } from './src/folders.mjs'
 import { LIST_MS, LIST_SCRIPT, endKeeper, keepersOf, listNodeProcesses, netstat, portHolderOf, powershell, processListOrThrow, runsAlready, startKeeper } from './src/keeperStart.mjs'
 import { boardsFile, resolvePort } from './src/ports.mjs'
 import { startAllowed } from './src/shutdown.mjs'
+import { ranDirectly } from './src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const HOST = '127.0.0.1'
@@ -275,7 +276,7 @@ async function main(args) {
   return 1
 }
 
-if (process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (ranDirectly(import.meta)) {
   // F24 (chat 1's review and re-check): this script's first act, when it RUNS (not when a test imports it), is Normal priority. A chat
   // under CPU Low runs it at Idle on two crowded cores, and everything it starts (PowerShell, netstat, the keeper and so the board)
   // would inherit that and starve. ESM evaluates the imports first; this script's own graph is small, the board's is server.mjs's.

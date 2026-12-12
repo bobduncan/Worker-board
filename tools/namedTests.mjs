@@ -20,6 +20,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 
 import { changedFiles, pathsOf, testFiles } from '../src/goliveFiles.mjs'
+import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
 /**
  * The hub cutoff, in this one place. A changed file named by more test files than this is left out. On 2026-12-10 (by path tail)
@@ -280,4 +281,4 @@ async function main(words) {
   })
 }
 
-if (import.meta.main) process.exitCode = await main(process.argv.slice(2))
+if (ranDirectly(import.meta)) process.exitCode = await main(process.argv.slice(2))
