@@ -33,6 +33,11 @@ const freePort = () => new Promise(done => {
   })
 })
 
+// B1902: the board says where it listens. A port freePort() gave may be taken by another file's board before this one binds it
+// (the more load, the longer the gap): the board then takes the next free one (src/ports.mjs), and calls to the configured port
+// reach that other board (403) or nobody (ECONNREFUSED).
+const SAID = /Worker board: http:\/\/127\.0\.0\.1:(\d+)\//
+
 function run(started, board, env) {
   const child = spawn(process.execPath, [join(board, 'server.mjs')], { cwd: board, env: { ...process.env, CLAUDE_CONFIG_DIR: join(dirname(board), 'claude-config'), WORKER_BOARD_TICK_MS: '1000', ...env, WORKER_BOARD_CHILD: '1' }, windowsHide: true })
   started.push(child)
@@ -41,9 +46,10 @@ function run(started, board, env) {
     const late = setTimeout(() => fail(new Error(`The board did not start: ${out}`)), 90_000)
     const read = chunk => {
       out += chunk
-      if (!/Worker board: http:\/\/127\.0\.0\.1:\d+\//.test(out)) return
+      const said = SAID.exec(out)
+      if (said === null) return
       clearTimeout(late)
-      done({ child, out: () => out })
+      done({ child, port: Number(said[1]), out: () => out })
     }
     child.stdout.on('data', read)
     child.stderr.on('data', read)
@@ -109,9 +115,9 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'nohands', project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const launchFile = join(dir, 'launches.jsonl')
-  const { out } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, WORKER_BOARD_NO_HANDS_MS: '90000' })
+  const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, WORKER_BOARD_NO_HANDS_MS: '90000' })
   const upAt = Date.now()
-  const base = `http://127.0.0.1:${port}`
+  const base = `http://127.0.0.1:${up}`
   const { key } = JSON.parse(await readFile(join(project, '.claude', 'board.json'), 'utf8'))
   const call = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': '0.27.1' }, body: JSON.stringify(body) })
   const json = async (path, body) => {
@@ -240,12 +246,20 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     const { words, record, launches, keepRunning, upAt } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 95 / 60 })
     const carry = async () => (await words()).find(one => one.id === 'c0c0c0c0c0c0c0f9')
     // While the courier counts (the passes of about 10 and 60 s): the word waits, no launch.
-    while (Date.now() < upAt + 100_000) {
+    // NOTE (B1902): under a gate's load one round of this loop can last past the 100 s mark, and the board's first pass after the window
+    // (about 120 s) has then already dropped the word. So the reading that counts is the last one taken BEFORE the mark, stamped before it is read.
+    let seen = null
+    for (;;) {
       await keepRunning()
+      const at = Date.now()
+      const reading = { at, state: (await carry()).state, launched: await launches() }
+      if (at < upAt + 100_000) seen = reading
+      if (Date.now() >= upAt + 100_000) break
       await pause(10_000)
     }
-    assert.equal((await carry()).state, 'waiting', 'it waits while the courier counts')
-    assert.deepEqual(await launches(), [], 'no launch while the courier counts')
+    assert.notEqual(seen, null, 'no reading before the 100 s mark')
+    assert.equal(seen.state, 'waiting', 'it waits while the courier counts')
+    assert.deepEqual(seen.launched, [], 'no launch while the courier counts')
     // The first pass after its window (about 120 s): the word goes back, and Worker 4's own launch goes.
     for (const end = Date.now() + 80_000; Date.now() < end && (await launches()).length === 0;) {
       await keepRunning()

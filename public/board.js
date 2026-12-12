@@ -43,33 +43,65 @@ const STATES = { working: 'Working', waiting: 'Waiting for you', free: 'Free', u
  * Signals change 2 (the brief of 2026-10-31): ONE status per chat, the board's (`lane.status`, `why`, `since`, `reportAt`, `age`),
  * drawn the same in every view. This map is the one thing the views read: a status's css class and head-count key (`key`), and
  * its tone: `quiet` (information), `attention` (needs a look: the person's colour rule), `late` (quiet at first, attention
- * once its age is over two minutes). Same words as src/chatStatus.mjs (a test holds the two together).
+ * once its age is over two minutes). Same words as src/chatStatus.mjs (a test holds the two together). B1643: `busy`, counted among
+ * the busy workers ("4 of 5 busy"), as chatStatus.mjs `isBusyStatus` says (the same test holds it).
  */
 const STATUS_VIEW = {
-  'Working': { key: 'working', tone: 'quiet' },
-  'Waiting for you': { key: 'waiting', tone: 'attention' },
-  'Checking': { key: 'checking', tone: 'quiet' },
-  'Handing': { key: 'handing', tone: 'quiet' },
-  'Offered': { key: 'offered', tone: 'quiet' },
-  'Held': { key: 'held', tone: 'attention' },
-  'Did not answer': { key: 'noanswer', tone: 'attention' },
-  'Paused': { key: 'paused', tone: 'quiet' },
-  'Restarting': { key: 'restarting', tone: 'quiet' },
+  'Working': { key: 'working', tone: 'quiet', busy: true },
+  // B1643 (the person's pick B): a worker's test run holds a slot of the PC's test queue, or waits in its line: Working's green, shown in
+  // place of the lane's own status only (`shownStatus`); nothing on the page decides by them.
+  'Running tests': { key: 'tests', tone: 'quiet', busy: true },
+  'Waiting for a test slot': { key: 'testwait', tone: 'quiet', busy: true },
+  'Waiting for you': { key: 'waiting', tone: 'attention', busy: false },
+  'Checking': { key: 'checking', tone: 'quiet', busy: false },
+  'Handing': { key: 'handing', tone: 'quiet', busy: false },
+  'Offered': { key: 'offered', tone: 'quiet', busy: false },
+  'Held': { key: 'held', tone: 'attention', busy: false },
+  'Did not answer': { key: 'noanswer', tone: 'attention', busy: false },
+  'Paused': { key: 'paused', tone: 'quiet', busy: false },
+  'Restarting': { key: 'restarting', tone: 'quiet', busy: false },
   // B1653: the chat compacts its conversation between turns (quiet, like Restarting).
-  'Compacting': { key: 'compacting', tone: 'quiet' },
-  'Stopped': { key: 'stopped', tone: 'quiet' },
-  'Free': { key: 'free', tone: 'quiet' },
-  'Asleep': { key: 'asleep', tone: 'quiet' },
-  'Not running': { key: 'off', tone: 'attention' },
-  'Unknown': { key: 'unknown', tone: 'late' },
+  'Compacting': { key: 'compacting', tone: 'quiet', busy: false },
+  'Stopped': { key: 'stopped', tone: 'quiet', busy: false },
+  'Free': { key: 'free', tone: 'quiet', busy: false },
+  'Asleep': { key: 'asleep', tone: 'quiet', busy: false },
+  'Not running': { key: 'off', tone: 'attention', busy: false },
+  'Unknown': { key: 'unknown', tone: 'late', busy: false },
   // F9: its Workers mod was unloaded: the board cannot reach it until the person restarts the chat.
-  'Link gone': { key: 'linkgone', tone: 'attention' },
+  'Link gone': { key: 'linkgone', tone: 'attention', busy: false },
 }
 /** The head's count keys in the statuses' order, and the status of a key. */
 const STATUS_KEYS = Object.fromEntries(Object.entries(STATUS_VIEW).map(([status, view]) => [view.key, status]))
 /** An age is drawn on the status only over this; an Unknown status turns to attention over `UNKNOWN_LATE_MS`. */
 const AGE_SHOWN_MS = 10_000
 const UNKNOWN_LATE_MS = 2 * 60_000
+
+/** B1643: the busy chats of the head's counts: the sum over the statuses counted busy (`STATUS_VIEW`'s `busy`). */
+function busyOf(counts) {
+  return Object.values(STATUS_VIEW).filter(view => view.busy === true).reduce((sum, view) => sum + (Number.isFinite(counts?.[view.key]) ? counts[view.key] : 0), 0)
+}
+
+/** B1643: "1st", "2nd", "3rd", "11th" (chatStatus.mjs `ordinal`). */
+function ordinal(n) {
+  const tens = n % 100
+  if (tens >= 11 && tens <= 13) return `${n}th`
+  return `${n}${({ 1: 'st', 2: 'nd', 3: 'rd' })[n % 10] ?? 'th'}`
+}
+
+/**
+ * B1643: the status a lane's pill, its simple row's colour and words show: its test status (`lane.testStatus`, state.mjs: a run of its
+ * step holds a slot of the test queue, or waits in its line) in place of its own, else its own (`laneStatus`). DISPLAY ONLY: the row's
+ * bar, time, links, window, clicks and remove warning keep going by `laneStatus`.
+ */
+function shownStatus(lane) {
+  const found = laneStatus(lane)
+  const test = lane?.testStatus ?? null
+  if (found === null || test === null || typeof test !== 'object' || typeof test.status !== 'string' || !Object.hasOwn(STATUS_VIEW, test.status)) return found
+  return {
+    ...found, status: test.status, key: STATUS_VIEW[test.status].key, tone: 'quiet', why: typeof test.why === 'string' && test.why !== '' ? test.why : null,
+    since: Number.isFinite(test.since) ? test.since : null, age: null, place: Number.isInteger(test.place) ? test.place : null, isTest: true,
+  }
+}
 
 /** A length of time with seconds under a minute: "25 s", "3 min". */
 function ageSpan(ms) {
@@ -101,6 +133,9 @@ function laneStatus(lane) {
  */
 function statusLabel(found, now = Date.now()) {
   if (found === null) return ''
+  // B1643: how long the run goes ("Running tests · 4 min", the page's own clock), or its place in the line ("Waiting for a test slot · 2nd").
+  if (found.status === 'Running tests') return found.since !== null ? `Running tests · ${span(Math.max(0, now - found.since))}` : 'Running tests'
+  if (found.status === 'Waiting for a test slot') return Number.isInteger(found.place) ? `Waiting for a test slot · ${ordinal(found.place)}` : 'Waiting for a test slot'
   if (found.status === 'Unknown') return found.age !== null ? `Unknown · no report for ${ageSpan(found.age)}` : found.isReported ? 'Unknown · no report yet' : 'Unknown'
   if (found.status === 'Asleep' && found.since !== null) return `Asleep · since ${sinceClock(found.since, now)}`
   // B1653: a compaction says when it began, as Asleep does.
@@ -2641,6 +2676,7 @@ function fillSimpleColumns(steps, workers) {
     if (row.task !== null && askLink !== null) end.append(askLink)
     const chip = drawRunChip(row.run ?? null)
     if (chip !== null) end.append(chip)
+    if (typeof row.test === 'string') middle.append(el('small', 'simple-test', row.test))
     if (typeof row.leaving === 'string') middle.append(el('small', 'simple-leaving muted', `leaves after ${row.leaving}`))
     line.append(el('b', 'simple-name', row.name), middle, end)
     return line
@@ -3604,7 +3640,8 @@ function simpleView({ focus = null, counts = {}, limits = null, milestone = null
     }
   }
   const all = chatsCounted(counts)
-  const busy = counts?.working ?? 0
+  // B1643: every status counted busy (Working, Running tests, Waiting for a test slot), as the head counts them.
+  const busy = busyOf(counts)
   const five = limits?.fiveHour ?? null
   let limit = null
   // B1725 point 11: without a reading (also when only the week was ever read) "no reading", with no percent and no time.
@@ -3671,8 +3708,9 @@ function simpleSteps(focus, chats = [], now = Date.now()) {
 // simpleidle:start
 /** B343: what a chat's row says in place of its time when it does not work: a few plain words. */
 function simpleIdle(lane, now = Date.now()) {
-  // Signals change 2: the chat's one status, with its why where it has one; the same status as the pill and the head count.
-  const found = laneStatus(lane)
+  // Signals change 2: the chat's one status, with its why where it has one; the same status as the pill and the head count. B1643: with
+  // its test status in place of its own, as the pill (`shownStatus`).
+  const found = shownStatus(lane)
   if (found === null) return ''
   const label = statusLabel(found, now)
   if (found.status === 'Paused' && Number.isFinite(lane.suspended?.until)) return `${label} until ${clock(lane.suspended.until)}`
@@ -3699,11 +3737,14 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
       const time = heldTime(held, now)
       const isWorking = laneStatus(lane)?.status === 'Working'
       const run = runChipOf(lane)
+      // B1643: a Working row keeps its time; its test status says itself on a quiet line of its own under the task.
+      const shown = shownStatus(lane)
+      const test = isWorking && shown?.isTest === true ? simpleIdle(lane, now) : null
       return {
         name: lane.name, code: held?.id ?? null, task: held === null ? null : held.title, percent: time?.share == null ? null : Math.round(time.share * 100),
         left: held === null || !isWorking ? simpleIdle(lane) : time.main, leftOf: held === null || !isWorking ? '' : time.of, isOverdue: time?.isOverdue === true,
         hover: [held === null ? null : `${held.id} ${held.title}`, ...heldHover(held, now)].filter(Boolean).join('\n'),
-        tone: laneStatus(lane)?.key ?? lane.state, ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}), ...(run === null ? {} : { run }),
+        tone: shown?.key ?? lane.state, ...(isLateStatus(shown) ? { isLate: true } : {}), ...(run === null ? {} : { run }), ...(test === null ? {} : { test }),
       }
     }
     const task = lane.task ?? null
@@ -3719,14 +3760,14 @@ function simpleWorkers(chats = [], counts = {}, now = Date.now(), partners = [],
       task: text,
       percent: hasSteps ? Math.round(Math.max(0, Math.min(1, task.step / task.steps)) * 100) : null,
       left: waitsForPartner ? simpleIdle(lane) : simpleLeft(lane, now) ?? simpleIdle(lane),
-      tone: laneStatus(lane)?.key ?? lane.state,
-      ...(isLateStatus(laneStatus(lane)) ? { isLate: true } : {}),
+      tone: shownStatus(lane)?.key ?? lane.state,
+      ...(isLateStatus(shownStatus(lane)) ? { isLate: true } : {}),
       ...(run === null ? {} : { run }),
     }
   }
   const rows = (chats ?? []).filter(lane => lane.isLeftover !== true).map(rowOf)
   const partner = (partners ?? []).filter(lane => lane !== null && lane !== undefined).map(rowOf)
-  return { busy: `${counts?.working ?? 0} of ${all} busy`, rows, partner }
+  return { busy: `${busyOf(counts)} of ${all} busy`, rows, partner }
 }
 
 /** The Overview's view: the person's choice kept in this browser, Simple unless they chose Details. */
@@ -4128,8 +4169,10 @@ function drawLane(lane, state) {
 
   const who = el('div', 'who')
   const names = el('div', 'who-names')
-  const pill = el('span', `pill is-${found?.key ?? lane.state}${isLateStatus(found) ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
-  if (found !== null) pill.dataset.status = found.status
+  // B1643: the pill shows the test status in place of the lane's own (`shownStatus`); the card's class and all else keep the lane's own.
+  const shown = shownStatus(lane)
+  const pill = el('span', `pill is-${shown?.key ?? lane.state}${isLateStatus(shown) ? ' is-late' : ''}`, lane.isLeftover ? 'Leftover' : laneStateText(lane))
+  if (shown !== null) pill.dataset.status = shown.status
   // Where the status needs words of its own: an asleep chat's process ended and a message wakes it; one that does not run waits
   // until its chat is opened (B315). They are the pill's tooltip, not a second status.
   if (found?.status === 'Asleep') pill.title = `${asleepWords(lane)}. Its process ended; a message through the app wakes it.`
@@ -4137,13 +4180,14 @@ function drawLane(lane, state) {
   names.append(el('h3', '', lane.name), pill)
   // The status's why beside it, in a few plain words (a step, a reason, a time); Unknown carries its in the label; an Asleep lane shows its why only when it has one (C2, the ban).
   // The lead's ruling of 2026-11-11 (B1094 and Q715): a lane parked for the person's recap links its why to that goal's recap.
-  if (found !== null && found.why !== null && found.status !== 'Unknown') {
+  if (found !== null && (shown?.isTest === true ? shown.why !== null : found.why !== null && found.status !== 'Unknown')) {
     // The asset wait (2026-11-11): a lane parked for its pictures (kind asset) links its why to the step's window, where the requests are told.
     const isAsset = (found.status === 'Working' && lane.heldBy === 'asset' && /^#details=B\d+$/.test(lane.assetWork?.link ?? ''))
       || (found.status === 'Paused' && lane.suspended?.by === 'parked' && lane.suspended.kind === 'asset' && /^#details=B\d+$/.test(lane.suspended.link ?? ''))
     const recapLink = found.status === 'Paused' && lane.suspended?.by === 'parked' && lane.suspended.kind === 'recap' && /^#advice\/goals\/G\d+$/.test(lane.suspended.link ?? '') ? lane.suspended.link
       : isAsset ? (found.status === 'Working' ? lane.assetWork.link : lane.suspended.link) : null
-    const why = el(recapLink === null ? 'small' : 'a', recapLink === null ? 'status-why' : `status-why ${isAsset ? 'asset-wait' : 'recap-wait'}`, found.why)
+    // B1643: a test status says its own words beside it ("for its go-live", the wait on a chat), never "background".
+    const why = el(recapLink === null ? 'small' : 'a', recapLink === null ? 'status-why' : `status-why ${isAsset ? 'asset-wait' : 'recap-wait'}`, shown?.isTest === true ? shown.why : found.why)
     if (recapLink !== null) why.href = recapLink
     names.append(why)
   }
@@ -5915,7 +5959,8 @@ function decidedToggleText(view, isOpen) {
 
 /** A lane's one status, with how old it is (chatstatus): the same text in every view. */
 function laneStateText(lane, now = Date.now()) {
-  return statusLabel(laneStatus(lane), now)
+  // B1643: with a worker's test status in place of its own (`shownStatus`).
+  return statusLabel(shownStatus(lane), now)
 }
 // partner-answers:end
 

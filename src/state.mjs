@@ -52,7 +52,8 @@ import { fileDue, leaveLateOf, markOf, rowOf } from './work/leaving.mjs'
 import { atRest } from './hands.mjs'
 export { refineAsk } from './work/askOpen.mjs'
 import { recapsOf } from './work/recap.mjs'
-import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts } from './work/pause.mjs'
+import { afterPause, checkpointOf, hasActedSince, isHolding, pauseAnswer, pauseFacts, runsTurn } from './work/pause.mjs'
+import { runIdsOf, workerRunsOf } from './testQueue.mjs'
 import { AWAY_LINE } from './appAccount.mjs'
 import { lateWaitOf, recapSuspension, waitSuspension, waitsOnOf } from './work/waitsOn.mjs'
 import { isAskedSide, isLimitFull, sideClosesOf, sideFullMarkOf, sideKeepOf, sideKeptOf, sideKeyOf, sideStateOf, sideWordOf } from './work/sideWord.mjs'
@@ -83,7 +84,7 @@ import { givenBackFrom } from './work/holderTimers.mjs'
 import { doneMoveAt, moveOf } from './work/reportLines.mjs'
 import { rethinkTopicsOf } from './work/rethinkTopic.mjs'
 import { rethinkFocusOf } from './work/rethinkFocus.mjs'
-import { STATUSES, countsOf, sinceClock, statusOf } from './chatStatus.mjs'
+import { STATUSES, countsOf, sinceClock, statusOf, testStatusOf } from './chatStatus.mjs'
 import { factsOf, offMsOf } from './work/handoverBoard.mjs'
 import { stoppedOf } from './stopped.mjs'
 import { agentsOf, backgroundOf, heardTimeOf, laneFromReport, laneWithoutReport, modReports } from './chatReport.mjs'
@@ -98,6 +99,15 @@ const HOUR = 60 * MIN
 const ROUND_TYPING_MS = 10 * MIN
 const ROUND_SHOWS_MS = 2 * MIN
 const ASKED = 'Asked you a question in its chat.'
+/**
+ * F166 (chat 1, 2026-12-11): a board copy under test may set the off time in ms by its env (WORKER_BOARD_OFF_AFTER_MS, a time over 0),
+ * below the settings' least minute, as WORKER_BOARD_TICK_MS does the look; a real board never sets it (no config, no land.ps1), so
+ * `offAfterMinutes` stands. Null when not set, or not a finite time over 0 (chat 1's look: 'Infinity' is no time).
+ */
+const OFF_ENV = Number(process.env.WORKER_BOARD_OFF_AFTER_MS)
+export const OFF_AFTER_ENV_MS = Number.isFinite(OFF_ENV) && OFF_ENV > 0 ? OFF_ENV : null
+/** The off time: a report silent this long is "Not running" (offAfterMinutes, 5 unless set), or the board copy's env time. PURE. */
+export const offAfterMsOf = (config, envMs = OFF_AFTER_ENV_MS) => envMs ?? (Number.isFinite(config.offAfterMinutes) ? config.offAfterMinutes : 5) * MIN
 /** A chat's own file that says it works is renewed twice a minute. Older than this, its process is gone. */
 const CUT_OFF_MS = 150_000
 /** A running chat's mod asks the board every few seconds. Not heard from for this long, its process is not running. */
@@ -1927,7 +1937,7 @@ export function buildState(raw, options) {
   return withLinks(raw?.work?.items, () => builtState(raw, options))
 }
 
-function builtState(raw, { lines = [], outbox = [], words = null, refineKept = null, runs = [], board = null, seen = null, aliveAt = null, reports = null, wakes = null, hearing = null, stalls = [], workCalls = null, finishedSeen = {}, taskTimes = [], stability = null, mods = {}, modsLately = null, keptReadings = [], providers = [], planSeen = null, noWorkSeen = null, now, config }) {
+function builtState(raw, { lines = [], outbox = [], words = null, refineKept = null, runs = [], board = null, seen = null, aliveAt = null, reports = null, wakes = null, hearing = null, stalls = [], workCalls = null, finishedSeen = {}, taskTimes = [], stability = null, mods = {}, modsLately = null, keptReadings = [], providers = [], planSeen = null, noWorkSeen = null, testQueue = null, now, config }) {
   // The review of Pause 2: while the person pauses (2026-10-19: pausing only, no longer until running) what waits in
   // the outbox is held until the resume, but the board's own "resume" to the main chat; the page says so (`isHeld`).
   const isPaused = isHolding(raw.work?.pause)
@@ -2066,7 +2076,7 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // its last report (B315's fact). No report: null, and the board reads the chat as before.
   const unknownAfterMs = (Number.isFinite(config.unknownAfterSeconds) ? config.unknownAfterSeconds : 30) * 1000
   // The review of chat-reports (principle 2): a report silent this long is "Not running", never unknown for ever.
-  const offAfterMs = (Number.isFinite(config.offAfterMinutes) ? config.offAfterMinutes : 5) * MIN
+  const offAfterMs = offAfterMsOf(config)
   // B148 kept: a step of its own the chat moved to review or done during its last turn (its Since at or after the board
   // heard that turn start, `busyAt`); none when the board did not hear it start.
   const hasReportedStep = (name, busyAt) => Number.isFinite(busyAt) && itemsOf(raw.work).some(one => one.head.get('Kind') === 'step' && ['review', 'done'].includes(one.head.get('State'))
@@ -2911,6 +2921,19 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
   // B468: and with what it runs at for its step (`effortRun`, effort.mjs), or null; model per step: its model too.
   // An opus step that waits for its worker to run on Opus says so on the lane (`waitsFor`).
   // Signals change 2: and with its one status (`status`, `why`, `since`, `reportAt`, `age`).
+  // B1643: each worker's run of the PC's test queue, from the board's kept read (the option `testQueue`, `{ runs, at }`, server.mjs: read on
+  // a timer of its own, never in a build), matched by the step it holds and the one that step checks (testQueue.mjs `workerRunsOf`). Display only.
+  const testRead = testQueue !== null && typeof testQueue === 'object' && Array.isArray(testQueue.runs) && Number.isFinite(testQueue.at) ? testQueue : null
+  const testRuns = testRead === null || !workOk ? new Map() : workerRunsOf(chats.filter(lane => lane.isLeftover !== true && lane.isMain !== true).map(lane => {
+    const step = holdingOf(raw.work.items, lane.name, prefix)
+    return { name: lane.name, ids: step === undefined ? [] : runIdsOf(step) }
+  }), testRead.runs)
+  /** B1643: the test status a worker's row shows in place of its own (chatStatus.mjs `testStatusOf`), or nothing. */
+  const testStatusFor = (lane, shown) => {
+    const found = testRuns.get(lane.name) ?? null
+    const test = found === null ? null : testStatusOf({ shown, lane, test: { ...found, at: testRead.at }, isTurn: runsTurn(lane), isPersonPause, now })
+    return test === null ? {} : { testStatus: test }
+  }
   const shownChats = chats.map(lane => {
     const run = efforts?.runs.get(lane.name) ?? null
     const waits = run?.waitsFor == null ? [] : [{ kind: 'model', id: run.step, text: run.waitsFor.text, button: null }]
@@ -2930,7 +2953,8 @@ function builtState(raw, { lines = [], outbox = [], words = null, refineKept = n
       runningMs: from => { const since = afterPause(pauseRecord, from); return now - since - offMsOf(gaps, now)(since) },
     })
     const told2 = backgroundNoNews === null ? lane : { ...lane, backgroundNoNews }
-    return { ...told2, flags: [...flagsOf(lane.name), ...waits, ...told, ...back], effortRun: run, modRun, handover, heldAsk: heldAskOfLane(lane), ...statusFor(told2, { handover, modRun }) }
+    const shown = statusFor(told2, { handover, modRun })
+    return { ...told2, flags: [...flagsOf(lane.name), ...waits, ...told, ...back], effortRun: run, modRun, handover, heldAsk: heldAskOfLane(lane), ...shown, ...(lane.isLeftover === true ? {} : testStatusFor(told2, shown)) }
   })
   // Autopilot (2026-10-31): the open asks routed to the main chat or to a goal's recap (the recap card counts the second).
   // B1270 (F34): `inRecap` marks one whose step a row of the goal's recap names, waiting for its verdict: it is judged there, so its

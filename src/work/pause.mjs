@@ -175,9 +175,10 @@ const showsWork = lane => isInTurn(lane) || hasBackground(lane)
  * its transcript shows a turn open behind a "suspended" that may be stale (`isTurnOpen`). A lane whose process is not running,
  * or that was cut off, runs none. In doubt it may run. Resume all asks the opposite (`hasStarted`): in doubt it has not
  * started. B1612: it goes by how the lane is now, never by a turn that ended since the pause (a chat idle at the press ends
- * none); background work is no turn (`backgroundKindOf`).
+ * none); background work is no turn (`backgroundKindOf`). B1643: the worker rows' test status reads it too (a run that waits shows only
+ * once the turn ended), shared, never copied.
  */
-const runsTurn = lane => {
+export const runsTurn = lane => {
   if (isStill(lane)) return false
   // The review of chat-reports: a chat whose reports stopped is not known to run a turn; one the board cannot read is.
   return isInTurn(lane) || (lane.state === 'unknown' && (lane.report ?? null) === null) || lane.isTurnOpen === true
