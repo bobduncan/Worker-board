@@ -14,6 +14,7 @@ import { dirname, join, relative } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
+import { startEnv } from '../src/keeper.mjs'
 import * as helper from '../src/startedDirectly.mjs'
 import * as queue from '../tools/one-at-a-time.mjs'
 
@@ -315,13 +316,13 @@ const until = async (ready, ms, what) => {
   for (const end = Date.now() + ms; Date.now() < end; await new Promise(done => setTimeout(done, 200))) if (await ready()) return
   assert.fail(what)
 }
-const stopDemo = (port, folder = board) => spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--stop', '--demo', '--port', String(port)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 90000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+const stopDemo = (port, folder = board) => spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--stop', '--demo', '--port', String(port)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 90000, env: { ...startEnv(process.env), WORKER_BOARD_HOME: home } })
 
 for (const [how, folder] of [['by its full path from another folder (the app\'s Run pane)', board], ['through a folder link', boardLink]]) {
   test(`start-board.mjs ${how} starts the board; land.ps1's restart brings it back; --stop ends it`, { timeout: 240000, skip: process.platform !== 'win32' && 'the keeper starts through WMI' }, async t => {
     const port = await freePort()
     t.after(() => stopDemo(port))
-    const started = spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 180000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+    const started = spawnSync(process.execPath, [join(folder, 'start-board.mjs'), '--demo', '--port', String(port), '--owner', String(process.pid)], { cwd: scratch, encoding: 'utf8', windowsHide: true, timeout: 180000, env: { ...startEnv(process.env), WORKER_BOARD_HOME: home } })
     assert.equal(started.status, 0, `${started.stdout}${started.stderr}`)
     assert.match(started.stdout, new RegExp(`^The worker board runs: http://127\\.0\\.0\\.1:${port}/ \\(process \\d+`))
     const first = await page(port)
@@ -361,7 +362,7 @@ if (process.env.WORKER_BOARD_CHILD === '1') {
   mkdirSync(dirname(log), { recursive: true })
   writeFileSync(log, '')
   const keeper = spawnSync(process.execPath, ['--import', pathToFileURL(held).href, join(boardLink, 'server.mjs'), '--log', '--demo', '--port', '1', '--owner', String(process.pid)],
-    { cwd: board, encoding: 'utf8', windowsHide: true, timeout: 90000, env: cleanEnv({ WORKER_BOARD_HOME: home }) })
+    { cwd: board, encoding: 'utf8', windowsHide: true, timeout: 90000, env: { ...startEnv(process.env), WORKER_BOARD_HOME: home } })
   const said = readFileSync(log, 'utf8')
   assert.equal(keeper.status, 1, `${keeper.stdout}${keeper.stderr}${said}`)
   assert.match(said, /^server\.mjs: cannot tell whether it was started itself, so nothing was started: EBUSY: held a moment$/m)
