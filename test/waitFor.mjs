@@ -1,7 +1,8 @@
 // B1905: the integration tests' wait for something that will happen, in place of a fixed wait: it ends as soon as the thing is
 // there, and fails after the time the fixed wait took. It looks at once, then after 0.1 s, the gap doubling to at most 1 s.
 // A wait that proves something does NOT happen stays fixed (a poll would pass at once): test/fixedWaits.test.mjs holds that rule.
-// It uses nothing but its own words, so a page script can carry it as text (test/pauseTruthPicture.mjs).
+// `waitFor` uses nothing but its own words, so a page script can carry it as text (test/pauseTruthPicture.mjs); the pass wait below is for tests of a board copy only.
+import assert from 'node:assert/strict'
 
 /** What `check` answers once it is truthy; throws `Not within N s: <what>` when it was not by `within` ms (one last look then). */
 export async function waitFor(check, what, within) {
@@ -38,7 +39,8 @@ export async function waitForPass(read, marks, within) {
         return seen !== null && seen.okRun > mark.started
       }, `a run of the loop ${mark.loop} that began after the mark ended ok`, within)
     } catch (error) {
-      throw new Error(`${error.message} (runs begun ${seen?.started ?? 'none'}, at the mark ${mark.started}; ended ${seen?.ended ?? 'none'}; last error: ${seen?.lastError ?? 'none'})`, { cause: error })
+      // An assertion, so a mutant that breaks the pass (a state without it, a run never counted) is caught by it, not by a typing error.
+      assert.fail(`${error.message} (runs begun ${seen?.started ?? 'none'}, at the mark ${mark.started}; ended ${seen?.ended ?? 'none'}; last error: ${seen?.lastError ?? 'none'})`)
     }
   }
 }

@@ -141,6 +141,9 @@ test('the week at 98: B738 goes to nobody, Worker 4 hears nothing, and Workers 2
   const seen = await state()
   assert.deepEqual(seen.readyList.ready.map(one => one.id), ['B738'])
   assert.equal(seen.reconciled.handOutHeld, true)
+  // B1907: the state shows the look's runs: the one the test waited for ended ok, and no run is counted ended before it began.
+  const looks = seen.loops.passes.look
+  assert.ok(looks.okRun > looked[0].started && looks.ended <= looks.started, JSON.stringify(looks))
 })
 
 /** Handed out as always: B738 goes to Worker 4 and nobody is told to stop. */
