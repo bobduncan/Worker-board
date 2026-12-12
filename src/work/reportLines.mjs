@@ -150,6 +150,14 @@ export function roundOf(line) {
 export const isRoundWritten = line => roundOf(line)?.why === null
 
 /**
+ * B1885 (B1687's remark 2): how many rounds a step's History says were written or made ready ("refined, round N", "refined is ready",
+ * `isRoundWritten`), its lines with or without their "- ". The person's Refine word keeps this count (say.mjs `refineCheck`,
+ * `roundsBefore`), and its line says "Done: refined" only once there are more (waitLine.mjs `refineDone`): an ask that opens, is
+ * answered or withdrawn, and an answer to the refine's own question change the block's key, never this count.
+ */
+export const roundsWrittenOf = history => (Array.isArray(history) ? history : []).filter(line => isRoundWritten(`- ${String(line).replace(/^[-*]\s+/, '')}`)).length
+
+/**
  * B1714: whether a History line's words are exactly `words`, or `words` and then ": " and more (the board's own line with its detail,
  * "check run again by the board: failed: ..."), by `writer` when one is given ("server"): never words that only start so ("<words> and
  * then ...") or quote them further on.

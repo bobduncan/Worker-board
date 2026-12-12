@@ -63,6 +63,7 @@ import { TRIES, passesBySelf } from './work/passing.mjs'
 import { JUDGE_LONGEST_MS } from './work/judgeWord.mjs'
 import { afterPause, isHolding } from './work/pause.mjs'
 import { isBlockWritten } from './work/refineWait.mjs'
+import { roundsWrittenOf } from './work/reportLines.mjs'
 import { fixesOf } from './work/resultCheck.mjs'
 import { madeAtMs } from './work/qaTask.mjs'
 
@@ -558,9 +559,14 @@ export function sweepDone(word, sweep) {
  * Wave 2, place 1, a refine (Send answers, Refine again, Ask for pictures): the step's refine written after the word, as the
  * state's own refine ask reads it (refineWait.mjs `isBlockWritten`: the round the word asked for, or the block's key changed
  * since the word, or its stamp at or after the word's minute). `step` the state's backlog step. `{ at, words }` or null.
+ * B1885 (B1687's remark 2, B1659's review 4 and 8): a word that kept the count of rounds written (`roundsBefore`, say.mjs) is done only
+ * once the step's History says more rounds were written or made ready (reportLines.mjs `roundsWrittenOf`): the block's key also
+ * changes with the asks under the step and with an answer to the refine's own question, and the first "Done" seen is kept (`doneAt`).
+ * A word without the count (from before this change) is judged as before. Failing would look like: "Done: refined" with no round written.
  */
 export function refineDone(word, step) {
   if (step === undefined || step === null || step.refined === undefined || step.refined === null || !isBlockWritten(step.refined, word)) return null
+  if (Number.isInteger(word.roundsBefore) && roundsWrittenOf(step.item?.history) <= word.roundsBefore) return null
   const written = refinedAt(step.refined)
   return { at: isTime(written) ? Math.max(written, minuteOf(word.at)) : null, words: 'refined', link: null }
 }

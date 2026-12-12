@@ -1076,3 +1076,75 @@ test('B1885: a "took the advice" line from before the round ends no wait; a send
   const board = [1, 2, 3].map(n => ({ command: 'refine', about: 'B9', board: true, at: Date.parse('2026-11-30T09:00') + n * 20 * MIN, state: 'delivered', takenAt: 1 }))
   assert.notEqual(refineStop(step, board), null, 'still stopped after Autopilot\'s advice')
 })
+
+// B1885 (B1687's remark 2; B1659's review 4 and 8): the person's own Refine says "Done: refined" only once a round was written or made
+// ready after their word, by the count of those lines in the step's History that the word keeps (`roundsBefore`). The block's key also
+// changes with an ask that opens, is answered or withdrawn, and with an answer to the refine's own question. What failing looks like:
+// "Done: refined" on the person's Refine line with no new "refined, round N" or "refined is ready" line after their click.
+const { refineDone } = await import('../src/waitLine.mjs')
+const DONE_CASES = {
+  'an ask opens': [false, async (g, id) => { await g.ask('Lead', id) }],
+  'an ask opens and is withdrawn': [false, async (g, id) => { const ask = await g.ask('Lead', id); await g.do('Lead', { action: 'withdraw', id: ask, why: 'not needed' }) }],
+  'an ask opens and is answered': [false, async (g, id) => { const ask = await g.ask('Lead', id); await g.do('person', { action: 'answer', id: ask, text: 'B Thick' }) }],
+  'a question of the refine itself is answered': [false, async (g, id, q) => { await g.do('person', { action: 'answer', id: q, text: 'yes' }) }],
+  'refined makes the open round ready': [true, async (g, id) => { await g.ready(id) }],
+  'a new round is written': [true, async (g, id) => { await g.open(id) }],
+}
+/** A ready step with an open round (or one whose question waits), then the person's Refine through the real check: the step's id, its question, the word. */
+async function personsRefine(g, name) {
+  const id = await g.make()
+  let q = null
+  if (name.startsWith('a question')) {
+    await g.do('Advisor', { action: 'refine', id, summary: 'The gate?', size: '1 h', questions: ['Thin or thick glass? Advised: yes, thick'] })
+    q = newestAsk((await g.read()).items, id)
+  } else if (!name.startsWith('a new round')) await g.open(id)
+  g.pass(10 * MIN)
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  assert.equal(said.ok, true, said.why)
+  return { id, q, word: { ...said.message, id: 'w-mine', at: g.now, state: 'delivered', deliveredAt: g.now } }
+}
+/** The board's saving pass: the first "Done" it sees is kept on the word (`doneAt`), as the server keeps it. */
+const savingPass = async (g, word, id) => {
+  const done = refineDone(word, await g.step(id))
+  if (done !== null && word.doneAt === undefined) word.doneAt = done.at
+  return done
+}
+for (const [name, [isDone, act]] of Object.entries(DONE_CASES)) {
+  for (const saving of [false, true]) {
+    test(`B1885: the person's Refine, then ${name}${saving ? ', with a saving pass in between' : ''}: ${isDone ? 'Done' : 'not done'}`, () => garden(async g => {
+      const { id, q, word } = await personsRefine(g, name)
+      assert.equal(Number.isInteger(word.roundsBefore), true, 'the word keeps the count')
+      if (saving) assert.equal(await savingPass(g, word, id), null, 'nothing new yet')
+      g.pass(2 * MIN)
+      await act(g, id, q)
+      if (saving) await savingPass(g, word, id)
+      assert.equal(refineDone(word, await g.step(id))?.words ?? 'not done', isDone ? 'refined' : 'not done')
+      assert.equal(word.doneAt !== undefined, saving && isDone, 'kept only once a round was written')
+    }))
+  }
+}
+
+test('B1885: refine and refined in the click\'s own minute count only when written after it; a copy of the word keeps the count', () => garden(async g => {
+  const id = await g.make()
+  toSecond(g, 10)
+  await g.open(id)
+  g.pass(20 * SEC)
+  const said = checkSay({ to: 'Advisor', command: 'refine', step: id }, await g.state(), g.now)
+  const word = { ...said.message, id: 'w-mine', at: g.now, state: 'delivered' }
+  assert.equal(refineDone(word, await g.step(id)), null, 'the round written before the click, in its minute, is none of it')
+  // A Send again or a retry copies the word's fields (store.mjs addCopies, retryFailed): the count goes with it.
+  const { id: _old, ...rest } = word
+  const copy = { ...rest, id: 'w-copy', state: 'waiting' }
+  g.pass(20 * SEC)
+  await g.ready(id)
+  for (const one of [word, copy]) assert.equal(refineDone(one, await g.step(id))?.words, 'refined', `${one.id}: made ready after the click, in its minute`)
+}))
+
+test('B1885: a word from before this change (no count) is judged as before: the block\'s key decides', () => garden(async g => {
+  const { id, word } = await personsRefine(g, 'an ask opens')
+  const { roundsBefore, ...old } = word
+  g.pass(2 * MIN)
+  await g.ask('Lead', id)
+  assert.equal(refineDone(old, await g.step(id))?.words, 'refined', 'as before: the key changed')
+  assert.equal(refineDone(word, await g.step(id)), null)
+}))
