@@ -2675,7 +2675,7 @@ test('B1885: a dropped step\'s note to Main whose maker throws: the answer is a 
     // A note's id claim fails with a fault that is no clash (EACCES): nextId throws.
     const real = await import('node:fs/promises')
     store.ctx.fs = { ...real, writeFile: async (path, ...rest) => { if (/[\\/]N\d+\.claim$/.test(String(path))) throw Object.assign(new Error('denied'), { code: 'EACCES' }); return real.writeFile(path, ...rest) } }
-    const answer = await store.server({ action: 'line-landed', id, merged: hex(7), at: clock.now })
+    const answer = await store.server({ action: 'line-landed', id, merged: hex(7), at: clock.now }).catch(error => ({ ok: false, status: 'threw', why: String(error) }))
     assert.deepEqual([answer.ok, answer.status], [false, 503], answer.why)
     assert.match(answer.why, /note of its landing could not be made/)
     delete store.ctx.fs

@@ -1256,3 +1256,15 @@ test('B1885: the sweep writes the mark, and a board restart reads it: still no t
     assert.equal(isWrittenDrop(again), true)
   })
 })
+
+// B1885 (chat 1's review, 1): refineGate.mjs reads TOOK_ADVICE from reportLines.mjs, never autopilot.mjs: that import closed refineGate →
+// autopilot → recapRound → stepStatus → refineGate, and an entry that loads recapRound or stepStatus first threw at autopilot.mjs's top level.
+test('B1885: every module of that circle loads first in a fresh process', async () => {
+  const { spawnSync } = await import('node:child_process')
+  const root = new URL('..', import.meta.url)
+  for (const file of ['src/recapRound.mjs', 'src/stepStatus.mjs', 'src/refineGate.mjs', 'src/work/autopilot.mjs']) {
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')))
+    const run = spawnSync(process.execPath, ['--input-type=module', '-e', `await import(${JSON.stringify(new URL(file, root).href)})`], { encoding: 'utf8', windowsHide: true, env, timeout: 60_000 })
+    assert.equal(run.status, 0, `${file} first: ${run.stderr.split('\n').find(line => /Error/.test(line)) ?? run.stderr.slice(0, 300)}`)
+  }
+})

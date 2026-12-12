@@ -113,7 +113,7 @@ test('refine-again: held after the word: a Waits for written after the word arri
   assert.deepEqual(refines({ now: at(30), items: items(held) }), [], 'no ask again')
   assert.deepEqual(refines({ now: at(120), items: items(held), outbox: [refineWord('B712'), ...asks('refine-again', 'B712')] }), [], 'no note to the person after three asks')
   // A step with no hold, and one whose Waits for is cleared ("-"), are still asked again.
-  for (const free of [step('B712', 'new'), step('B712', 'new', { 'Waits for': '-' })]) {
+  for (const free of [step('B712', 'new'), step('B712', 'new', { 'Waits for': '-' }), step('B712', 'new', { 'Waits for': '   ' })]) {
     assert.notEqual(refineWaitOf(items(free), free, [refineWord('B712')]), null)
     assert.equal(refines({ now: at(30), items: items(free) }).length, 1)
   }

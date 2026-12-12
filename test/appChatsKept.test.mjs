@@ -382,7 +382,9 @@ test('B1885 (chat 1\'s review, 2): the first start after the name changed reads 
   const keep = join(folder, board.appChatsKeptName())
   await look(board, dir, keep)
   assert.equal(board.appChatReads(), 0, 'not cold')
-  assert.equal(JSON.parse(await readFile(keep, 'utf8')).parse, board.PARSE_VERSION, 'saved under the new name at its first look')
+  const saved = await readFile(keep, 'utf8').catch(() => null)
+  assert.notEqual(saved, null, 'saved under the new name at its first look')
+  assert.equal(JSON.parse(saved).parse, board.PARSE_VERSION)
   // The next start reads the new one.
   const next = await start()
   await look(next, dir, keep)
