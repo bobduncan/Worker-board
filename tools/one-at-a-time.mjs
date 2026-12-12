@@ -1531,7 +1531,7 @@ export async function runOneAtATime({
         const strips = switchOn('HEAVY_RUN_STRIP_FENCE', env) && env.HEAVY_RUN_HELD !== '1'
         const plain = Object.fromEntries(Object.entries(kept).filter(([name]) => !isGitPlace(name) && !(strips && FENCE_ENV.includes(name))))
         // S5: the fence's priority; a run under another keeps the one it was born with (an idle fence is never lifted).
-        // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's switches file) an unfenced run of its own starts its command at below normal, so the
+        // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's switches file) an unfenced run (also one under another run) starts its command at below normal, so the
         // person's programs go first; the board leaves it at its own priority (its tools/test.mjs lowers its node --test).
         const priority = fence.fenced ? fence.priority : switchOn('HEAVY_RUN_LOW_START', env) ? 'BelowNormal' : null
         child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
