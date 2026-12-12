@@ -200,7 +200,7 @@ test('B1864: a second board process whose start files are held names the holder\
   await until(async () => JSON.parse(await readFile(join(one.project, '.claude', 'board.json'), 'utf8').catch(() => '{}')).url === `http://127.0.0.1:${one.second}`, 'the second runs the loops', 60_000)
   const toMain = async () => foldOutbox(await readFile(one.file('outbox.jsonl'), 'utf8')).filter(word => word.to === 'Main' && /could not read its messages/.test(word.text ?? ''))
   await until(async () => (await toMain()).length > 0, "Main's line once it runs the loops", 40_000)
-  await wait(3000)
+  await wait(3000) // real time on purpose: the board's own looks go on, and Main may get no second line
   assert.equal((await toMain()).length, 1)
   assert.match((await toMain())[0].text, /wakes\.json, EBUSY/)
   assert.equal((await b.say()).status, 200, 'a write goes now')
@@ -233,19 +233,19 @@ test('B1864: the owed read of a board process without the loops writes nothing: 
   const b = await pageOf(one.port)
   assert.deepEqual(await b.unread(), START_FILES)
   // Held: it tries on each look, and each file stays owed with its code.
-  await wait(3000)
+  await wait(3000) // real time on purpose: the board's own looks try again, and each held file must stay owed
   assert.deepEqual(await b.unread(), START_FILES, 'a file still held stays owed')
   const before = { ...await folderOf(one.data), ...startBytes }
   await held.free()
   await until(async () => (await b.unread()).join() === TORN_FILES.join(), 'the owed read paid by its look, but for the torn files', 20_000)
   // A few more looks: still nothing written, nothing moved aside, and the torn files stay owed.
-  await wait(4000)
+  await wait(4000) // real time on purpose: the board's own looks go on, and nothing may be written or moved
   assert.deepEqual(await folderOf(one.data), before, 'no file of the data folder changed, none came or went')
   assert.deepEqual(await b.unread(), TORN_FILES, 'the torn files stay owed')
   // The other board writes them whole: the next look reads them, and still writes nothing.
   for (const name of TORN_FILES) await writeFile(one.file(name), whole[name])
   await until(async () => (await b.unread()).length === 0, 'the files read once whole', 20_000)
-  await wait(3000)
+  await wait(3000) // real time on purpose: the board's own looks go on, and still nothing may be written
   assert.deepEqual(await folderOf(one.data), { ...before, ...Object.fromEntries(TORN_FILES.map(name => [name, Buffer.from(whole[name]).toString('base64')])) }, 'still nothing written')
   // It still names the holder, not its own read.
   assert.match((await b.say()).text, /Another board process of this project runs the loops: do this on its page, http:\/\/127\.0\.0\.1:1\//)

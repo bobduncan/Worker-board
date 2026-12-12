@@ -16,6 +16,7 @@
     "test/stepStatus.test.mjs",
     "test/partnerJob.test.mjs",
     "test/work/failedWorkLine.test.mjs",
-    "test/sleepBound.test.mjs"
+    "test/sleepBound.test.mjs",
+    "test/fixedWaits.test.mjs"
   ]
 }

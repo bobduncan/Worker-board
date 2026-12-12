@@ -141,7 +141,7 @@ async function boardAt(t, { week = 10, fiveHour = 10, steps, fast = true }) {
 async function stopWords(outbox, command, count) {
   const words = async () => (await outbox()).filter(one => one.command === command)
   await until(async () => (await words()).length >= count, `${count} words of ${command}`)
-  await new Promise(done => setTimeout(done, 6000))
+  await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own passes go on, and nothing may be said twice or to anyone else
   return (await words()).map(one => one.to).sort()
 }
 

@@ -205,7 +205,7 @@ describe('clear after each step on a running board', { concurrency: 2 }, () => {
     const settle = async () => {
       for (let last = -1, end = Date.now() + 60_000; Date.now() < end;) {
         assert.equal(await typedAs({ chat: 'Main', session: 'main-id', typed: [] }), 200)
-        await new Promise(done => setTimeout(done, 1_500))
+        await new Promise(done => setTimeout(done, 1_500)) // real time on purpose: a quiet stretch with no read anew is what it looks for
         const now = await rebuilt()
         if (now === last) return now
         last = now

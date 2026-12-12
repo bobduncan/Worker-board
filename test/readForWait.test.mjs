@@ -82,7 +82,7 @@ test('B1655: the wait also waits for a field that comes in a later write', async
 
 test('B1707: a later write whose rename takes 4 s is waited for too: no limit by the clock', async t => {
   const file = await oldJournal(t)
-  const slow = { ...real, rename: async (...args) => { await new Promise(done => setTimeout(done, 4000)); return rename(...args) } }
+  const slow = { ...real, rename: async (...args) => { await new Promise(done => setTimeout(done, 4000)); return rename(...args) } } // real time on purpose: the rename itself takes this long, which is the case under test
   assert.ok(await waitForWrite(isEmpty(file), () => writeUnflushed(file, emptyJournal, slow)) > 3)
 })
 
