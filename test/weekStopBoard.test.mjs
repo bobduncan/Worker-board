@@ -144,6 +144,7 @@ test('the week at 98: B738 goes to nobody, Worker 4 hears nothing, and Workers 2
   // B1907: the state shows the look's runs: the one the test waited for ended ok, and no run is counted ended before it began.
   const looks = seen.loops.passes.look
   assert.ok(looks.okRun > looked[0].started && looks.ended <= looks.started, JSON.stringify(looks))
+  assert.equal(typeof seen.loops.since, 'number', 'the state names its process (a restart is told by it)')
 })
 
 /** Handed out as always: B738 goes to Worker 4 and nobody is told to stop. */
