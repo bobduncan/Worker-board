@@ -1006,8 +1006,9 @@ test('B1806, the real case of 2026-12-06: a pieces job that gave way three times
   assert.match(run.err, new RegExp(`${label} keeps this turn: it gave way to a gate 3 times in a row without keeping a piece`))
   const gate = start(lock, 'gate', quick, { HEAVY_RUN_FIRST: '1' })
   await seenWithin(() => new RegExp(`${label} asks its pieces job to give way to a gate in its kept turn`).test(run.err), () => `the ask (${seen(run, job)})`, 40000)
-  await pause(500)
+  await pause(1500) // real time on purpose: six looks of the cut (every 250 ms) pass, far inside its bound (60 s); no cut may come
   assert.doesNotMatch(gate.err, /gate runs now/, 'in its kept turn the gate waits for the running piece')
+  assert.doesNotMatch(run.err, new RegExp(`${label} stops its pieces job`), 'nor is the piece cut before the bound')
   job.release('p1')
   await seenWithin(() => /gate runs now/.test(gate.err), () => `the gate taking the slot (${seen(run, job)})`, 40000)
   const then = job.lines()
