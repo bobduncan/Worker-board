@@ -136,7 +136,7 @@ describe('on running boards, at once', { concurrency: true }, () => {
     assert.equal((await readFile(g.map, 'utf8')).split('Evaluation asked: ').length - 1, 1)
     assert.equal((await g.outbox()).filter(one => one.command === 'evaluate').length, 1)
     await g.start()
-    await wait(3_000) // real time on purpose: the board's own passes (every 1 s) after the restart must ask nothing more
+    await wait(3_000) // real time on purpose: the restarted board's delivery pass (the refresh, 5 s at the least here; its look is a minute) is no shorter than this wait: a pass wait would be slower (B1907)
     assert.equal((await g.outbox()).filter(one => one.command === 'evaluate').length, 1, 'nothing more after the restart')
     const second = await g.restart()
     assert.deepEqual(second.lines.map(line => line.trim()), ['Restart: nothing was open.'])

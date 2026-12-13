@@ -2667,7 +2667,10 @@ step on "check pending" for good.
   `<project>/.claude/board-errors.log` (UTC time, the loop, the error's first line); at 1 MB the file moves to
   `board-errors.log.1`. Not for the demo.
 - **The page**: one note on top while a loop fails ("Delivery failing since 23:10 (EBUSY …); also …"); nothing else
-  changes. The state carries `loops: { failing, line }`.
+  changes. The state carries `loops: { failing, line, passes, since }` (`since`: the process's start, so a wait tells a restart; `passes` is read at each answer, never from the cached build). B1907: `passes` (src/loops.mjs) is read by the tests only, the page shows nothing of it: per loop
+  `{ started, ended, okRun, lastOk, lastError }`. `started` counts a run when it BEGINS (`runs += 1` before its function), so it never says that a run
+  has ended; `okRun` is the number of the newest run that ended ok (a run that ends late never lowers it). The reconcile pass is counted the
+  same way (`loops.pass`, which leaves its health to its own succeeded and failed); the check of a step (`check:<id>`, one loop per step) is left out.
 - **A stuck check**: the reconciler asks the server-only action `recheck-stuck` (skipping the checks that run now):
   a step in review whose last check line is "check pending" from more than 2 minutes ago is checked again, with the
   History line "check run again: it stood on check pending for more than 2 minutes"; at most 3 times per report or "check
@@ -7204,6 +7207,9 @@ do: no work action, no mod change, no Codex run of its own.
   environment, else on Windows the user variable) and `GET /v1/user/subscription` (no credits) takes it within 10 s: why "works"
   with the plan (free: "for testing only") and the credits left, "ElevenLabs refused the key", "ElevenLabs did not answer", or
   "No ElevenLabs key". The key goes only to api.elevenlabs.io and is in no why, state or error; making sounds is part 2.
+  B1927: `work asset` of kind `sound effect` takes an optional `seconds` (a number, kept on the request); a provider with a range
+  (`elevenlabs`: `SECONDS_RANGE`, the one place it stands) refuses one outside it with a 400 and sends it as `duration_seconds`;
+  a provider with none keeps it and says it sets no length. A change of the tool's fields needs a mod release (0.49.0) before chats see it.
   `index.mjs` holds the known providers by name, `providerFor(settings, kind)` and `checkProviders(settings, tools)`,
   which answers `[{ kind, provider, mode, ok, why }]` in the order visual, music, sound effect. Part 2's
   `provide(request, tools)` has its place in the same face; it is not built.
@@ -12085,7 +12091,20 @@ only showed in the full gate's result after the slot's wait and the whole run.
 - **B1905 (2026-12-11):** test/fixedWaits.test.mjs is on the list too: it reads every test file as text and refuses a fixed wait over 1 s in the
   integration tests unless its line says `// real time on purpose: <why>` (nothing must happen, or the board's own timer). A wait for something
   that will happen is a poll instead (test/waitFor.mjs: at once, then after 0.1 s, doubling to 1 s, failing at the old time). The files
-  B1905 left alone sit in its `KNOWN` list, which may only shrink. Its header says what a read of text cannot see.
+  B1905 left alone sat in its `KNOWN` list, which may only shrink.
+  Its header says what a read of text cannot see.
+- **B1907 (2026-12-12): the pass wait.** A wait that proves something does NOT happen (no word twice, nothing handed out) is only sure once a
+  whole pass of the board that would have done it has run AFTER the test acted. `markPass(read, ...loops)` before the test acts and
+  `waitForPass(read, marks, within)` after it (test/waitFor.mjs, beside `waitFor`, which it is built on; `stateReader(base)` reads a board
+  copy's state) wait until a run of each loop that BEGAN after the mark has ended ok: `loops.passes` of the state, by run numbers and never by
+  clock (the test's and the board's clocks may differ). A run already going at the mark read old data and never counts, also when runs overlap;
+  a failed run never counts; the timeout names the loop, its counts and its last error. The counts are the board process's: a mark holds the process (`since`), and after a restart any ok run of the new process counts. The loop is the one that does the thing: `look` (the
+  board's tick, `WORKER_BOARD_TICK_MS`), `reconcile` (delivery and hand-out, every refresh of 5 s at the least), `opener` (the wake pass, F166's
+  `WORKER_BOARD_OPEN_CHECK_MS`), `landed-waits`, `app-account`. A wait converts only when its loop passes sooner than the fixed wait took (the
+  real-time cases of B1577 and the cases of the board's own 30 s and 60 s passes keep theirs). A board process without the loops (the second
+  of two) counts a look as ok but a reconcile pass as not: wait for its look only. The 13 files that had a marked wait of the board's own
+  pass use it; the others keep their marker with its reason (a timer or a state read that no loop counts, the queue tool, a pass
+  slower than the wait). The guard's `KNOWN` list is empty.
 
 ## Ticket order: a waiting run is never out of sight (2026-11-30, chat 4, chat 1's word and review)
 
@@ -13420,7 +13439,10 @@ test/cpuStartIdle.test.mjs (F24b inside a fence, by WMI's route).
 A go-live's main run gives its files min(12, the fence's threads) slots. Some files hold a slot a minute or two while they mostly wait on a
 real board's clock. Those a measurement found sleep-bound run in K extra slots of their own beside the CPU slots. Every file still runs, none
 is shortened, and each pool keeps the longest-first order. (Chat 1's review round of 2026-12-07: .claude/plans/review-sleep-pool-2026-12-07.md.)
-- **The list** (test/sleep-bound.json): written only by `tools/sleepBound.mjs measure`, which runs alone in the queue as a `measure-` job.
+- **The list** (the main checkout's data/sleep-bound.json since F169 (c), 2026-12-12: a measurement of this PC, never in git; a trial copy
+  reads its own data folder): written only by `tools/sleepBound.mjs measure [--list <file>]`, which runs alone in the queue as a `measure-` job.
+  For one release the repo's test/sleep-bound.json is read when the data folder has none (src/sleepPool.mjs listTextOf, one reader for the
+  gate, the measurement and the daily start); the gate's line then has no ` in data`.
   It measures the strict set: the brief's rule re-run on the newest 60 landed gates at the start (75% or more of a file's time does not grow
   with the gate's load; its 90th percentile at most 1.25 x its 10th), not a fixed list. `measure` with no names measures that set; a named
   file outside it is refused. For each it reads the whole PC's busy CPU (os.cpus(): boards, git, PowerShell and Defender alike) over the
@@ -13452,14 +13474,37 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   `ℹ sleep pool ended at S s, CPU pool at C s`, and after the file times, in every ordered main run, pool or none, `sleep pool: CPU files at
   1.00x their median` (over the newest 10 landed gates; `(over 1.15 while the sleep pool ran)` only with a pool, so the gates without one
   are the baseline).
-- **Getting back in** always takes a new measurement. **Not in it:** the broad set; K to 0 by itself after slow gates; the daily run
-  measuring stale entries (the brief's proposal: for chat 1 to decide).
+- **Getting back in** always takes a new measurement. **The daily measurement** (F169 (c), tools/sleepDaily.mjs; chat 1's conditions and
+  review of 2026-12-12) takes it: once a day, after a landing, land.ps1 (Start-SleepDaily, the main checkout's copy at the landed head) starts
+  it and says `sleep pool: measuring <files> after this go-live, alone on a quiet PC (its log: …)` or why none (started today already; one
+  still runs; nothing is due; the job could not be started); the go-live waits for nothing. The job is made by WMI (keeperStart's route,
+  F157), hidden: it holds no handle of the go-live's, so a chat that pipes land.ps1's output gets its end at once. Its state names its pid
+  and time; it counts as running only while that pid's process was made then (a pid given out again is not it). Due (src/sleepPool.mjs
+  dueFiles, the stale rule staleOf shared with the plan): of today's strict set the files of 20 s or more with no entry, a changed one or one
+  over its band, and of the files measured but not pooled those with new content or a stale band; the longest first, at most 6. The job
+  waits in the queue as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (alone, on a quiet PC), holding nothing; its turn sweeps what a
+  stopped turn left, makes a worktree detached at main's head in tempRoot (never the live folder; the packages linked), measures one file
+  at a time (`done (exit N): <file>`), and removes the worktree on every way out: what was started in it stopped first (tools/test.mjs
+  stopInside), then tools/remove-task-folder.mjs (the link first, never --force). A turn stopped from outside leaves its folder; the next
+  turn, or the next start while no job of its own runs, sweeps it (only this board's sleep-daily-* worktrees in tempRoot). After a give-way
+  to a gate the job stops its queue process and waits again with the files not yet measured, from a new place: its turn is never kept, so
+  a gate never waits for it. No turn in 20 h: its files roll to the next day; the whole job ends by 22 h. Its log and state:
+  data/sleep-daily.log, data/sleep-daily.json. On for the PC's own go-live; under -Config only with `"sleepDaily": true`.
+- **The list** (data/sleep-bound.json, outside git; the repo's test/sleep-bound.json for one release when it is missing or fails its check,
+  and the line says so): `entries` the pooled files, `notPooled` the files measured but not pooled (busy, failed, short, no band, noisy),
+  each with its day and hash, so they are not measured again every day. Written whole (a new file moved into place). A named file that
+  left the strict set by the job's turn is dropped and said; the rest are measured. The strict set reads only the newest 60 landed gates'
+  logs (the start runs inside the landing lock).
+  **Not in it:** the broad set; K to 0 by itself after slow gates.
 
 Failing looks like: a gate with two `ℹ tests` lines, two failing-test recaps or an ERR_INTERNAL_ASSERTION of the spec reporter; a file
 missing from the file times; a sleep pool in a Low or unfenced gate; a listed file in the sleep pool after its content changed or once over
 its band. Tests: test/sleepPool.test.mjs (the plan, the merge through the real spec reporter, a real two-pool run, the words, one pool
 against two on the same made-up files, the measurement's pieces), test/goliveFiles.test.mjs (the real gate with a one-entry list),
-test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs.
+test/sleepBound.test.mjs (the list's guard), test/orderedRun.test.mjs, test/testOrder.test.mjs, test/sleepDaily.test.mjs (the daily
+measurement: due, start through WMI with a piped PowerShell caller, its queue run and job, the real queue with gates that never wait, its
+turn's worktree on success and failure, the sweep, a job stopped while it waits and a turn stopped mid-measurement), test/landScriptFull.test.mjs
+(land.ps1's start).
 
 ## Small remarks, batch 6 (B1720)
 

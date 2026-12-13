@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -125,7 +126,9 @@ async function backgroundBoard(t, { fast }) {
     await stop(first)
     await run(started, board, env)
   }
-  return { told, ask, again }
+  // B1907: the state as the running board gives it; a restart makes a new token, so each read asks the page for it anew.
+  const read = () => stateReader(`http://127.0.0.1:${port}`)()
+  return { told, ask, again, read }
 }
 
 const LINE = 'B720 is reported; your background work still runs: stop it or wait for it, then end your turn'
@@ -141,11 +144,12 @@ describe('the line to a worker whose background work runs on after its report', 
 
   test('a worker that reports and ends its turn with background work running is told once; one with nothing running, or a dropped step, is not', { timeout: 300_000 }, async t => {
     // B1555: the reconciler every 5 s (not the 30 s default) and the look every second; each wait below covers one more pass.
-    const { told, ask, again } = await backgroundBoard(t, { fast: true })
+    const { told, ask, again, read } = await backgroundBoard(t, { fast: true })
     await ask()
     await until(async () => { await ask(); return (await told()).length > 0 }, 'the line to Worker 1 in the outbox')
     // The same pass looked at the other two: they get none. Then wait for further passes: still one.
-    await new Promise(done => setTimeout(done, 6000))
+    // B1907: one whole reconciler pass (every 5 s here), which sends the line, that began after the first line stood: still one.
+    await waitForPass(read, await markPass(read, 'reconcile'), 60_000)
     const [line, ...more] = await told()
     assert.deepEqual(more, [])
     assert.equal(line.to, 'Worker 1')
@@ -154,7 +158,8 @@ describe('the line to a worker whose background work runs on after its report', 
     // The board starts anew: the same report is not told again.
     await again()
     await ask()
-    await new Promise(done => setTimeout(done, 6000))
+    // B1907: one whole reconciler pass of the board started anew that began after the report was heard again: the same report is not told again.
+    await waitForPass(read, await markPass(read, 'reconcile'), 60_000)
     assert.equal((await told()).length, 1)
   })
 })

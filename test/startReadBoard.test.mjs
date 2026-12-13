@@ -18,6 +18,7 @@ import { foldOutbox } from '../src/store.mjs'
 import { emptyWakes, textOfWakes } from '../src/wake.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -232,7 +233,7 @@ test('B1721: a board that starts while its messages and start files are held wai
   const toMain = async () => foldOutbox(await readFile(outbox, 'utf8')).filter(one => one.to === 'Main' && /could not read its messages/.test(one.text ?? ''))
   await until(async () => (await toMain()).length > 0, 'Main\'s one line', 30_000)
   // A few looks later: still one line, and it says how long it took and to tell chat 1.
-  await wait(5000) // real time on purpose: the board's own looks go on, and Main may get no second line
+  await waitForPass(state, await markPass(state, 'look'), 30_000) // B1907: one whole look (every second here) that began after Main's line: Main may get no second line
   const lines = await toMain()
   assert.equal(lines.length, 1, 'Main got exactly one line')
   assert.match(lines[0].text, /outbox\.jsonl, EBUSY/)
@@ -283,7 +284,7 @@ test('B1721 round 2: a board without the loops pays the owed read by its look, a
   clearInterval(beating)
   other.kill()
   await until(async () => (await toMain()).length > 0, "Main's line once it runs the loops", 40_000)
-  await wait(4000) // real time on purpose: the board's own looks go on, and Main may get no second line
+  await waitForPass(state, await markPass(state, 'look'), 30_000) // B1907: one whole look (every second here) that began after Main's line: Main may get no second line
   assert.equal((await toMain()).length, 1)
   assert.match((await toMain())[0].text, /outbox\.jsonl, EBUSY/)
 })
@@ -394,7 +395,7 @@ test('B1862: the keeper starts the board anew while its messages are held: the n
   await until(async () => (await state()).board.unread.length === 0, 'every file read by the next board', 30_000)
   const toMain = async () => foldOutbox(await readFile(one.outbox, 'utf8')).filter(word => word.to === 'Main' && /could not read its messages/.test(word.text ?? ''))
   await until(async () => (await toMain()).length > 0, "Main's line", 30_000)
-  await wait(5000) // real time on purpose: the board's own looks go on, and Main may get no second line
+  await waitForPass(state, await markPass(state, 'look'), 30_000) // B1907: one whole look (every second here) that began after Main's line: Main may get no second line
   assert.equal((await toMain()).length, 1, 'Main got exactly one line for both boards')
   // The gap line once, from when the board last ran (an hour ago): neither board wrote one before it could read.
   const gaps = (await linesOf(one.history)).filter(line => line.gap === true)

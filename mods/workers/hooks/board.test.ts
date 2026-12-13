@@ -512,6 +512,13 @@ describe('Model per step: a step\'s model with the work tool', () => {
   })
 })
 
+describe('B1927: the asset action takes seconds for a sound effect', () => {
+  test('seconds is a field the mod forwards to the board', () => {
+    expect(WORK_FIELDS.includes('seconds')).toBe(true)
+    expect(workFieldsOf({ action: 'asset', kind: 'sound effect', text: 'x', seconds: 3.5 }).seconds).toBe(3.5)
+  })
+})
+
 describe('Partner answers: the partner answers a routed ask for the person, or hands it to them', () => {
   test('partner-answer and escalate are actions of the tool, after rename, with id, text and why', () => {
     const at = WORK_ACTIONS.indexOf('rename')
@@ -651,7 +658,7 @@ describe('2026-10-28: the board names this chat by its session id', () => {
   test('the route, and the version the plugin states', () => {
     expect(WHOAMI_PATH).toBe('/api/bridge/whoami')
     // 0.27.3: the work tool says "goal definition" and takes definition-draft (this branch carried 0.27.1, the main branch is at 0.27.2).
-    expect(MOD_VERSION).toBe('0.48.0')
+    expect(MOD_VERSION).toBe('0.49.0')
   })
 
   test('the answer: a name, the role the board gives it and the session its card is filed under', () => {

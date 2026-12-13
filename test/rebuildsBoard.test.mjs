@@ -129,12 +129,12 @@ describe('B978: what forces a rebuild of the state', { concurrency: true }, () =
     // The main chat runs and is free; the board has settled when its rebuilds stop for a refresh.
     assert.equal((await board.bridge('report', { chat: 'Lead', session: 'lead-id', report: { state: 'idle', since: NOW - 2 * MIN, seq: 1, run: 1 } })).status, 200)
     await board.state()
-    await pause(6_000)
+    await pause(6_000) // real time on purpose: the state's own refresh timer (its rebuilds are counted in the read log, no loop pass) must settle
     await board.state()
     const settled = (await board.rebuilt()).length
 
     // Two refreshes with Autopilot on and nothing to ask the main chat: each pass looks, changes nothing, and the state stands.
-    await pause(12_000)
+    await pause(12_000) // real time on purpose: two refreshes of the state's own timer (counted in the read log, no loop pass) with nothing to rebuild
     assert.equal((await board.rebuilt()).length, settled, 'an Autopilot pass that changed nothing threw the state away')
 
     // A pass that sends the main chat its word does reset it: the next read rebuilds after the word (an hour's cache otherwise).
@@ -168,7 +168,7 @@ describe('B978: what forces a rebuild of the state', { concurrency: true }, () =
       const now = await count()
       if (now === last) break
       last = now
-      await pause(1_500)
+      await pause(1_500) // real time on purpose: a quiet stretch with no rebuild of the state (counted in the read log, no loop pass)
     }
 
     // A named session asks again and again: the board answers from the state it keeps.

@@ -4486,7 +4486,7 @@ const WORK_TOOL = {
     + '"words" ("id" B<n>, "text", "where"): the main chat puts the person\'s words, said in its chat, on a step as a point of '
     + 'its "Your words" ("text" their words as said, "where" what they answered and when), so every later try is checked against them. '
     + '"asset" ("kind" visual, music or sound effect, "text" what it should show or sound like, "pictures", "of" your step, '
-    + '"follows" the earlier A<n> for its next iteration): the board makes the asset with the provider the person chose and '
+    + '"follows" the earlier A<n> for its next iteration, "seconds" how long a sound effect should be): the board makes the asset with the provider the person chose and '
     + 'answers at once with its id and place in line; you get "asset A<n> ready: <folder>" (or failed, with why). Never run '
     + 'Codex, Suno, ElevenLabs or another image, music or sound tool yourself. A library request answers its folder: pick a '
     + 'sound there and name it with "asset", "id" A<n> and "picked" (its path in that folder).',
@@ -4547,6 +4547,7 @@ const WORK_TOOL = {
       next: { type: 'string', description: 'step: the checkpoint\'s next action, in one line.' },
       priority: { type: 'string', enum: ['fix'], description: 'new: "fix" marks the step a fix for the worker board (the main chat, the partner): it goes first on the board\'s list.' },
       follows: { type: 'string', description: 'asset: the earlier request (A12) this is the next iteration of, of the same kind.' },
+      seconds: { type: 'number', description: 'asset: how long a sound effect should be, in seconds (optional; sound effect only; the provider says its range).' },
       picked: { type: 'string', description: 'asset, with "id" A<n>: the sound you picked in the library folder the request answered, as a path in it.' },
       where: { type: 'string', description: 'words: what the person answered and when, or where they said it ("answer to your question on the crater, 2026-10-31 10:12"), so their words keep their meaning.' },
     },

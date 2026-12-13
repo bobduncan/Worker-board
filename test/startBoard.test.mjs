@@ -422,7 +422,7 @@ test('F10, re-check item 2: a keeper that loses the port race (another keeper\'s
   }
   while (!ended && lost && await keepers() !== '0') await new Promise(done => setTimeout(done, 200))
   // Two seconds past the keeper's end: every look the script begins from then on sees its keeper gone first (it checks that, then looks).
-  await new Promise(done => setTimeout(done, 2000))
+  await new Promise(done => setTimeout(done, 2000)) // real time on purpose: two seconds past the keeper's end by the clock: the script's own look, no loop of the board
   writeFileSync(flag, '')
   const { status, stdout, stderr } = await said
   assert.ok(lost, `the keeper lost the race: its board's "Port ${port} is in use" line (the script ended first: ${stdout} ${stderr})`)

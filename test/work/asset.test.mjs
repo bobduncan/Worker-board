@@ -124,3 +124,30 @@ test('asset: a provider that cannot be asked fails the request at once, with why
   assert.equal((await workApi({ chat: 'Digger', action: 'asset', kind: 'visual', text: 'x' }, { ...ctx, assets: undefined })).status, 409)
   assert.equal((await workApi({ chat: 'Digger', action: 'asset', kind: 'visual', text: 'x' }, { ...ctx, assets: { ...ctx.assets, providerOf: () => null } })).status, 409)
 })
+
+test('B1927 asset: seconds is kept on a sound effect request, refused for another kind, a non-number or outside the provider\'s range', async t => {
+  const { as, assetsDir } = await garden(t, { visual: 'codex', music: 'person-suno', 'sound effect': 'elevenlabs' })
+  const digger = as('Digger')
+  const made = await digger({ kind: 'sound effect', text: 'a door creaks', seconds: 3.5 })
+  assert.equal(made.ok, true, made.why)
+  assert.equal((await readAsset(assetsDir, 'A1')).seconds, 3.5)
+  assert.equal((await digger({ kind: 'sound effect', text: 'x' })).ok, true)
+  assert.equal((await readAsset(assetsDir, 'A2')).seconds, null)
+  // Another request that follows the first takes seconds only when given again.
+  assert.equal((await digger({ kind: 'sound effect', text: 'x', follows: 'A1' })).ok, true)
+  assert.equal((await readAsset(assetsDir, 'A3')).seconds, null)
+  assert.equal((await digger({ kind: 'visual', text: 'x', seconds: 3 })).why, '"seconds" is for a sound effect, not visual.')
+  for (const bad of ['3', Number.NaN, Infinity]) assert.equal((await digger({ kind: 'sound effect', text: 'x', seconds: bad })).why, '"seconds" is a number: how long the sound should be.')
+  for (const out of [0.4, 31, -1]) assert.match((await digger({ kind: 'sound effect', text: 'x', seconds: out })).why, /^ElevenLabs makes a sound of 0\.5 to 30 seconds/)
+  assert.equal((await digger({ kind: 'sound effect', text: 'x', seconds: 0.5 })).ok, true)
+  assert.equal((await digger({ kind: 'sound effect', text: 'x', seconds: 30 })).ok, true)
+  assert.equal(await readAsset(assetsDir, 'A6'), null, 'refused requests are not kept: A4 is the 0.5, A5 the 30')
+})
+
+test('B1927 asset: a provider with no range keeps seconds on the request and says it does not set a length', async t => {
+  const { as, assetsDir } = await garden(t)
+  const done = await as('Digger')({ kind: 'sound effect', text: 'a door creaks', seconds: 3 })
+  assert.equal(done.ok, true, done.why)
+  assert.match(done.result.text, /does not set a length: the 3 seconds stay on the request only/)
+  assert.equal((await readAsset(assetsDir, 'A1')).seconds, 3)
+})
