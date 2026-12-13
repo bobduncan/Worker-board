@@ -17,7 +17,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { landingRestarts, lockHolder } from '../src/landing.mjs'
+import { landingRestartsOnce, lockHolder } from '../src/landing.mjs'
 import { parseStop } from '../src/boardSelf.mjs'
 import { boardsFile, readBoards } from '../src/ports.mjs'
 import { keepersOf, listNodeProcesses, startKeeper, logLine } from '../src/keeperStart.mjs'
@@ -119,7 +119,7 @@ export async function watchOnce({
       const started = await readStarted(dir)
       const decided = watchDecision({
         // F39, review 7: a landing lock counts only while that landing restarts the boards itself (its 'land' phase, its process runs).
-        answers: false, keepers: keepersOf(listed.processes, dir, board.port), lockAgeMs: landingRestarts(lock, { staleMs: Infinity }) ? lock.ageMs : null, stop,
+        answers: false, keepers: keepersOf(listed.processes, dir, board.port), lockAgeMs: landingRestartsOnce(lock, { staleMs: Infinity }) ? lock.ageMs : null, stop,
         startedAt: Number.isFinite(started?.at) ? started.at : null, bootAt: listed.logonAt ?? listed.bootAt ?? null, now, record: record.boards[dir],
       })
       record.boards[dir] = decided.record

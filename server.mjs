@@ -143,7 +143,7 @@ import { leavePass, leaveUndo } from './src/work/leavePass.mjs'
 import { isHeldForLink, linkGoneNames, wordLanesOf } from './src/modGone.mjs'
 import { CARRY_BY_MODEL, COURIER, NO_HANDS_MS, isCarriedWord, isSendThatWent, noHandsOf, carryPaused, closeWay, mainCoversResume, PROBE_JOB, PROBE_LINE, canCarry, carriedChats, freeChatOf, carrierOf, carryCloses, carryTurnBegan, carryWord, carryingOf, courierAlive, courierSends, dueEntry, dueOf, isCarryWord, isSendRefusal, handRefused, keepHandWent, noteHandRefused, noteHandRefusedAlone, noteHandSent, noteSendLifted, noteSendRefused, probeDue, sendsRefusedOf } from './src/wakeCarry.mjs'
 import { AGAIN_BY, FREE_KINDS, WAITS_KEEP_MS, lastGoodWaits, splitSeen, stuckTalksOf, waitsOf } from './src/waitLine.mjs'
-import { goLiveNow, landingRestarts, lockHolder, lockPidOf, pidRuns, STALE_LOCK_MS } from './src/landing.mjs'
+import { goLiveNow, landingRestarts, landingRuns, lockHolder, lockPidOf, STALE_LOCK_MS } from './src/landing.mjs'
 import { startDailySteps } from './src/goliveDailySteps.mjs'
 import { gitCall, goliveRunner, LINE_EVERY_MS, lineApply, lineReads, modeLevel } from './src/goliveRunner.mjs'
 import { awakeRecordOf, lineFileOf } from './src/work/goliveLine.mjs'
@@ -3444,14 +3444,16 @@ async function main(args) {
       paused: reads.paused,
       level: () => modeLevel({ modeFile: modeFileOf(), fallback: () => cpu?.view().level ?? 'full' }),
       lockBusy: () => {
+        // F170, review P2: the board's one rule (src/landing.mjs landingRuns): fresh, and its pid runs the process that took the lock.
         const holder = lockHolder(lockFile, clock())
-        if (holder === null || holder.ageMs >= STALE_LOCK_MS || (Number.isInteger(holder.pid) && !pidRuns(holder.pid))) return null
+        if (!landingRuns(holder)) return null
         return `${holder.by} lands ${holder.branch}`
       },
       // Chat 1's core review of the combo: the pid that holds the landing lock now (null for none): a landing counts as running only while
       // its own process also holds the lock, so a pid another program got after a restart never leaves the line on 'landing'.
       // Review 9: the same rule as lockBusy: a lock not refreshed for STALE_LOCK_MS is nobody's, so a dead landing's pid, reused by another
-      // program after a restart, never counts as a running landing.
+      // program after a restart, never counts as a running landing. F170, review P2: nor one whose pid runs another process than the lock's
+      // (its start time; landing.mjs lockPidOf through holderRuns, the board's kept reads).
       lockPid: () => lockPidOf(lockHolder(lockFile, clock())),
       // Chat 1's small check, 2, and its read of the one-fact head, 2: the lock as it is (a landing without its pid on the item is found by
       // the lock's -By, goliveRunner.mjs `lockPidFor`, by the same age rule).

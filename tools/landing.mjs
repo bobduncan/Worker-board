@@ -226,14 +226,16 @@ export function command(name, args) {
     const by = need(given, 'by')
     const branch = need(given, 'branch')
     const pid = Number(need(given, 'pid'))
-    // F170: the holder's start time goes in the lock beside its pid (land.ps1 names its own pid, this program's parent, so the OS's is
-    // read; this program's own from node's uptime). One that cannot be read is left out: the lock then counts by the pid alone.
-    const read = pid === process.pid ? { state: 'started', ms: ownStart() } : processStart(pid)
-    const started = read.state === 'started' ? read.ms : null
-    // F39: --check-pid (land.ps1 gives it): a lock whose landing process is gone is broken at once. F170: so is one whose pid runs
-    // another process now (its start time is not the lock's).
+    // F39: --check-pid (land.ps1 gives it): the pid is a real landing's. A lock whose landing process is gone is broken at once; F170: so is
+    // one whose pid runs another process now (its start time is not the lock's). And the holder's start time goes in the lock beside its pid
+    // (land.ps1 names its own pid, this program's parent, so the OS's is read; this program's own from node's uptime); one that cannot be
+    // read is left out, and the lock then counts by the pid alone. Without the flag nothing is read (a caller of before F39, the tests).
     const check = given['check-pid'] === 'yes'
-    const took = takeLock(need(given, 'file'), { by, branch, pid, started, staleMs, runs: check ? pidRuns : null, startOf: check ? processStart : null })
+    const own = !check ? null : pid === process.pid ? { state: 'started', ms: ownStart() } : processStart(pid)
+    const started = own?.state === 'started' ? own.ms : null
+    // Review P6: a holder with this very pid was read just now.
+    const startOf = (holderPid, options) => (holderPid === pid ? own : processStart(holderPid, options))
+    const took = takeLock(need(given, 'file'), { by, branch, pid, started, staleMs, runs: check ? pidRuns : null, startOf: check ? startOf : null })
     say(took.ok ? { ok: true, by, branch, pid, at: took.token.at, broke: took.broke } : { ok: false, why: took.why })
     return took.ok ? 0 : 1
   }
