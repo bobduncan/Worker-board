@@ -299,7 +299,7 @@ export const REQUEST_HEADER = 'X-Work-Request'
  * chat that runs an older Workers mod than the one installed. The same as `version` in .claude-plugin/plugin.json.
  */
 export const MOD_HEADER = 'X-Workers-Mod'
-export const MOD_VERSION = '0.48.0'
+export const MOD_VERSION = '0.49.0'
 /** The longest text typed for the board: its own limit for an answer, with room for the request's name around it. */
 export const MOST_CHARS = 3000
 
@@ -762,6 +762,8 @@ export const WORK_FIELDS = ['action', 'id', 'branch', 'step', 'steps', 'names', 
   'fix',
   // 0.29.0: an asset request's earlier iteration (A<n>) and a library pick (a path in the library folder).
   'follows', 'picked',
+  // 0.49.0 (B1927): how long a sound effect should be, in seconds.
+  'seconds',
   // 0.39.0, P3 (the go-live line): the head a worker pushed and chat 1's go on `line`; the item to put another in front of on `line-move`.
   'head', 'go', 'before']
 

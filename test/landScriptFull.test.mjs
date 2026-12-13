@@ -1488,6 +1488,35 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assert.equal(readFileSync(join(target, 'keep.txt'), 'utf8'), 'the files behind a junction must survive the sweep')
     assert.equal(world.worktrees(), 1)
   })
+
+  // F169 (c): the sleep pool's daily measurement. A made-up tools/sleepDaily.mjs in main writes what it was given and answers as the real
+  // start does. Mutants: the start before the fast-forward (main's copy is the old one), the setting on by default under -Config.
+  test('F169 (c): after a landing the main checkout\'s sleepDaily start is called with the board, its data and the temp folder, and its line is said and kept in the gate log; under -Config only with "sleepDaily": true', LONG, async t => {
+    const world = await makeWorld(t)
+    // Outside the world's temp folder, which its teardown finds empty.
+    const box = mkdtempSync(join(tmpdir(), 'sleep-start-'))
+    t.after(() => rmSync(box, { recursive: true, force: true }))
+    const said = join(box, 'sleep-start.json')
+    const answer = (words) => `import { writeFileSync } from 'node:fs'\nwriteFileSync(${JSON.stringify(said)}, JSON.stringify(process.argv.slice(2)))\nconsole.log(JSON.stringify(${JSON.stringify(words)}))\n`
+    world.mainHas({ 'tools/sleepDaily.mjs': answer({ started: false, why: 'the old copy' }) })
+    await world.boards()
+    // Off by default under -Config: not called.
+    world.branch('quiet')
+    const off = await world.land('quiet')
+    assert.equal(off.status, 0, off.out)
+    assert.equal(existsSync(said), false, 'not called without "sleepDaily": true')
+    assert.doesNotMatch(off.out, /^sleep pool: /m)
+    // On: main's copy at the landed head (the branch brings the new answer) is called once, after the landing.
+    world.config({ sleepDaily: true })
+    world.branch('measure', { 'tools/sleepDaily.mjs': answer({ started: true, files: ['test/a.test.mjs', 'test/b.test.mjs'], pid: 7, log: 'the log' }) })
+    const on = await world.land('measure')
+    assert.equal(on.status, 0, on.out)
+    assert.deepEqual(JSON.parse(readFileSync(said, 'utf8')), ['start', '--board', world.main, '--data', world.data, '--temp', world.tmp])
+    const line = 'sleep pool: measuring test/a.test.mjs, test/b.test.mjs after this go-live, alone on a quiet PC (its log: the log)'
+    assert.ok(lines(on.out).includes(line), on.out)
+    assert.ok(lines(on.out).indexOf(line) > lines(on.out).findIndex(one => one.startsWith('landed: measure')), 'after the landing')
+    assert.ok(readFileSync(world.landings().at(-1).gateLog, 'utf8').includes(line), 'kept in the gate log')
+  })
 })
 
 // B1773 (its core review). Mutants: every started child killed; every board of data/pid.txt killed.

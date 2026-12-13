@@ -728,7 +728,7 @@ test('P4, today\'s real case (chat 1, 2026-11-27): a yield run keeps the slot wh
   // b1568-m2 of today: an ordinary run whose ticket came 35 minutes before the gate, so the queue's order serves it first.
   const check = start(lock, 'b1568-m2', note('check'), { HEAVY_RUN_CAME_AT: String(Date.now() - 35 * 60_000) })
   await until(() => /waiting for yield:p4-mutants/.test(check.err), 'the ordinary run waiting')
-  await pause(1500)
+  await pause(1500) // real time on purpose: the queue tool has no loop to count: no run of another kind may take the slot while only an ordinary run waits
   assert.doesNotMatch(run.err, /gives way/, 'no give-way while only an ordinary run waits')
   const gate = start(lock, 'test', note('gate'), { HEAVY_RUN_FIRST: '1' })
   await until(() => /gives way to a gate/.test(run.err), 'the give-way, with an ordinary run ahead of the gate')
@@ -1343,7 +1343,7 @@ test('chat 1\'s follow-up, the real case of the gap: with the holder at the gate
   writeFileSync(free, '')
   assert.equal((await gate.done).code, 0)
   // The gap: land.ps1 reads the verdict and writes the rerun's ticket 0.4-4 s later.
-  await pause(1500)
+  await pause(1500) // real time on purpose: the queue tool has no loop to count: land.ps1's gap of 0.4-4 s, in which nobody may take the slot
   assert.equal(existsSync(order), false, 'nobody took the slot in the gap')
   const rerun = start(lock, 'rerun', note('rerun'), { HEAVY_RUN_FIRST: '1', HEAVY_RUN_CAME_AT: String(launched) })
   assert.equal((await rerun.done).code, 0, rerun.err)

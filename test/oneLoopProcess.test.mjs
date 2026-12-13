@@ -18,6 +18,7 @@ import { createBoard } from '../server.mjs'
 import { foldOutbox } from '../src/store.mjs'
 import { migrateBacklog } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -203,7 +204,12 @@ test('two board processes on one project: each line goes out once, and the other
   assert.equal(loopLines.length, 1, `one start line about the loops: ${other.out()}`)
   assert.ok(START_LINES.includes(loopLines[0]), `the start line is one of the two: ${loopLines[0]}`)
   // Everything the loops do has had its turns in both processes by now (the reconciler's refresh is 5 s).
-  await wait(11_000) // real time on purpose: the board's own passes (every 5 s) in both processes, and nothing may go out twice
+  // B1907: one whole look and delivery pass of the holder, and one whole look of the other (it only reads: its delivery pass ends early), that began after the first words went out.
+  const holds = stateReader(`http://127.0.0.1:${holder.port}`)
+  const reads = stateReader(`http://127.0.0.1:${otherPort}`)
+  const marked = [await markPass(holds, 'look', 'reconcile'), await markPass(reads, 'look')]
+  await waitForPass(holds, marked[0], 60_000)
+  await waitForPass(reads, marked[1], 60_000)
   assert.equal((await sent(isRound)).length, 1, 'the round went out once')
   assert.equal((await sent(isLineOf('B13'))).length, 1, 'the line of B13 went out once')
   assert.equal((await sent(isRefineOf('B14'))).length, 1, 'the refine of B14 went out once')
@@ -243,7 +249,9 @@ test('two board processes on one project: each line goes out once, and the other
   // Its own first look (once a minute): it writes when it last ran.
   await until(async () => ((await readJsonForWait(join(board, 'data', 'alive.json')))?.at ?? 0) > endedAt, 'the first look of the one that took over', 40_000)
   await until(async () => (await sent(isRefineOf('B16'))).length > 0, 'the refine of B16', 10_000)
-  await wait(6_000) // real time on purpose: the board's own passes go on, and no line or refine may be sent again
+  // B1907: one whole look and delivery pass of the one that took over, that began after the refine of B16 went out: no line or refine may be sent again.
+  const took = stateReader(`http://127.0.0.1:${otherPort}`)
+  await waitForPass(took, await markPass(took, 'look', 'reconcile'), 60_000)
   assert.equal((await sent(isLineOf('B15'))).length, 1, 'the line of B15 went out once')
   assert.equal((await sent(isLineOf('B14'))).length, 0, 'no line of B14: its worker gets it in its hand-over')
   assert.equal((await sent(isLineOf('B13'))).length, 1, 'the line of B13 was not sent again')

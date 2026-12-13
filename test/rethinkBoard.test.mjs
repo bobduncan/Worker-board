@@ -18,6 +18,7 @@ import { answer, typed } from '../fixtures/lines.mjs'
 import { parseItem } from '../src/work/item.mjs'
 import { stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -116,6 +117,7 @@ test('a rethink on a topic with a step in progress: the stop goes the Stop butto
   assert.ok(token, 'the served page carries the token')
   const asPerson = (path, body) => fetch(`${base}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Token': token, Origin: base }, body: JSON.stringify(body) })
     .then(async reply => ({ status: reply.status, body: await reply.json().catch(() => null) }))
+  const read = stateReader(base)
   const call = (path, body) => fetch(`${base}/api/bridge/${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Board-Key': key, 'X-Workers-Mod': MOD }, body: JSON.stringify(body) })
     .then(async reply => ({ status: reply.status, body: reply.ok ? await reply.json() : await reply.text() }))
   const outbox = async () => (await readFile(join(board, 'data', 'outbox.jsonl'), 'utf8').catch(() => '')).split('\n').filter(Boolean).map(text => JSON.parse(text))
@@ -169,7 +171,8 @@ test('a rethink on a topic with a step in progress: the stop goes the Stop butto
   const second = await call('work', { action: 'turn-ended', chat: 'Worker 2', session: 'worker-2-id', since: Date.now() - 5 * MIN })
   assert.equal(second.status, 200, JSON.stringify(second.body))
   assert.ok(!['B1', 'B14'].includes(second.body.handover?.envelope?.step ?? null), 'a held task is not handed out')
-  await pause(3_000) // real time on purpose: the board's own ticks (every 1 s) go on, and no held task may be handed out
+  // B1907: one whole look (the board's tick, every 1 s) that began after the second worker's call: no held task may be handed out.
+  await waitForPass(read, await markPass(read, 'look'), 30_000)
   assert.deepEqual([await head('B14', 'Owner'), await head('B14', 'State'), await head('B1', 'State')], [null, 'refined', 'refined'])
 
   // The evaluation runs on the goal; a second rethink of it sends the words as "more" and holds the same steps again.
@@ -182,7 +185,7 @@ test('a rethink on a topic with a step in progress: the stop goes the Stop butto
   await until(async () => (await outbox()).some(one => one.command === 'evaluate' && /More from the person: "and the rail is too thin"/.test(one.text)), 'the more-word to the partner')
 
   // The board's tick does not free them while the evaluation runs.
-  await pause(3_000) // real time on purpose: the board's own ticks (every 1 s) must not free the held tasks
+  await waitForPass(read, await markPass(read, 'look'), 30_000) // B1907: one whole look (the tick) that began after the more-word: it must not free the held tasks
   assert.match(await head('B14', 'Waits for'), mark)
 
   // The end: the partner's marked how-draft. The next free worker is handed B14 as any ready task, and the partner is told in one line.
@@ -201,6 +204,6 @@ test('a rethink on a topic with a step in progress: the stop goes the Stop butto
     return ['B1', 'B14'].includes(given)
   }, 'a task of the topic handed out after the rethink ended')
   // Ticks after the end free nothing again and tell the partner once.
-  await pause(4_000) // real time on purpose: the board's own ticks after the end must tell the partner no second time
+  await waitForPass(read, await markPass(read, 'look'), 30_000) // B1907: one whole look (the tick) that began after the hand-out: it must tell the partner no second time
   assert.equal((await outbox()).filter(one => one.to === 'Advisor' && one.command === 'work' && /now free/.test(one.text)).length, 1)
 })

@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url'
 import { answer, typed } from '../fixtures/lines.mjs'
 import { migrateBacklog, stamp } from '../src/work/migrate.mjs'
 import { writeStore } from '../src/work/store.mjs'
+import { markPass, stateReader, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -111,7 +112,9 @@ test('a landing of its own branch ends its wait for the go to land and words its
   const step = () => readFile(join(work, 'B1236.md'), 'utf8')
   const first = await run(started, board, env)
   await until(async () => (await told()).length > 0, 'the landed word to Worker 1 in the outbox')
-  await new Promise(done => setTimeout(done, 6000)) // real time on purpose: the board's own delivery pass (every 5 s) runs again, and no second word may come
+  // B1907: one whole run of the landed-waits loop (in the delivery pass, every 5 s) that began after the word stood: no second word may come.
+  const read = stateReader(`http://127.0.0.1:${port}`)
+  await waitForPass(read, await markPass(read, 'landed-waits'), 60_000)
   const [word, ...more] = await told()
   assert.deepEqual(more, [])
   assert.equal(word.to, 'Worker 1')
@@ -125,7 +128,9 @@ test('a landing of its own branch ends its wait for the go to land and words its
   // The board starts anew and reads landings.jsonl again: no second clear, no second word.
   await stop(first)
   await run(started, board, env)
-  await new Promise(done => setTimeout(done, 8000)) // real time on purpose: the restarted board's delivery pass (every 5 s) must send no second word
+  // B1907: the restarted board's own landed-waits run (one that began after this mark) must send no second word.
+  const again = stateReader(`http://127.0.0.1:${port}`)
+  await waitForPass(again, await markPass(again, 'landed-waits'), 60_000)
   assert.equal((await told()).length, 1)
   assert.equal((await step()).match(/ server: landed /g)?.length, 1)
 })

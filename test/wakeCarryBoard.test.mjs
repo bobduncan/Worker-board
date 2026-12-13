@@ -191,7 +191,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
     const heartbeat = setInterval(() => void json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'idle', since: NOW - 2 * MIN, seq: ++seq, run: 1 } }).catch(() => {}), 10_000)
     t.after(() => clearInterval(heartbeat))
     // The board's state has read Main's report (it runs) before the courier calls.
-    await new Promise(done => setTimeout(done, 3000))
+    await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the board has read Main's report: a state read, no loop pass
     await json('/api/bridge/wakes-due', {})
     // B1568: the word comes at a wake pass after the courier's call. The pass 10 s after the start came before the call on a slow start,
     // and under load a check can end without its pass (its state read past the bound): the page's Check button, pressed again until the
@@ -310,7 +310,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
           await claim('Worker 1')
           lane = await worker2()
           if (lane.wake.final === true) break
-          await new Promise(done => setTimeout(done, 2000))
+          await new Promise(done => setTimeout(done, 2000)) // real time on purpose: a poll gap between claims
         }
         assert.deepEqual([lane.wake.state, lane.wake.final], ['failed', true], JSON.stringify(lane.wake))
         assert.match(JSON.stringify(await state()), /could not wake Worker 2: the message did not go \([^)]*by Worker 1: the app no longer lets the board's code send to a chat\); the app did not start it/)
@@ -332,7 +332,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         }, 'the hand gets the wake word')
         assert.equal(jobs[0].chat, 'Worker 2')
         // Without the refusal the board writes no word for a model: the hands carry the wakes.
-        await new Promise(done => setTimeout(done, 3000))
+        await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the opener loop (the wake pass) comes at 10 s and then every 60 s on this board, no seam in this case: a pass wait would be slower
         assert.deepEqual((await free.words()).filter(one => one.command === 'wake-carry'), [])
       })
 
@@ -399,7 +399,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         await json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'idle', since: Date.now(), seq: 3, run: 1 } })
         const idle = await json('/api/bridge/take', { chat: 'Main', session: 'main-id' })
         assert.deepEqual((idle.messages ?? []).filter(one => one.id === word.id).map(one => one.text), [word.text])
-        await new Promise(done => setTimeout(done, 1500))
+        await new Promise(done => setTimeout(done, 1500)) // real time on purpose: the opener loop comes at 2 s and then every 60 s here (FIRST_ONLY): a pass wait would be slower
         assert.equal((await record()).wakes['Worker 2'].at(-1).attempts.find(one => one.jobId === word.id).sentAt, null, 'not at the take')
         // Its turn on the word: sent.
         await json('/api/bridge/report', { chat: 'Main', session: 'main-id', report: { state: 'busy', since: Date.now(), seq: 4, run: 1, word: word.id, turn: Date.now() } })
@@ -432,14 +432,14 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         assert.ok(['Main', 'Worker 1'].includes(carried[0].to), carried[0].to)
         assert.deepEqual([carried[0].about, carried[0].session, carried[0].forModel], ['Worker 2', 'local_w2', true])
         assert.deepEqual((await claim()).filter(job => job.chat === 'Worker 2'), [], 'no hand job beside it')
-        await new Promise(done => setTimeout(done, 3000))
+        await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the opener loop (the wake pass) comes at 10 s and then every 60 s on this board, no seam in this case: a pass wait would be slower
         assert.equal((await words()).filter(one => one.command === 'wake-carry').length, 1, 'never a second word for the spell')
       })
 
       test('the same case without the refusal: no carry word, the next hand gets the message job', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000001', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
         const { claim, words } = await boardWith(t, { refused: false, lines: [answerWord] })
-        await new Promise(done => setTimeout(done, 4000))
+        await new Promise(done => setTimeout(done, 4000)) // real time on purpose: the opener loop (the wake pass) comes at 10 s and then every 60 s on this board, no seam in this case: a pass wait would be slower
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry'), [])
         let jobs = []
         await until(async () => {
@@ -467,7 +467,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
       test('landing 1, the real case: Worker 2 asleep with an answer waiting, the hands\' sends refused, free chats but A off: no word until the courier calls; then ONE word for it, sent at its hand-off, credited when Worker 2 reports first', { timeout: 240_000 }, async t => {
         const answerWord = { id: 'answer000000003', at: NOW - MIN, to: 'Worker 2', ask: 'chat:Worker 2', step: null, title: null, version: null, verdict: null, text: 'Yes, go on.', state: 'waiting' }
         const { json, claim, words, record } = await boardWith(t, { refused: true, lines: [answerWord], env: PASSES })
-        await new Promise(done => setTimeout(done, 4000))
+        await new Promise(done => setTimeout(done, 4000)) // real time on purpose: the opener loop comes every 5 s here (PASSES), longer than this wait: a pass wait would be slower
         assert.deepEqual((await words()).filter(one => one.command === 'wake-carry'), [], 'no courier yet, no carrier: no word')
         assert.deepEqual((await claim()).filter(job => job.chat === 'Worker 2'), [], 'no hand job')
         // The first call may list the word already (a wake pass inside it, after it set the courier's time): what it and the next hand out.
@@ -514,7 +514,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         const pause = { state: 'resuming', since: Date.now() - 20_000, pausedSince: NOW - 60 * MIN, by: 'person' }
         const { json, words } = await boardWith(t, { refused: true, pause, files: HELD, env: PASSES })
         // The board's state has read Main's report (it runs) before the courier calls.
-        await new Promise(done => setTimeout(done, 3000))
+        await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the board has read Main's report: a state read, no loop pass
         await json('/api/bridge/wakes-due', {})
         // Past the next two wake passes (F166: about 2, 7 and 12 s after the start here, PASSES; ten seconds on, then once a minute on a
         // real board, where the case waited past the one at ten seconds).
@@ -572,7 +572,7 @@ describe("F17 wake carry on a running board", { concurrency: 1 }, () => {
         assert.deepEqual(attempts.map(one => [one.path, one.by, one.verdict, one.carry ?? null]), [['message', 'Main', 'failed', null], ['message', carried[0].to, null, 'model']], 'the hand\'s try kept with its why, then the carry: no launch between')
         assert.equal(attempts[0].why, SILENT_WHY)
         assert.deepEqual((await claim()).filter(job => job.chat === 'Worker 2'), [], 'no hand job beside it')
-        await new Promise(done => setTimeout(done, 3000))
+        await new Promise(done => setTimeout(done, 3000)) // real time on purpose: the opener loop comes every 5 s here (PASSES), longer than this wait: a pass wait would be slower
         assert.equal((await words()).filter(one => one.command === 'wake-carry' && one.about === 'Worker 2').length, 1, 'never a second word for the spell')
         assert.deepEqual(await launches(), [], 'no launch while the carry word is on its way')
       })

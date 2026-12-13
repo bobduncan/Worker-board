@@ -2,10 +2,11 @@
 // .claude/overview/briefs/sleep-pool.md): the plan of which listed files run in K slots of their own, the two pools merged into one run's
 // stream, the gate's lines, and the measurement's own pieces. The real case runs the same made-up files in one pool and in two: the same
 // tests, cases, whole-file failures, verdict and code.
+import '../src/gitEnv.mjs' // first (F125)
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { compose, Readable } from 'node:stream'
@@ -13,9 +14,9 @@ import test from 'node:test'
 import { spec } from 'node:test/reporters'
 
 import { gateVerdict } from '../src/landing.mjs'
-import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
+import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, NOT_POOLED_WHY, notPooledFault, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
-import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet, threadsWords } from '../tools/sleepBound.mjs'
+import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet, threadsWords, writeWhole } from '../tools/sleepBound.mjs'
 import { listedReporter } from '../tools/openFilesReporter.mjs'
 import { mergedRuns, optionsOf, poolEndsLine, reportedFiles, SUMMARY_WORDS } from '../tools/orderedRun.mjs'
 import { fencedRun, fileTimes, ORDERED_RUN, runTests, slotsOf, threadsOf } from '../tools/test.mjs'
@@ -26,6 +27,7 @@ for (const name of ['HEAVY_RUN_PRIORITY', 'HEAVY_RUN_MASK', 'HEAVY_RUN_CORES', '
 const HASH = 'a'.repeat(64)
 const entry = (file, more = {}) => ({ file, hash: HASH, wallS: 60, cpuS: 6, threads: 0.1, measured: '2026-12-07', measuredAt: '2026-12-07T08:00:00.000Z', band: [55, 65], ...more })
 const listOf = (entries) => sleepListOf(JSON.stringify({ entries }))
+const record = (file, more = {}) => ({ file, hash: HASH, measured: '2026-12-07', measuredAt: '2026-12-07T08:00:00.000Z', why: 'busy', band: [55, 65], ...more })
 const sink = () => {
   const seen = { text: '' }
   return { seen, stream: { write: (chunk) => { seen.text += String(chunk) } } }
@@ -39,7 +41,7 @@ test('K: min(4, floor(slots / 3)): Full\'s 12 give 4, a lane of 8 gives 2, Low\'
 })
 
 test('the list: whole entries measured sleep-bound, at most 40 files, none twice; anything else says why', () => {
-  assert.deepEqual(listOf([entry('test/a.test.mjs')]), { entries: [entry('test/a.test.mjs')], measured: '2026-12-07' })
+  assert.deepEqual(listOf([entry('test/a.test.mjs')]), { entries: [entry('test/a.test.mjs')], notPooled: [], measured: '2026-12-07' })
   assert.equal(entryFault(entry('test/a.test.mjs')), null)
   const faults = [
     [{ file: 'src/a.mjs' }, /no test\/….test.mjs path/], [{ file: 'test\\a.test.mjs' }, /no test\/….test.mjs path/], [{ hash: 'abc' }, /no content hash/],
@@ -103,7 +105,7 @@ test('the plan has no sleep pool outside the fence, at K = 0 (Low), without a li
   assert.deepEqual([fencedRun({ HEAVY_RUN_CORES: '20' }), fencedRun({}), fencedRun({ HEAVY_RUN_CORES: '' }), fencedRun({ HEAVY_RUN_CORES: '0' })], [true, false, false, false])
   assert.deepEqual([threadsOf({ HEAVY_RUN_CORES: '20' }, 24), threadsOf({}, 24)], [20, 12])
   none(sleepPlan({ files, list, hashOf: () => HASH, times, fenced: true, slots: 1 }), 'sleep pool: none (K = 0 at 1 slot)')
-  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json could not be read)')
+  none(sleepPlan({ files, list: null, hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (the list could not be read (data/sleep-bound.json, test/sleep-bound.json))')
   none(sleepPlan({ files, list: sleepListOf('nonsense'), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json is not JSON)')
   none(sleepPlan({ files, list: listOf([]), hashOf: () => HASH, times, fenced: true, slots: 12 }), 'sleep pool: none (test/sleep-bound.json lists no file)')
   // A listed file that cannot be read now is changed: it runs in the CPU slots.
@@ -436,6 +438,10 @@ test('the landed gates: the newest ones whose logs list enough files, oldest fir
   const gates = landedGates(landings, (log) => logs[log] ?? null, { least: 2, count: 5 })
   assert.deepEqual(gates.map((times) => times.get('test/a.test.mjs')), [1, 6])
   assert.deepEqual(landedGates(landings, (log) => logs[log] ?? null, { least: 2, count: 1 }).map((times) => times.get('test/a.test.mjs')), [6])
+  // F169 (c), review (cheap 2): the daily start reads them inside the landing lock, so only the newest `count` landed gates' logs are read.
+  const asked = []
+  assert.deepEqual(landedGates(landings, (log) => asked.push(log) && (logs[log] ?? null), { least: 2, count: 2 }).map((times) => times.get('test/a.test.mjs')), [6])
+  assert.deepEqual(asked, ['c.log', 'd.log'])
 })
 
 test('a measurement\'s list: old entries kept unless measured again, gone or out of today\'s strict set; only passed, long, quiet files with a band go in', () => {
@@ -489,11 +495,13 @@ test('F152: looks far apart still give a bound: the run less the QUIETER look, l
   assert.equal(threadsWords({ ...far, reading: fileThreads(far) }), 'not measured (the idle looks differ by 0.75 threads, and the bound from the quieter look is 1.00, over 0.5; run 1.00, idle looks 0.00 and 0.75)')
 })
 
-test('a measurement takes today\'s strict set, or the named files of it; a named file outside it is refused', () => {
+test('a measurement takes today\'s strict set, or the named files of it; F169 (c), review 5: a named file outside it is dropped, the rest measured', () => {
   const strict = ['test/a.test.mjs', 'test/b.test.mjs']
-  assert.deepEqual(measureFiles({ asked: [], strict }), { files: strict })
-  assert.deepEqual(measureFiles({ asked: ['test/B.test.mjs'], strict }), { files: ['test/B.test.mjs'] })
-  assert.deepEqual(measureFiles({ asked: ['test/a.test.mjs', 'test/busy.test.mjs'], strict }), { why: 'not in today\'s strict set: test/busy.test.mjs' })
+  assert.deepEqual(measureFiles({ asked: [], strict }), { files: strict, dropped: [] })
+  assert.deepEqual(measureFiles({ asked: ['test/B.test.mjs'], strict }), { files: ['test/B.test.mjs'], dropped: [] })
+  // The daily job names files due at its start; one may have left the strict set by its turn, up to 20 h later.
+  assert.deepEqual(measureFiles({ asked: ['test/a.test.mjs', 'test/busy.test.mjs'], strict }), { files: ['test/a.test.mjs'], dropped: ['test/busy.test.mjs'] })
+  assert.deepEqual(measureFiles({ asked: ['test/busy.test.mjs'], strict }), { files: [], dropped: ['test/busy.test.mjs'] })
   assert.equal(basename(LOGS), 'sleep-bound-logs')
 })
 
@@ -504,4 +512,115 @@ test('the measurement runs only alone in the queue: outside it, it starts nothin
     assert.equal(ran.status, 2, JSON.stringify(extra))
     assert.match(ran.stderr, /runs only alone in the queue/)
   }
+})
+
+test('F169 (c): the plan here reads the main checkout\'s data list first, and says so; without it, the repo\'s list in the folder (one release)', () => {
+  const one = (file, bytes) => entry(file, { hash: contentHash(Buffer.from(bytes)) })
+  const disk = new Map([
+    [join('C:/main', 'data', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [one('test/a.test.mjs', 'A')] }))],
+    [join('C:', 'b', 'test', 'sleep-bound.json'), Buffer.from(JSON.stringify({ entries: [one('test/b.test.mjs', 'B')] }))],
+    [join('C:', 'b', 'test', 'a.test.mjs'), Buffer.from('A')], [join('C:', 'b', 'test', 'b.test.mjs'), Buffer.from('B')],
+  ])
+  const read = (file) => disk.get(file) ?? null
+  const git = () => 'C:/main/.git\n'
+  const times = new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 60], ['test/c.test.mjs', 500]])
+  const files = ['test/c.test.mjs', 'test/a.test.mjs', 'test/b.test.mjs']
+  const fromData = sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read })
+  assert.deepEqual(fromData.sleep, ['test/a.test.mjs'])
+  assert.match(fromData.lines[0], /^sleep pool: 4 at once, 1 file \(list of 2026-12-07 in data\)$/)
+  disk.delete(join('C:/main', 'data', 'sleep-bound.json'))
+  const fromRepo = sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read })
+  assert.deepEqual(fromRepo.sleep, ['test/b.test.mjs'])
+  assert.match(fromRepo.lines[0], /^sleep pool: 4 at once, 1 file \(list of 2026-12-07\)$/)
+  // Review (cheap 1): a data list that does not parse: the repo's, and the line says why.
+  disk.set(join('C:/main', 'data', 'sleep-bound.json'), Buffer.from('{"entries": ['))
+  const broken = sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read })
+  assert.deepEqual(broken.sleep, ['test/b.test.mjs'])
+  assert.match(broken.lines[0], /^sleep pool: 4 at once, 1 file \(list of 2026-12-07; data\/sleep-bound\.json is not JSON: the repo's list\)$/)
+  disk.delete(join('C:', 'b', 'test', 'sleep-bound.json'))
+  assert.deepEqual(sleepPlanHere({ files, times, slots: 12, fenced: true, git, cwd: join('C:', 'b'), read }).lines, ['sleep pool: none (data/sleep-bound.json is not JSON, and test/sleep-bound.json could not be read)'])
+})
+
+test('F169 (c), review 4: the list keeps the files measured but not pooled apart: whole records with a known reason, none named twice; the gate never pools them', () => {
+  const whole = sleepListOf(JSON.stringify({ entries: [entry('test/a.test.mjs')], notPooled: [record('test/b.test.mjs'), record('test/c.test.mjs', { why: 'no band', band: null })] }))
+  assert.deepEqual(whole.notPooled, [record('test/b.test.mjs'), record('test/c.test.mjs', { why: 'no band', band: null })])
+  assert.deepEqual(whole.entries, [entry('test/a.test.mjs')])
+  assert.deepEqual(sleepListOf(JSON.stringify({ entries: [] })).notPooled, [], 'an older list has none')
+  assert.match(sleepListOf(JSON.stringify({ entries: [], notPooled: {} })).why, /has no list of files measured but not pooled/)
+  assert.match(sleepListOf(JSON.stringify({ entries: [], notPooled: [record('test/b.test.mjs', { why: 'tired' })] })).why, /test\/b\.test\.mjs: no known reason it was not pooled/)
+  assert.match(sleepListOf(JSON.stringify({ entries: [], notPooled: [record('test/b.test.mjs', { hash: 'x' })] })).why, /test\/b\.test\.mjs: no content hash/)
+  assert.match(sleepListOf(JSON.stringify({ entries: [], notPooled: [record('test/b.test.mjs', { measuredAt: 'today' })] })).why, /test\/b\.test\.mjs: no time measured/)
+  assert.match(sleepListOf(JSON.stringify({ entries: [entry('test/b.test.mjs')], notPooled: [record('test/B.test.mjs')] })).why, /names a file twice/)
+  for (const one of NOT_POOLED_WHY) assert.equal(notPooledFault(record('test/b.test.mjs', { why: one })), null, one)
+  const plan = sleepPlan({ files: ['test/b.test.mjs', 'test/c.test.mjs', 'test/d.test.mjs'], list: whole, hashOf: () => HASH, times: new Map([['test/b.test.mjs', 60], ['test/c.test.mjs', 60], ['test/d.test.mjs', 500]]), slots: 12, fenced: true })
+  assert.deepEqual(plan.sleep, [])
+})
+
+test('F169 (c), review 4: a measured file that is not sleep-bound is kept as measured, not pooled, with its day and hash; a noisy reading keeps an entry that still holds', () => {
+  const measured = [
+    { file: 'test/busy.test.mjs', hash: HASH, wallS: 70, cpuS: 70, threads: 1, passed: true, band: [60, 70] },
+    { file: 'test/failed.test.mjs', hash: HASH, wallS: 70, cpuS: 1, threads: 0.01, passed: false, band: [60, 70] },
+    { file: 'test/short.test.mjs', hash: HASH, wallS: 19, cpuS: 1, threads: 0.05, passed: true, band: [18, 20] },
+    { file: 'test/noBand.test.mjs', hash: HASH, wallS: 70, cpuS: 1, threads: 0.01, passed: true, band: null },
+    { file: 'test/noisy.test.mjs', hash: HASH, noisy: true, band: [60.04, 70] },
+    { file: 'test/noisyHeld.test.mjs', hash: HASH, noisy: true, band: [55, 65] },
+    { file: 'test/noisyStale.test.mjs', hash: HASH, noisy: true, band: [55, 65] },
+    { file: 'test/again.test.mjs', hash: HASH, wallS: 60, cpuS: 6, threads: 0.1, passed: true, band: [55, 65] },
+  ]
+  const strict = [...measured.map((one) => one.file), 'test/old.test.mjs']
+  const old = [entry('test/noisyHeld.test.mjs'), entry('test/noisyStale.test.mjs', { hash: 'b'.repeat(64) })]
+  const oldNotPooled = [record('test/old.test.mjs'), record('test/again.test.mjs'), record('test/out.test.mjs')]
+  const after = listAfter({ old, oldNotPooled, measured, today: '2026-12-12', at: '2026-12-12T09:00:00.000Z', strict, exists: () => true, holds: (one) => one.hash === HASH })
+  assert.deepEqual(after.entries.map((one) => one.file), ['test/again.test.mjs', 'test/noisyHeld.test.mjs'])
+  assert.deepEqual(after.notPooled.map((one) => [one.file, one.why]), [['test/busy.test.mjs', 'busy'], ['test/failed.test.mjs', 'failed'], ['test/noBand.test.mjs', 'no band'], ['test/noisy.test.mjs', 'noisy'], ['test/noisyStale.test.mjs', 'noisy'], ['test/old.test.mjs', 'busy'], ['test/short.test.mjs', 'short']])
+  assert.deepEqual(after.notPooled[0], { file: 'test/busy.test.mjs', hash: HASH, measured: '2026-12-12', measuredAt: '2026-12-12T09:00:00.000Z', why: 'busy', band: [60, 70] })
+  assert.deepEqual(after.notPooled[3].band, [60, 70])
+  assert.equal(after.notPooled[2].band, null)
+  assert.ok(after.notPooled.every((one) => notPooledFault(one) === null))
+  const back = sleepListOf(JSON.stringify({ entries: after.entries, notPooled: after.notPooled }))
+  assert.equal(back.why, undefined, back.why)
+  assert.equal(back.notPooled.length, 7)
+})
+
+test('F169 (c), review (cheap 1): the list is written whole: a new file moved into place, never written where it lies', () => {
+  const calls = []
+  const fs = { mkdirSync: (dir) => calls.push(['mkdir', dir]), writeFileSync: (file, text) => calls.push(['write', file, text]), renameSync: (from, to) => calls.push(['rename', from, to]), rmSync: (file) => calls.push(['rm', file]) }
+  writeWhole(join('D:', 'data', 'sleep-bound.json'), 'x\n', { fs, pid: 7 })
+  assert.deepEqual(calls, [['mkdir', join('D:', 'data')], ['write', join('D:', 'data', 'sleep-bound.json.7.tmp'), 'x\n'], ['rename', join('D:', 'data', 'sleep-bound.json.7.tmp'), join('D:', 'data', 'sleep-bound.json')]])
+  // A move that fails takes its new file away and throws.
+  const removed = []
+  assert.throws(() => writeWhole(join('D:', 'l.json'), 'y', { fs: { ...fs, renameSync: () => { throw new Error('in use') }, rmSync: (file) => removed.push(file) }, pid: 7 }), /in use/)
+  assert.deepEqual(removed, [join('D:', 'l.json.7.tmp')])
+})
+
+test('F169 (c): a trial copy (a clone of the main checkout) reads its own data list, never the main checkout\'s', (t) => {
+  const root = mkdtempSync(join(os.tmpdir(), 'sleep-trial-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const main = join(root, 'main')
+  const trial = join(root, 'trial')
+  const run = (cwd, ...args) => {
+    const done = spawnSync('git', ['-c', 'commit.gpgsign=false', '-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd, encoding: 'utf8', windowsHide: true })
+    assert.equal(done.status, 0, `git ${args.join(' ')}: ${done.stderr}`)
+    return done.stdout
+  }
+  spawnSync('git', ['init', '-q', '-b', 'main', main], { windowsHide: true })
+  writeFileSync(join(main, '.gitignore'), 'data/\n')
+  mkdirSync(join(main, 'test'))
+  writeFileSync(join(main, 'test', 'a.test.mjs'), 'A')
+  writeFileSync(join(main, 'test', 'b.test.mjs'), 'B')
+  run(main, 'add', '-A')
+  run(main, 'commit', '-q', '-m', 'main')
+  run(root, 'clone', '-q', main, trial)
+  const listed = (file, bytes) => `${JSON.stringify({ entries: [entry(file, { hash: contentHash(Buffer.from(bytes)) })] })}\n`
+  for (const [folder, file, bytes] of [[main, 'test/a.test.mjs', 'A'], [trial, 'test/b.test.mjs', 'B']]) {
+    mkdirSync(join(folder, 'data'), { recursive: true })
+    writeFileSync(join(folder, 'data', 'sleep-bound.json'), listed(file, bytes))
+  }
+  const gitIn = (args) => {
+    const done = spawnSync('git', args, { cwd: trial, encoding: 'utf8', windowsHide: true })
+    return done.status === 0 ? done.stdout : null
+  }
+  const plan = sleepPlanHere({ files: ['test/c.test.mjs', 'test/a.test.mjs', 'test/b.test.mjs'], times: new Map([['test/a.test.mjs', 60], ['test/b.test.mjs', 60], ['test/c.test.mjs', 500]]), slots: 12, fenced: true, git: gitIn, cwd: trial })
+  assert.deepEqual(plan.sleep, ['test/b.test.mjs'], plan.lines.join('\n'))
+  assert.match(plan.lines[0], / in data\)/)
 })

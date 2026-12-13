@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
+import { markPass, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const COPIED = ['server.mjs', 'run-game.mjs', 'start-board.mjs', 'package.json', 'src', 'public', 'roles', 'examples', 'fixtures']
@@ -175,7 +176,7 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
 // the quiet), so they run side by side: the file takes as long as its slowest case, not the sum of all six.
 describe('F59: no hand claims after an app relaunch', { concurrency: true }, () => {
   it('F59, the 10:23 case: no hand, five wakes due, the courier called before the board started (kept, review 5): nothing until the hands are quiet (review 2), then ONE courier word each, no launch before its window; the courier takes each once and keeps them', { timeout: 300_000 }, async t => {
-    const { claim, courier, carried, record, launches, beforeQuiet } = await boardOf(t, { courierAgo: 5 })
+    const { claim, courier, carried, record, launches, beforeQuiet, state } = await boardOf(t, { courierAgo: 5 })
     // Past the hands' window and the wake passes after it, before the quiet: no word yet, and the launch waits (the courier counts).
     // F167: 13 s before the quiet by the board's clock (with a pass every 3 s, a check after it would find the words already; a real board's
     // next pass came later).
@@ -185,7 +186,8 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     // The wake pass after the quiet: one word for each closed chat, all to the courier, with no call of it on this board yet.
     await until(async () => (await carried()).length >= NAMES.length, 'a courier word for each closed chat', 90_000)
     // A moment for a launch that would come in the same pass.
-    await pause(3000) // real time on purpose: one wake pass (3 s here) for a launch that would come with the words must run
+    // B1907: one whole wake pass (the loop opener, every 3 s here) that began after the words stood.
+    await waitForPass(state, await markPass(state, 'opener'), 30_000)
     const first = await carried()
     assert.deepEqual(first.map(one => [one.about, one.to, one.state]).sort(), NAMES.map(name => [name, 'the courier', 'waiting']), JSON.stringify(first))
     assert.deepEqual(await launches(), [], 'no launch while the courier\'s words wait (the board-wide one neither)')
@@ -297,12 +299,13 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
   })
 
   it('F59: the person\'s pause holds it: no hand, the courier calling, nothing for it and no launch', { timeout: 300_000 }, async t => {
-    const { courier, carried, launches, handsQuiet } = await boardOf(t, { pause: now => ({ state: 'pausing', since: now - 2 * MIN, by: 'person' }) })
+    const { courier, carried, launches, handsQuiet, state } = await boardOf(t, { pause: now => ({ state: 'pausing', since: now - 2 * MIN, by: 'person' }) })
     assert.deepEqual(await courier(), [])
     await handsQuiet()
     assert.deepEqual(await courier(), [], 'the courier\'s call makes no word while the person pauses')
     // Past a wake pass with no hand and the courier calling.
-    await pause(6_000) // real time on purpose: two wake passes (3 s here) must run and make nothing while the person pauses
+    // B1907: one whole wake pass (every 3 s here) that began after the hands' quiet must run and make nothing while the person pauses.
+    await waitForPass(state, await markPass(state, 'opener'), 30_000)
     assert.deepEqual(await carried(), [])
     assert.deepEqual(await launches(), [])
   })
