@@ -154,10 +154,10 @@ test('Away on and work in flight together: each pair is started and stopped on i
   await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
   await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
   assert.equal(fake.starts.length, 2)
-  // Away off: only Away's stop file.
+  // Away off: only Away's stop files (F172 part 2: of both its names).
   await away.sync(null, fake.listing(AWAY_PAIR, WORK_PAIR))
   await made.hear(fake.listing(AWAY_PAIR, WORK_PAIR))
-  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop'])
+  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop', 'K:\\keep\\stay-awake-away2.stop'])
   // Away on again, work ends: only the work pair's stop file.
   fake.stops.length = 0
   await away.sync(AWAY, fake.listing(AWAY_PAIR, WORK_PAIR))
@@ -367,7 +367,7 @@ test('F172: no renewal once the work is over (the wish went off): the timer is t
   assert.equal(starts.length, 1)
 })
 
-test('F172 overlap: work2 is the board\'s own (never a chat\'s pair, never Away\'s); Away\'s pair has no second name', async () => {
+test('F172 overlap: work2 is the board\'s own (never a chat\'s pair, never Away\'s); Away\'s pair has its own second name, away2 (F172 part 2)', async () => {
   for (const one of [proc(71, guardLine('work2')), proc(72, keeperLine('work2'))]) {
     assert.equal(isOtherPair(one), false)
     assert.equal(isBoardPair(one), false)
@@ -378,12 +378,17 @@ test('F172 overlap: work2 is the board\'s own (never a chat\'s pair, never Away\
   const work = fake.pairOf(WORK_PAIR_NAME)
   await work.sync({ ask: 2 * 60 * MIN }, fake.listing([proc(71, guardLine('work2'))]))
   assert.equal(fake.starts.length, 0)
-  // Away's keepers write one stop file and start one name.
+  // Away's keepers start under away first, and off writes the stop file of away and away2, never work's.
   const away = fake.pairOf('away')
   await away.sync({ since: 1, who: 'x', until: null, weekStopAt: null }, fake.listing())
   await away.sync(null, fake.listing(AWAY_PAIR))
-  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop'])
+  assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop', 'K:\\keep\\stay-awake-away2.stop'])
   assert.match(fake.starts[0], /-Name away'/)
+  for (const one of [proc(73, guardLine('away2')), proc(74, keeperLine('away2'))]) {
+    assert.equal(isOtherPair(one), false, 'away2 is never a chat\'s pair')
+    assert.equal(isBoardPair(one), true, 'away2 is Away\'s')
+    assert.equal(isPairNamed(WORK_PAIR_NAME)(one), false)
+  }
 })
 
 /** F172 (chat 1's review): runs the work pair on the fake PC for `hours`, a listing every 30 s; answers the seconds no pair held the PC. */

@@ -21,6 +21,8 @@ const HERE = dirname(fileURLToPath(import.meta.url))
 const HOUR = 3_600_000
 const T0 = 6_000_000
 const STOP = 'K:\\keep\\stay-awake-away.stop'
+// F172 part 2: off writes the stop file of both of Away's names.
+const BOTH = [STOP, 'K:\\keep\\stay-awake-away2.stop']
 const AWAY = { since: 1, who: 'x', until: null, weekStopAt: null }
 const GUARD = { pid: 4321, name: 'powershell.exe', commandLine: 'powershell.exe -File "K:\\keep\\stay-awake-guard.ps1" -Until "2026-11-29 18:00" -Name away' }
 const NOTE = 'The keepers did not start: the PC may sleep.'
@@ -222,7 +224,7 @@ for (const [what, change] of [
     if (done !== null) assert.deepEqual([done.ok, done.status, /^Switched, but not saved yet/.test(done.why)], [false, 500, true])
     assert.deepEqual([board.heard.at(-1).away, board.limiter.view().away, board.limiter.view().unsaved], [null, null, true])
     await board.pair.sync(null, null)
-    assert.deepEqual([...new Set(board.stops)], [STOP])
+    assert.deepEqual([...new Set(board.stops)], BOTH)
     board.held = false
     assert.notEqual(JSON.parse(await readFile(join(dir, 'cpu.json'), 'utf8')).away, undefined, 'the file still has the old Away')
     await board.limiter.apply()
@@ -372,7 +374,7 @@ test('the person\'s Shut down ends Away and waits for the stop file, also when t
     assert.deepEqual([board.stops[0], board.limiter.view().away, logs], [STOP, null, []], how)
   }
   // The stop file itself is refused: once, and it is written at once; always, and the log says what that means.
-  for (const [times, written, said] of [[1, [STOP], 0], [Infinity, [], 1]]) {
+  for (const [times, written, said] of [[1, BOTH, 0], [Infinity, [], 1]]) {
     let tries = 0
     const board = boardOn(await folder(t), { listing: () => [GUARD], refuseStop: () => { tries += 1; return tries <= times } })
     await board.limiter.away({ on: true }, 'x')
@@ -390,7 +392,7 @@ test('the person\'s Shut down ends Away and waits for the stop file, also when t
 test('Shut down when cpu.json could not be read since the start: one more read; when that fails or hangs the log says so, and no stop file is written without a listing', { timeout: 30000 }, async t => {
   const kept = JSON.stringify({ level: 'full', at: 5, who: 'x', away: AWAY })
   for (const [how, read, stops, said] of [
-    ['it works now', async () => kept, [STOP], 0],
+    ['it works now', async () => kept, BOTH, 0],
     ['it works now, and Away is off', async () => JSON.stringify({ level: 'full', at: 5 }), [], 0],
     ['it fails again', async () => { throw busy() }, [], 1],
     ['it hangs', () => new Promise(() => {}), [], 1],

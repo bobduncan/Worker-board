@@ -2,7 +2,8 @@
 // (stay-awake-guard.ps1 starts and watches stay-awake.ps1). Only the mode-writer board uses this (server.mjs).
 // The board runs a pair of its own: both scripts take `-Name away`, which gives the pair its own locks, its own stop file
 // (stay-awake-away.stop) and its own log, so stopping it never ends a pair a chat started for the person. The board's pair is any
-// process whose command line names one of the scripts AND has `-Name away`; everything else is never seen as ours, never stopped.
+// process whose command line names one of the scripts AND has `-Name away` (F172 part 2: or its second name, `-Name away2`, with its
+// own stay-awake-away2.stop); everything else is never seen as ours, never stopped.
 // Start: the guard is started through WMI (Win32_Process Create, ShowWindow 0) so an app restart does not end it and no window opens;
 // the script goes through cpu.mjs's hidden `powershell` helper, so this file starts no program itself. Stop: the stop file only
 // (written again while a listing still shows the pair, for 10 minutes); nothing is ever killed. The guard ends at its until: without
@@ -50,8 +51,13 @@ export const WORK_PAIR_NAME = 'work'
  * old one's until, and the old one ends by itself.
  */
 export const WORK_PAIR_SPARE = 'work2'
-/** F172: the second name of each pair that overlaps at its renewal (Away's pair has none: it keeps one name and the end timer). */
-export const SPARE_NAMES = Object.freeze({ [WORK_PAIR_NAME]: WORK_PAIR_SPARE })
+/**
+ * F172 part 2 (chat 1's review): Away's pair's second name. Away's open 24 h pair, and a pair whose until the person moved later while
+ * Away stays on, overlap at their end under `away` and `away2` the same way, so the renewal never leaves a gap or races its own mutex.
+ */
+export const AWAY_PAIR_SPARE = 'away2'
+/** F172: the second name of each pair that overlaps at its renewal. */
+export const SPARE_NAMES = Object.freeze({ [PAIR_NAME]: AWAY_PAIR_SPARE, [WORK_PAIR_NAME]: WORK_PAIR_SPARE })
 /** F172: a pair with a second name starts the next one this long before the old one's until (ms). */
 export const OVERLAP_MS = 90_000
 /**
@@ -108,10 +114,11 @@ export function isPairNamed(name) {
   const rule = nameRule(name)
   return one => isKeeperLine(one) && rule.test(String(one.commandLine))
 }
-/** A process of the board's Away pair: one of the scripts with -Name away. */
-export const isBoardPair = isPairNamed(PAIR_NAME)
-/** The board's own pairs (F148: Away's and the work pair, F172: under both its names): never a chat's. */
-const BOARD_NAMES = [PAIR_NAME, WORK_PAIR_NAME, WORK_PAIR_SPARE].map(nameRule)
+/** A process of the board's Away pair: one of the scripts with -Name away, or (F172 part 2) its second name away2. */
+const AWAY_RULES = [PAIR_NAME, AWAY_PAIR_SPARE].map(isPairNamed)
+export const isBoardPair = one => AWAY_RULES.some(rule => rule(one))
+/** The board's own pairs (F148: Away's and the work pair, F172: each under both its names): never a chat's. */
+const BOARD_NAMES = [PAIR_NAME, AWAY_PAIR_SPARE, WORK_PAIR_NAME, WORK_PAIR_SPARE].map(nameRule)
 /** A keeper or guard that is not the board's (a pair a chat started for the person). */
 export const isOtherPair = one => isKeeperLine(one) && !BOARD_NAMES.some(rule => rule.test(String(one.commandLine)))
 
@@ -149,9 +156,11 @@ function untilOfLine(line) {
  * unref'd; `clearTimer` takes it back) at that until plus RENEW_AFTER_MS. When it fires while the wish is on and no stop runs, the pair
  * is started again at once, with the wish the caller gave last, without a listing and without the 2-minute rule; not when a start
  * already ran since that until. The timer is armed again at every start and listing, and taken back when the wish goes off. It is never
- * armed past the wish's own until (Away's: the person's until, never extended): only a wish without an until is renewed (`ask`: how
- * long the guard is asked for then, OPEN_ASK_MS by default).
- * F172, the overlap: a pair with a second name (`spare`, SPARE_NAMES: the work pair's `work2`) is ours under either name. A start picks the
+ * armed past the wish's own until (Away's: the person's until, never extended): a wish without an until is renewed (`ask`: how long the
+ * guard is asked for then, OPEN_ASK_MS by default), and (F172 part 2) a wish whose until is later than the running pair's (the person
+ * moved it while Away stays on) is renewed once, with that until; one whose until is not later arms nothing. A call without a listing
+ * arms it too, from the untils known (a moved until reaches the keepers by the level change, with no listing).
+ * F172, the overlap: a pair with a second name (`spare`, SPARE_NAMES: the work pair's `work2`, Away's `away2`) is ours under either name. A start picks the
  * name that is not running; OVERLAP_MS before the latest known until a second timer starts the next pair under the other name while the
  * old one still runs, and the old one ends by itself; the end timer stays as the fallback (an early start that WMI refused). Nothing
  * starts while a pair runs past that until (both running: the wait is for the older one's end, never a third). Off writes the stop file
@@ -197,15 +206,16 @@ export function keepers({ dir, run, name = PAIR_NAME, spare = SPARE_NAMES[name] 
     timers = []
     armedFor = null
   }
-  // A wish with an until is never renewed: its pair ends at that until for good (Away's person's until).
-  const renews = () => isOn && wish !== null && wish !== undefined && (wish.until === null || wish.until === undefined)
+  // Whether the pair that ends at `end` is renewed: a wish without an until always; one with an until (Away's person's until) only while
+  // that until is later than `end`, to the minute the guard reads (F172 part 2: the person moved it). Never extended past it.
+  const renews = end => isOn && wish !== null && wish !== undefined && (wish.until === null || wish.until === undefined || untilMs(untilText(wish.until)) > end)
   // The moments a renewal for `end` is due: with a second name OVERLAP_MS before it (the overlap) and after it (the fallback).
   const dueTimes = end => (spare === null ? [end + RENEW_AFTER_MS] : [end - OVERLAP_MS, end + RENEW_AFTER_MS])
   function arm(end) {
     if (!Number.isFinite(end)) return
-    if (timers.length > 0 && armedFor === end) return
+    if (timers.length > 0 && armedFor === end && renews(end)) return
     disarm()
-    if (!renews()) return
+    if (!renews(end)) return
     armedFor = end
     for (const due of dueTimes(end)) later(end, due)
   }
@@ -223,7 +233,7 @@ export function keepers({ dir, run, name = PAIR_NAME, spare = SPARE_NAMES[name] 
       return
     }
     chain = chain.then(async () => {
-      if (!renews() || stopPending || stopSince !== null || !here()) return
+      if (!renews(end) || stopPending || stopSince !== null || !here()) return
       // Renewed already: a pair is known to run past that until (a start, or a listing that found the pair gone and started it).
       if (latestKnown() > end) return
       if (spare === null && startedAt >= end) return
@@ -301,7 +311,11 @@ export function keepers({ dir, run, name = PAIR_NAME, spare = SPARE_NAMES[name] 
     stopSince = null
     stopFailed = false
     stopRefused = false
-    if (listing === null) return
+    // F172 part 2: no listing (a level change, also the person's moved until): the renewal is armed from the untils known.
+    if (listing === null) {
+      arm(latestKnown())
+      return
+    }
     const ours = listing.list.filter(isOurs)
     // F172: the listing is what runs: each name it shows, with its until.
     known = new Map(names.flatMap(one => { const until = pairUntil(ours.filter(rules.get(one))); return until === null ? [] : [[one, until]] }))

@@ -12419,8 +12419,11 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
   `RETRY_MS` (15 s) after it while that is before the fallback, and "The keepers did not start" stands until a start succeeds or a listing
   shows a pair past that until (never cleared by a listing that shows only the old one). Nothing starts while a pair is known to run past that until: with both
   running (a board restart in the overlap) it waits for the older one's end, never a third. Both names are the board's (`BOARD_NAMES`),
-  and off writes the stop file of both. Away's pair keeps one name: without an until (24 h) only the end timer renews it; with the
-  person's until it is never renewed or extended. The timers are armed by a start WMI took and by a listing that shows the pair (its
+  and off writes the stop file of both. Away's pair does the same under `away` and `away2` (F172 part 2, chat 1's review: its open
+  24 h pair renewed only at its end, under its own name, left seconds of gap and raced its own mutex): without an until (24 h) it
+  overlaps at each end; with the person's until it is renewed once when the person moved that until later while Away stays on (the
+  running pair keeps its old `-Until`: the new one asks the person's until, never beyond), and never when the until is not later. A
+  call with no listing (the level change that brings a moved until) arms the renewal from the untils known. The timers are armed by a start WMI took and by a listing that shows the pair (its
   `-Until`), armed again on each, taken back when the wish goes off, unref'd, and start nothing while off or stopping.
 - **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
   refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
