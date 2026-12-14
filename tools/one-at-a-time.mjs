@@ -396,9 +396,23 @@ const positive = (value, fallback) => {
 export function pidRuns(pid) {
   try {
     process.kill(pid, 0)
-    return true
   } catch (error) {
     return error.code !== 'ESRCH'
+  }
+  return !uncollected(pid)
+}
+
+/**
+ * Linux: a process that has ended but was not collected yet (state Z in /proc). Signals still reach it, so it looked as if it ran;
+ * one whose parent is gone waits for the system's first process, which in a cloud container may never collect it.
+ */
+function uncollected(pid) {
+  if (process.platform !== 'linux') return false
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+    return stat[stat.lastIndexOf(')') + 2] === 'Z'
+  } catch {
+    return false
   }
 }
 
@@ -1286,7 +1300,15 @@ function stopTree(child, name) {
     if (process.platform === 'win32') {
       const done = spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: ['ignore', 'pipe', 'ignore'], encoding: 'latin1', windowsHide: true })
       for (const [, pid] of String(done.stdout ?? '').matchAll(/\bPID\s+(\d+)/gi)) pids.push(Number(pid))
-    } else child.kill(name)
+    } else {
+      // Off Windows the command is its own process group (the spawn in runOneAtATime: detached): the signal goes to the whole group, as taskkill /T does, or the
+      // shell's children ran on (dash does not hand its process over to the one command it starts).
+      try {
+        process.kill(-child.pid, name)
+      } catch {
+        child.kill(name)
+      }
+    }
   } catch {
     // already gone
   }
@@ -1573,7 +1595,7 @@ export async function runOneAtATime({
         // B1920 (the game's B1520): with HEAVY_RUN_LOW_START=1 (the game's switches file) an unfenced run (also one under another run) starts its command at below normal, so the
         // person's programs go first; the board leaves it at its own priority (its tools/test.mjs lowers its node --test).
         const priority = fence.fenced ? fence.priority : switchOn('HEAVY_RUN_LOW_START', env) ? 'BelowNormal' : null
-        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
+        child = startWith(priority, () => spawn(commandLine(command), { shell: true, stdio: 'inherit', windowsHide: true, detached: process.platform !== 'win32', cwd, env: { ...plain, ...fenceEnv, ...(atOnce === undefined ? {} : { HEAVY_RUN_AT_ONCE: atOnce }), ...(pieces === null ? {} : { HEAVY_RUN_PIECES: pieces }), HEAVY_RUN_HELD: '1', HEAVY_RUN_PID: ownerPid } }))
         child.on('error', (error) => {
           say(`one-at-a-time: could not start the command: ${error.message}`)
           resolve(127)
