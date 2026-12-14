@@ -17,13 +17,15 @@
 // content or a stale band. The list is written whole (writeWhole: a new file moved into place); the data list is outside git.
 // Each entry keeps the day and the time it was measured (`measuredAt`: the drift check holds it against a landing's time). An old entry
 // lives only while its file is in today's strict set: one that left it is dropped, and said so ("left the strict set: dropped <file>").
+// F169 (c) part 2 (chat 1, 2026-12-14): a reading whose idle looks show the PC's own load over MOST_LOAD_SHARE of its threads is not counted
+// (loadOf): no entry, no record, its line says the load (loadedLine); the daily job reads that line (loadedOf) and rolls the file.
 import '../src/gitEnv.mjs' // first (F125)
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { contentHash, driftOf, entryFault, gatesSince, LEAST_WALL_S, listTextOf, MOST_LISTED, MOST_THREADS, notPooledFault, SLEEP_DATA, SLEEP_LIST, sleepListOf, staleOf } from '../src/sleepPool.mjs'
+import { contentHash, driftOf, entryFault, gatesSince, LEAST_WALL_S, listTextOf, MOST_LISTED, MOST_LOAD_SHARE, MOST_THREADS, notPooledFault, SLEEP_DATA, SLEEP_LIST, sleepListOf, staleOf } from '../src/sleepPool.mjs'
 import { logTimes, mainCheckout } from '../src/testOrder.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 
@@ -133,6 +135,53 @@ export function threadsWords({ reading, busy, wallMs, idle }) {
   const numbers = `run ${(busy / wallMs).toFixed(2)}, idle looks ${before} and ${after}`
   if (reading.why) return `not measured (${reading.why}; ${numbers})`
   return reading.bound ? `≤ ${reading.threads.toFixed(2)} threads (bound from the quieter look; ${numbers})` : `${reading.threads.toFixed(2)} threads (${numbers})`
+}
+
+/**
+ * F169 (c) part 2: the PC's own load in a file's idle looks (`idle`: two `{ busy, ms }`), the higher one as a share of its `threads`, and
+ * whether it is over MOST_LOAD_SHARE (then the reading is not counted). The looks bracket the run: during it the file's own use cannot be
+ * told apart from the PC's, and a load that moved between them is F152's. PURE.
+ */
+export function loadOf({ idle, threads }) {
+  const share = Math.max(...idle.map((look) => look.busy / look.ms)) / threads
+  return { share, loaded: share > MOST_LOAD_SHARE }
+}
+
+const LOADED = /^\s*[\d.]+ s {2}loaded: the PC's own load was (\d+)% in its idle looks, over \d+%: not counted today {2}(.+)$/
+
+/** F169 (c) part 2: a reading's line when the PC's own load was over the line (loadOf). PURE. */
+export const loadedLine = ({ wallMs, share, file }) => `  ${(wallMs / 1000).toFixed(1).padStart(6)} s  loaded: the PC's own load was ${Math.round(share * 100)}% in its idle looks, over ${Math.round(MOST_LOAD_SHARE * 100)}%: not counted today  ${file}`
+
+/** F169 (c) part 2: `{ file, percent }` of a loadedLine, or null for any other line. PURE. */
+export function loadedOf(line) {
+  const found = LOADED.exec(String(line))
+  return found === null ? null : { file: found[2], percent: Number(found[1]) }
+}
+
+/**
+ * One file of a measurement: its run alone (`run(file)`: `{ passed, wallMs, busy }`), the idle look after it (`look()`; `before` the one
+ * before), its line to `say`. `{ one, after }`: `one` the reading listAfter takes, null when the PC's own load was over the line (part 2:
+ * not counted); `after` the next file's look before. `threads` the PC's (os.cpus()), `band` the file's, `hashOf(file)` its content's.
+ */
+export async function measureFile({ file, before, look, run, threads, band, hashOf, say }) {
+  const ran = await run(file)
+  const after = await look()
+  const load = loadOf({ idle: [before, after], threads })
+  if (load.loaded) {
+    say(loadedLine({ wallMs: ran.wallMs, share: load.share, file }))
+    return { one: null, after }
+  }
+  const reading = fileThreads({ busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
+  const words = threadsWords({ reading, busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
+  const hash = hashOf(file)
+  if (reading.why) {
+    say(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  ${words}: not listed, its old entry kept while it holds  ${file}`)
+    return { one: { file, hash, noisy: true, band }, after }
+  }
+  const one = { file, hash, wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band }
+  const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
+  say(`  ${one.wallS.toFixed(1).padStart(6)} s  ${words}  ${verdict}  ${file}`)
+  return { one, after }
 }
 
 /**
@@ -276,29 +325,19 @@ async function main(words) {
   }
   const measured = []
   let before = await look()
-  for (const file of files) {
-    const ran = await runAlone(file, path.join(LOGS, `${path.basename(file)}.log`))
-    const after = await look()
-    const reading = fileThreads({ busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
-    const words = threadsWords({ reading, busy: ran.busy, wallMs: ran.wallMs, idle: [before, after] })
-    before = after
-    const bytes = (() => {
-      try {
-        return readFileSync(file)
-      } catch {
-        return null
-      }
-    })()
-    const hash = bytes === null ? null : contentHash(bytes)
-    if (reading.why) {
-      console.log(`  ${(ran.wallMs / 1000).toFixed(1).padStart(6)} s  ${words}: not listed, its old entry kept while it holds  ${file}`)
-      measured.push({ file, hash, noisy: true, band: bands.get(keyOf(file)) ?? null })
-      continue
+  const hashOf = (file) => {
+    try {
+      return contentHash(readFileSync(file))
+    } catch {
+      return null
     }
-    const one = { file, hash, wallS: ran.wallMs / 1000, cpuS: (reading.threads * ran.wallMs) / 1000, threads: reading.threads, passed: ran.passed, band: bands.get(keyOf(file)) ?? null }
-    measured.push(one)
-    const verdict = !one.passed ? 'failed: not listed' : one.wallS < LEAST_WALL_S ? `under ${LEAST_WALL_S} s: not listed` : one.band === null ? 'no band in the gate logs: not listed' : one.threads <= MOST_THREADS ? 'sleep-bound' : 'busy: not listed'
-    console.log(`  ${one.wallS.toFixed(1).padStart(6)} s  ${words}  ${verdict}  ${file}`)
+  }
+  const threads = os.cpus().length
+  for (const file of files) {
+    const run = (one) => runAlone(one, path.join(LOGS, `${path.basename(one)}.log`))
+    const got = await measureFile({ file, before, look, run, threads, band: bands.get(keyOf(file)) ?? null, hashOf, say: (line) => console.log(line) })
+    before = got.after
+    if (got.one !== null) measured.push(got.one)
   }
   const found = listTextOf({ data: path.dirname(where.list), repo: process.cwd(), read: readOrNull })
   if (found.fault) console.log(`${found.fault}: the repo's list is the old one`)

@@ -11,8 +11,11 @@
 // worktree on every way out it has (review, 1): the processes started in it are stopped first (tools/test.mjs stopInside), then
 // tools/remove-task-folder.mjs (the packages' link alone first). A turn stopped from outside leaves its folder: the next turn, or the next
 // start while no job of its own runs, sweeps it. After a give-way to a gate the job stops its queue process and waits again with the files
-// not yet measured, at a new place in the line: its turn is never kept, so a gate never waits for it (review, 3). With no quiet PC in
-// WAIT_MS its files roll to the next day; the whole job ends by HARD_MS, before the age at which a start no longer asks its pid.
+// not yet measured, at a new place in the line: its turn is never kept, so a gate never waits for it (review, 3). F169 (c) part 2 (chat 1,
+// 2026-12-14): with no quiet PC in QUIET_WAIT_MS (the board's queue is seldom empty) it waits on as an ordinary yield measure job, still alone
+// and giving way to every gate; a file whose idle looks show the PC's own load over the line (tools/sleepBound.mjs loadOf) is not counted
+// and rolls to the next day. With no turn in WAIT_MS its files roll to the next day; the whole job ends by HARD_MS, before the age at which
+// a start no longer asks its pid.
 //   node tools/sleepDaily.mjs due [--board <dir>] [--data <dir>]                                  the files due today (reads only)
 //   node tools/sleepDaily.mjs start --board <dir> --data <dir> [--temp <dir>]                      one JSON line: { started, files, pid, log } or { started: false, why }
 //   node tools/sleepDaily.mjs run --board <dir> --data <dir> --temp <dir> --log <file> <file...>   the job itself (the start makes it; it writes its log)
@@ -26,16 +29,18 @@ import path from 'node:path'
 
 import { parseCreated, powershell, wmiCreateScript } from '../src/keeperStart.mjs'
 import { processStart } from '../src/landing.mjs'
-import { contentHash, DAILY_MOST, driftOf, dueFiles, gatesSince, listTextOf, localDay, SLEEP_DATA, sleepListOf } from '../src/sleepPool.mjs'
+import { contentHash, DAILY_MOST, driftOf, dueFiles, gatesSince, listTextOf, localDay, MOST_LOAD_SHARE, SLEEP_DATA, sleepListOf } from '../src/sleepPool.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
-import { gateRows, landedGates, strictSet, writeWhole } from './sleepBound.mjs'
+import { gateRows, landedGates, loadedOf, strictSet, writeWhole } from './sleepBound.mjs'
 import { removeTaskFolder } from './remove-task-folder.mjs'
 import { stopInside, stopTree } from './test.mjs'
 
 export { DAILY_MOST }
 /** The queue label of the measurement: a yield (it gives way to gates) measure job (it runs alone). */
 export const LABEL = 'yield:measure-sleep-bound'
-/** The most the measurement waits in the queue for its turn on a quiet PC; then its files roll to the next day. */
+/** Part 2: the most the measurement waits for a quiet PC (HEAVY_RUN_IDLE); then it waits on as an ordinary yield measure job (the game's slow-tier-late, B1688). */
+export const QUIET_WAIT_MS = 4 * 60 * 60 * 1000
+/** The most the measurement waits in the queue for its turn; then its files roll to the next day. */
 export const WAIT_MS = 20 * 60 * 60 * 1000
 /** The whole job's end: a turn that still runs then is stopped with all it started (its folder is swept by the next turn or start). */
 export const HARD_MS = 22 * 60 * 60 * 1000
@@ -234,22 +239,27 @@ export async function startDaily({ board, data, temp, now = null, read = bytesOr
 }
 
 /**
- * One queue run of the job: the main checkout's queue runs `turn` with `files` as a yield measure job that waits for a quiet PC
- * (HEAVY_RUN_IDLE), in `temp`. `{ done, ranNow, gaveWay, timedOut, code }`: `done` the files its turn finished (its `done (exit N): <file>`
- * lines). A give-way to a gate stops the queue process at once (it gave the slot back before it said so, and holds nothing): the job waits
+ * One queue run of the job: the main checkout's queue runs `turn` with `files` as a yield measure job, in `temp`, that waits for a quiet PC
+ * (HEAVY_RUN_IDLE) until `idleUntil`, after it as an ordinary one (part 2). `{ done, loaded, ranNow, gaveWay, timedOut, switched, code }`:
+ * `done` the files its turn finished (its `done (exit N): <file>` lines), `loaded` those read under load (`loaded (N%): <file>`: `{ file,
+ * percent }`); `switched` when its wait for a quiet PC was stopped at `idleUntil` with no turn (the job queues again as an ordinary run). A give-way to a gate stops the queue process at once (it gave the slot back before it said so, and holds nothing): the job waits
  * again from a new place, so its turn is never kept (review, 3). Not running at `waitUntil`: stopped. Still running at `hardEnd`: stopped
  * with all it started. The queue's waiting lines stay out of the log; every other line goes to `log`.
  */
-export function measureQueued({ board, data, temp, files, log, env = process.env, waitUntil, hardEnd, now = Date.now, checkMs = 30_000 }) {
+export function measureQueued({ board, data, temp, files, log, env = process.env, idleUntil = Infinity, waitUntil, hardEnd, now = Date.now, checkMs = 30_000 }) {
   return new Promise((resolve) => {
     mkdirSync(temp, { recursive: true })
     const command = [process.execPath, path.join(board, 'tools', 'sleepDaily.mjs'), 'turn', '--board', board, '--data', data, '--temp', temp, ...files]
-    const child = spawn(process.execPath, [path.join(board, 'tools', 'one-at-a-time.mjs'), LABEL, '--', ...command], { cwd: temp, windowsHide: true, env: { ...env, HEAVY_RUN_IDLE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] })
+    const idle = now() < idleUntil
+    const { HEAVY_RUN_IDLE: _idle, ...plain } = env
+    const child = spawn(process.execPath, [path.join(board, 'tools', 'one-at-a-time.mjs'), LABEL, '--', ...command], { cwd: temp, windowsHide: true, env: idle ? { ...plain, HEAVY_RUN_IDLE: '1' } : plain, stdio: ['ignore', 'pipe', 'pipe'] })
     const done = []
+    const loaded = []
     let ranNow = false
     let running = false
     let gaveWay = false
     let timedOut = false
+    let switched = false
     const take = (line) => {
       if (line.includes(`${LABEL} runs now`)) {
         ranNow = true
@@ -262,6 +272,8 @@ export function measureQueued({ board, data, temp, files, log, env = process.env
       }
       const finished = /^done \(exit [^)]*\): (.+)$/.exec(line)
       if (finished !== null) done.push(finished[1])
+      const underLoad = /^loaded \((\d+)%\): (.+)$/.exec(line)
+      if (underLoad !== null) loaded.push({ file: underLoad[2], percent: Number(underLoad[1]) })
       if (line !== '' && !line.startsWith('waiting for')) log(line)
     }
     const out = linesTo(take)
@@ -279,6 +291,10 @@ export function measureQueued({ board, data, temp, files, log, env = process.env
         stopping = true
         timedOut = true
         child.kill()
+      } else if (!running && idle && now() >= idleUntil) {
+        stopping = true
+        switched = true
+        child.kill()
       }
     }, checkMs)
     child.on('error', (error) => log(`the queue could not start: ${error.message}`))
@@ -286,36 +302,50 @@ export function measureQueued({ board, data, temp, files, log, env = process.env
       clearInterval(watch)
       out.end()
       err.end()
-      resolve({ done, ranNow, gaveWay, timedOut, code })
+      resolve({ done, loaded, ranNow, gaveWay, timedOut, switched, code })
     })
   })
 }
 
 /**
  * The job: queue runs (`queue`, measureQueued's shape) until every file is measured. After a give-way it waits again with the files not yet
- * measured; one bound for the whole job (WAIT_MS to wait, HARD_MS to end), never one per wait (review, cheap 3). `{ ok, left }`.
+ * measured; one bound for the whole job (QUIET_WAIT_MS for a quiet PC, WAIT_MS to wait, HARD_MS to end), never one per wait (review, cheap 3).
+ * Part 2: a file read under load is not measured again today: it rolls, with its line. `{ ok, left }`: `left` the files not measured.
  */
-export async function runJob({ board, data, temp, files, log, env = process.env, queue = measureQueued, now = Date.now, waitMs = WAIT_MS, hardMs = HARD_MS }) {
+export async function runJob({ board, data, temp, files, log, env = process.env, queue = measureQueued, now = Date.now, quietMs = QUIET_WAIT_MS, waitMs = WAIT_MS, hardMs = HARD_MS }) {
   const began = now()
+  const idleUntil = began + quietMs
   const waitUntil = began + waitMs
   const hardEnd = began + hardMs
-  let left = [...files]
-  log(`began: ${left.join(', ')}`)
+  const measured = new Set()
+  const rolled = new Set()
+  // The files still to measure today, in their order; `files` less `measured`: those not measured (the rolled ones among them).
+  const waiting = () => files.filter((file) => !measured.has(keyOf(file)) && !rolled.has(keyOf(file)))
+  const ended = () => ({ ok: measured.size === new Set(files.map(keyOf)).size, left: files.filter((file) => !measured.has(keyOf(file))) })
+  log(`began: ${files.join(', ')}`)
   for (;;) {
-    const got = await queue({ board, data, temp, files: left, log, env, waitUntil, hardEnd })
-    const done = new Set(got.done.map(keyOf))
-    left = left.filter((file) => !done.has(keyOf(file)))
-    if (left.length === 0) return { ok: true, left }
+    const got = await queue({ board, data, temp, files: waiting(), log, env, idleUntil, waitUntil, hardEnd })
+    for (const file of got.done) measured.add(keyOf(file))
+    for (const one of got.loaded ?? []) {
+      log(`measured under load: ${one.file} (the PC's own load ${one.percent}%, over ${Math.round(MOST_LOAD_SHARE * 100)}%): rolls to the next day`)
+      rolled.add(keyOf(one.file))
+    }
+    const left = waiting()
+    if (left.length === 0) return ended()
+    if (got.switched) {
+      log(`no quiet PC within ${Math.round(quietMs / 3_600_000)} h: ${left.join(', ')} wait on as an ordinary yield measure job (alone, giving way to every gate)`)
+      continue
+    }
     if (got.timedOut || (got.gaveWay && now() >= waitUntil)) {
-      log(`no quiet PC within ${Math.round(waitMs / 3_600_000)} h: ${left.join(', ')} roll to the next day`)
-      return { ok: false, left }
+      log(`no turn within ${Math.round(waitMs / 3_600_000)} h: ${left.join(', ')} roll to the next day`)
+      return ended()
     }
     if (got.gaveWay) {
       log(`gave way to a gate: ${left.join(', ')} wait again, from a new place in the line (so its turn is never kept)`)
       continue
     }
     log(`not measured: ${left.join(', ')} (the queue ended with ${got.code})`)
-    return { ok: false, left }
+    return ended()
   }
 }
 
@@ -341,7 +371,8 @@ export function measureOne({ cwd, file, list, say, env = process.env }) {
 
 /**
  * The job's queue turn: what stopped turns left swept first, then a worktree at main's head in `temp` with the main checkout's packages
- * linked, each file measured there (`measure`, measureOne's shape) and said `done (exit N): <file>`, and the worktree removed on every way
+ * linked, each file measured there (`measure`, measureOne's shape) and said `done (exit N): <file>` (part 2: `loaded (N%): <file>` when its
+ * reading was under load), and the worktree removed on every way
  * out: what was started in it since the turn began stopped (`stop`), then `remove` (the link alone first, never --force). Its exit code.
  */
 export async function runTurn({ board, data, temp, files, say, measure = measureOne, git = gitHere, remove = removeTaskFolder, stop = stopHere, now = Date.now }) {
@@ -360,7 +391,16 @@ export async function runTurn({ board, data, temp, files, say, measure = measure
     made = true
     symlinkSync(path.join(board, 'node_modules'), path.join(folder, 'node_modules'), 'junction')
     const list = path.join(data, SLEEP_DATA)
-    for (const file of files) say(`done (exit ${await measure({ cwd: folder, file, list, say })}): ${file}`)
+    for (const file of files) {
+      // Part 2: a reading under load (its measurement's loadedLine) is not counted: said with its number, never "done".
+      let load = null
+      const code = await measure({ cwd: folder, file, list, say: (line) => {
+        const seen = loadedOf(line)
+        if (seen !== null && keyOf(seen.file) === keyOf(file)) load = seen.percent
+        say(line)
+      } })
+      say(load === null ? `done (exit ${code}): ${file}` : `loaded (${load}%): ${file}`)
+    }
     return 0
   } catch (error) {
     say(`failed: ${error.message}`)
