@@ -398,8 +398,8 @@ export async function runPieces({ folder: given, results: saves, script, control
       const { name } = piece
       let result = saved.get(name)?.result
       if (result === undefined) {
-        // B1806: between pieces, never in one, and only once this start kept a piece (so a job always gets on): the queue asks while a gate
-        // waits in a turn it keeps.
+        // B1806: it gives way here only, between pieces, once this start kept one; when the queue asks, and when it stops a running piece
+        // itself: roles/protocol.md, the row "`<lock>.pieces-<pid>-<turn>`".
         if (fresh > 0 && signal?.asked()) {
           stopped = GAVE_WAY
           signal.gave()
