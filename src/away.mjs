@@ -44,6 +44,16 @@ export const STILL_AWAKE_MS = 10 * 60_000
 export const PAIR_NAME = 'away'
 /** F148: the name of the board's second pair, which holds the PC awake while work is in flight (src/workAwake.mjs). */
 export const WORK_PAIR_NAME = 'work'
+/**
+ * F172 (chat 1's overlap): the work pair's second name. Two pairs of one name cannot overlap (the guard's mutex
+ * Local\ClaudeStayAwakeGuard-<name>), so the work pair takes turns between `work` and `work2`: the next one starts OVERLAP_MS before the
+ * old one's until, and the old one ends by itself.
+ */
+export const WORK_PAIR_SPARE = 'work2'
+/** F172: the second name of each pair that overlaps at its renewal (Away's pair has none: it keeps one name and the end timer). */
+export const SPARE_NAMES = Object.freeze({ [WORK_PAIR_NAME]: WORK_PAIR_SPARE })
+/** F172: a pair with a second name starts the next one this long before the old one's until (ms). */
+export const OVERLAP_MS = 90_000
 
 /** Local time as the guard reads it: yyyy-MM-dd HH:mm. */
 export function untilText(ms) {
@@ -95,8 +105,8 @@ export function isPairNamed(name) {
 }
 /** A process of the board's Away pair: one of the scripts with -Name away. */
 export const isBoardPair = isPairNamed(PAIR_NAME)
-/** The board's own pairs (F148: Away's and the work pair): never a chat's. */
-const BOARD_NAMES = [PAIR_NAME, WORK_PAIR_NAME].map(nameRule)
+/** The board's own pairs (F148: Away's and the work pair, F172: under both its names): never a chat's. */
+const BOARD_NAMES = [PAIR_NAME, WORK_PAIR_NAME, WORK_PAIR_SPARE].map(nameRule)
 /** A keeper or guard that is not the board's (a pair a chat started for the person). */
 export const isOtherPair = one => isKeeperLine(one) && !BOARD_NAMES.some(rule => rule.test(String(one.commandLine)))
 
@@ -106,9 +116,12 @@ export function untilMs(text) {
   return found === null ? null : new Date(Number(found[1]), Number(found[2]) - 1, Number(found[3]), Number(found[4]), Number(found[5])).getTime()
 }
 
+/** F172: the until (ms) on one process's command line, or null. */
+const lineUntil = one => untilMs(/-Until\s+["']?([^"'\s]+(?:\s\d{2}:\d{2})?)/i.exec(String(one?.commandLine ?? ''))?.[1])
+
 /** F172: the latest until (ms) on the command lines of `pair`'s processes, or null. */
 function pairUntil(pair) {
-  const ends = pair.map(one => untilMs(/-Until\s+["']?([^"'\s]+(?:\s\d{2}:\d{2})?)/i.exec(String(one?.commandLine ?? ''))?.[1])).filter(Number.isFinite)
+  const ends = pair.map(lineUntil).filter(Number.isFinite)
   return ends.length === 0 ? null : Math.max(...ends)
 }
 
@@ -133,8 +146,13 @@ function untilOfLine(line) {
  * already ran since that until. The timer is armed again at every start and listing, and taken back when the wish goes off. It is never
  * armed past the wish's own until (Away's: the person's until, never extended): only a wish without an until is renewed (`ask`: how
  * long the guard is asked for then, OPEN_ASK_MS by default).
+ * F172, the overlap: a pair with a second name (`spare`, SPARE_NAMES: the work pair's `work2`) is ours under either name. A start picks the
+ * name that is not running; OVERLAP_MS before the latest known until a second timer starts the next pair under the other name while the
+ * old one still runs, and the old one ends by itself; the end timer stays as the fallback (an early start that WMI refused). Nothing
+ * starts while a pair runs past that until (both running: the wait is for the older one's end, never a third). Off writes the stop file
+ * of both names, and Away on again takes both back.
  */
-export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
+export function keepers({ dir, run, name = PAIR_NAME, spare = SPARE_NAMES[name] ?? null, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let started = false
   let startedAt = -Infinity
   let readyAt = -Infinity
@@ -154,52 +172,74 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
   let offAt = null
   let isOn = false
   let chain = Promise.resolve()
-  // F172: the wish the caller gave last (null: off), the renewal timer and the pair's until it is armed for (ms).
+  // F172: the wish the caller gave last (null: off), the renewal timers and the until they are armed for (ms).
   let wish = null
-  let timer = null
+  let timers = []
   let armedFor = null
+  // F172: the until of each of our names known to run (from the last listing, and from each start WMI took since).
+  let known = new Map()
   const here = () => exists(join(dir, 'stay-awake-guard.ps1'))
-  const stopFile = join(dir, `stay-awake-${name}.stop`)
-  const isOurs = isPairNamed(name)
+  const names = spare === null ? [name] : [name, spare]
+  const stopFiles = names.map(one => join(dir, `stay-awake-${one}.stop`))
+  const rules = new Map(names.map(one => [one, isPairNamed(one)]))
+  const isOurs = one => [...rules.values()].some(rule => rule(one))
+  const latestKnown = () => Math.max(-Infinity, ...known.values())
 
   const disarm = () => {
-    if (timer !== null) { try { clearTimer(timer) } catch {} }
-    timer = null
+    for (const one of timers) { try { clearTimer(one) } catch {} }
+    timers = []
     armedFor = null
   }
   // A wish with an until is never renewed: its pair ends at that until for good (Away's person's until).
   const renews = () => isOn && wish !== null && wish !== undefined && (wish.until === null || wish.until === undefined)
+  // The moments a renewal for `end` is due: with a second name OVERLAP_MS before it (the overlap) and after it (the fallback).
+  const dueTimes = end => (spare === null ? [end + RENEW_AFTER_MS] : [end - OVERLAP_MS, end + RENEW_AFTER_MS])
   function arm(end) {
     if (!Number.isFinite(end)) return
-    if (timer !== null && armedFor === end) return
+    if (timers.length > 0 && armedFor === end) return
     disarm()
     if (!renews()) return
     armedFor = end
-    const wait = Math.min(LONGEST_TIMER_MS, Math.max(0, end + RENEW_AFTER_MS - now()))
-    timer = setTimer(() => fire(end), wait)
-    timer?.unref?.()
+    for (const due of dueTimes(end)) {
+      const timer = setTimer(() => fire(end, due, timer), Math.min(LONGEST_TIMER_MS, Math.max(0, due - now())))
+      timer?.unref?.()
+      timers.push(timer)
+    }
   }
-  function fire(end) {
-    timer = null
-    armedFor = null
+  function fire(end, due, timer) {
+    timers = timers.filter(one => one !== timer)
     // A timer that fired before its time (the longest wait, or a clock that moved) is armed again for the rest.
-    if (now() < end + RENEW_AFTER_MS) { arm(end); return }
+    if (now() < due) {
+      const again = setTimer(() => fire(end, due, again), Math.min(LONGEST_TIMER_MS, due - now()))
+      again?.unref?.()
+      timers.push(again)
+      return
+    }
     chain = chain.then(async () => {
       if (!renews() || stopPending || stopSince !== null || !here()) return
-      // A listing that found the pair gone already started it again after that until.
-      if (startedAt >= end) return
+      // Renewed already: a pair is known to run past that until (a start, or a listing that found the pair gone and started it).
+      if (latestKnown() > end) return
+      if (spare === null && startedAt >= end) return
       await start(wish)
     }).catch(() => {})
   }
+  // The name for the next start: one not known to run (the main name first), else the one whose until is earliest (the older one, which
+  // ended or is ending): never the newer one, which may hold its mutex.
+  const nextName = () => [...names].sort((a, b) => (known.get(a) ?? -Infinity) - (known.get(b) ?? -Infinity))[0]
   async function start(away) {
     startedAt = now()
     const until = untilText(away.until ?? now() + (away.ask ?? OPEN_ASK_MS))
+    const which = nextName()
     let output = ''
-    try { output = await run(keeperStartScript({ dir, until, name })) } catch {}
+    try { output = await run(keeperStartScript({ dir, until, name: which })) } catch {}
     readyAt = now()
     // A start WMI took only says that a process was made: a listing that shows the pair ends the note.
-    if (startedPid(output) === null) startFailed = true
-    else arm(untilMs(until))
+    if (startedPid(output) === null) {
+      startFailed = true
+      return
+    }
+    known.set(which, untilMs(until))
+    arm(untilMs(until))
   }
 
   async function step(away, rawListing) {
@@ -230,29 +270,30 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
         return
       }
       if (stopSince === null) stopSince = now()
-      try {
-        await again(() => writeStop(stopFile))
-        stopRefused = false
-      } catch {
-        stopRefused = true
+      // F172: the stop file of every name of the pair (the work pair: both, also the one not running).
+      stopRefused = false
+      for (const file of stopFiles) {
+        try { await again(() => writeStop(file)) } catch { stopRefused = true }
       }
       return
     }
-    // Away on (again): a stop in progress ends and its stop file is taken back.
+    // Away on (again): a stop in progress ends and its stop files are taken back.
     others = ''
     if (stopSince !== null) {
-      try { await removeStop(stopFile) } catch {}
+      for (const file of stopFiles) { try { await removeStop(file) } catch {} }
     }
     stopSince = null
     stopFailed = false
     stopRefused = false
     if (listing === null) return
     const ours = listing.list.filter(isOurs)
+    // F172: the listing is what runs: each name it shows, with its until.
+    known = new Map(names.flatMap(one => { const until = pairUntil(ours.filter(rules.get(one))); return until === null ? [] : [[one, until]] }))
     if (ours.length > 0) {
       startFailed = false
       shownAt = now()
       startedAt = -Infinity
-      arm(pairUntil(ours))
+      arm(latestKnown())
       return
     }
     if (now() - startedAt < RESTART_AFTER_MS) return
@@ -282,7 +323,10 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
       }
       isOn = on
       wish = on ? away : null
-      if (!on) disarm()
+      if (!on) {
+        disarm()
+        known = new Map()
+      }
       chain = chain.then(() => step(away, listing)).catch(() => {})
       return chain
     },

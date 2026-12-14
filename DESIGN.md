@@ -12410,15 +12410,16 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
 - **The keepers** (src/away.mjs) are a pair of the board's own (`-Name away`, its own stop file), started through WMI and ended only by that
   stop file, never killed; a pair a chat started is never touched. `keepAwakeDir` is always a whole path (`keepAwakeDirOf`): WMI works from
   another folder than the board, which looks whether the scripts are there.
-- **Renewal at the end, never at the next look** (F172, 2026-12-14: the F148 work pair ended at its until 12:16:02, its keeper let go at
-  12:16:13, the PC idle-slept at 12:16:14 and the next listing came only when the person woke it at 12:22). A wish without an until (Away
-  without one: the guard is asked for 24 h; the work pair: `{ ask: WORK_ASK_MS }`, 2 h) is started again by one timer at the pair's until
-  plus `RENEW_AFTER_MS` (6 s: the guard looks every 5 s, so it let go of its mutex), with the caller's last wish, without a listing and
-  without the 2-minute rule. The timer is armed by a start WMI took and by a listing that shows the pair (its `-Until`), armed again on
-  each, taken back when the wish goes off, unref'd, fires once (early: armed again for the rest), and starts nothing while off or stopping
-  or when a listing already started the pair after that until. A wish with an until (Away's, the person's) is never renewed. **Left:** the
-  pair's keeper (stay-awake.ps1, a 30 s tick) can let go up to ~10 s before the new guard holds; an idle-expired PC sleeps in that second.
-  Only an overlapping second pair under another name would close it.
+- **Renewal before the end, never at the next look** (F172, 2026-12-14: the F148 work pair ended at its until 12:16:02, its keeper let go
+  at 12:16:13, the PC idle-slept at 12:16:14 and the next listing came only when the person woke it at 12:22). The guard's mutex
+  (Local\ClaudeStayAwakeGuard-<name>) keeps two pairs of one name from overlapping, so the work pair (`{ ask: WORK_ASK_MS }`, 2 h) takes
+  turns between two names, `work` and `work2` (`SPARE_NAMES`): `OVERLAP_MS` (90 s) before the latest known until a timer starts the next
+  pair under the name that is not running (else the older one's), and the old one ends by itself. A timer at the until plus
+  `RENEW_AFTER_MS` (6 s) is the fallback for a missed early start. Nothing starts while a pair is known to run past that until: with both
+  running (a board restart in the overlap) it waits for the older one's end, never a third. Both names are the board's (`BOARD_NAMES`),
+  and off writes the stop file of both. Away's pair keeps one name: without an until (24 h) only the end timer renews it; with the
+  person's until it is never renewed or extended. The timers are armed by a start WMI took and by a listing that shows the pair (its
+  `-Until`), armed again on each, taken back when the wish goes off, unref'd, and start nothing while off or stopping.
 - **Only a listing that shows the pair proves that the PC stays awake.** The note "The keepers did not start: the PC may sleep." stands from a
   refused start. "The board does not see its keepers running: the PC may sleep." stands once no listing has shown the pair for 2 minutes
   (`NOT_SHOWN_MS`: a start WMI took that ended at once, or listings that keep failing while the pair may well run). Each goes only with a listing that shows the pair. While any note of the keepers is up, the line does not say that the PC

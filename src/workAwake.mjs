@@ -2,7 +2,7 @@
 // middle of a go-live (fix list 1187, 958 before it): the hooks hold the PC only while a chat's turn runs, and Away needs the person's
 // click. Work in flight: the landing lock (data/landing.lock) exists, or the test queue (tools/one-at-a-time.mjs, read by
 // src/testQueue.mjs) holds a slot or has a ticket in its queue or settle room. A run that waits for an idle PC is no work: it waits for
-// the PC to have nothing to do. The pair is Away's own machinery (src/away.mjs `keepers`) under its own name (`-Name work`): its own
+// the PC to have nothing to do. The pair is Away's own machinery (src/away.mjs `keepers`) under its own names (`-Name work`, and `work2` at each renewal, F172): its own
 // locks, its own stop file and its own log, so it never ends the person's pair, Away's pair or a chat's. Away stays as it is.
 
 import { WORK_PAIR_NAME } from './away.mjs'
