@@ -222,7 +222,9 @@ const job = (name, { order, flag, pidFile, results = '-' }) => ['node', jobFile,
 
 /** The measurement: says whether it started alone (no other slot held, no process of the backfill's left), and runs until `flag`. */
 const MEASURE = `const fs = require('fs'); const [order, flag, slots, pids, allEnd] = process.argv.slice(1);
-const alive = pid => { try { process.kill(pid, 0); return true } catch (error) { return error.code !== 'ESRCH' } };
+// as the queue's pidRuns: on Linux an ended process its parent has not collected (state Z) is gone
+const ended = pid => { if (process.platform !== 'linux') return false; try { const s = fs.readFileSync('/proc/' + pid + '/stat', 'utf8'); return s[s.lastIndexOf(')') + 2] === 'Z' } catch { return false } };
+const alive = pid => { try { process.kill(pid, 0); return !ended(pid) } catch (error) { return error.code !== 'ESRCH' } };
 const held = JSON.parse(fs.readFileSync(slots, 'utf8')).filter(one => fs.existsSync(one));
 const left = JSON.parse(fs.readFileSync(pids, 'utf8')).filter(one => fs.existsSync(one)).map(one => Number(fs.readFileSync(one, 'utf8'))).filter(alive);
 fs.appendFileSync(order, 'm start ' + (held.length === 0 && left.length === 0 ? 'alone' : 'NOT alone: ' + JSON.stringify({ held, left })) + '\\n');
