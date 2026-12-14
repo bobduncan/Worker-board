@@ -15,7 +15,8 @@ import test from 'node:test'
 
 import { contentHash, dueFiles, listTextOf, SLEEP_DATA, SLEEP_LIST } from '../src/sleepPool.mjs'
 import { listPathOf } from '../tools/sleepBound.mjs'
-import { DAILY_MOST, HARD_MS, LABEL, leftoversOf, measureQueued, runJob, runTurn, startDaily, startedNear, startJob, startWhy, sweepLeftovers, WAIT_MS } from '../tools/sleepDaily.mjs'
+import { DAILY_MOST, HARD_MS, LABEL, leftoversOf, measureQueued, QUIET_WAIT_MS, runJob, runTurn, startDaily, startedNear, startJob, startWhy, sweepLeftovers, WAIT_MS } from '../tools/sleepDaily.mjs'
+import { loadedLine } from '../tools/sleepBound.mjs'
 import { removeTaskFolder } from '../tools/remove-task-folder.mjs'
 import { waitFor } from './waitFor.mjs'
 
@@ -294,6 +295,7 @@ if (mode !== 'wait') console.log('one-at-a-time: ${LABEL} runs now (waited 0 s)'
 if (mode === 'turn') { console.log('done (exit 0): test/a.test.mjs'); console.log('measuring test/b.test.mjs'); setTimeout(() => process.exit(0), 300) }
 if (mode === 'giveway') { console.log('one-at-a-time: ${LABEL} gives way to a gate (its command starts over at its next turn)'); console.log('waiting for gate (since 09:00)'); hold() }
 if (mode === 'long') hold()
+if (mode === 'loaded') { console.log('loaded (28%): test/a.test.mjs'); console.log('done (exit 0): test/b.test.mjs'); setTimeout(() => process.exit(0), 300) }
 `)
   const temp = join(root, 'temp')
   const data = join(root, 'data')
@@ -327,6 +329,54 @@ if (mode === 'long') hold()
   // Review (cheap 3): a turn that still runs at the job's hard end is stopped with all it started.
   const hard = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'long' }, waitUntil: 10, hardEnd: 20, now: turnClock(30) })
   assert.deepEqual(picked(hard), { done: [], ranNow: true, gaveWay: false, timedOut: true })
+  // Part 2: no turn on a quiet PC by its quiet wait's end (idleUntil): that wait is stopped, the job not ended (switched); a waiting
+  // queue process holds nothing.
+  const quietEnd = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'wait' }, idleUntil: Date.now() + 300, waitUntil: Date.now() + 60_000, hardEnd: Date.now() + 60_000 })
+  assert.deepEqual({ ...picked(quietEnd), switched: quietEnd.switched }, { done: [], ranNow: false, gaveWay: false, timedOut: false, switched: true })
+  assert.equal(JSON.parse(readFileSync(said, 'utf8')).idle, '1', 'until then it waited for a quiet PC')
+  // Past it, the job queues as an ordinary yield measure job: the same label and command, without HEAVY_RUN_IDLE.
+  const ordinary = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'turn' }, idleUntil: 10, waitUntil: Date.now() + 60_000, hardEnd: Date.now() + 60_000, now: () => 20 })
+  assert.deepEqual({ ...picked(ordinary), switched: ordinary.switched }, { done: ['test/a.test.mjs'], ranNow: true, gaveWay: false, timedOut: false, switched: false })
+  const asOrdinary = JSON.parse(readFileSync(said, 'utf8'))
+  assert.equal(asOrdinary.idle, null, 'no longer waiting for a quiet PC')
+  assert.deepEqual(asOrdinary.argv, [LABEL, '--', process.execPath, join(board, 'tools', 'sleepDaily.mjs'), 'turn', '--board', board, '--data', data, '--temp', temp, ...files])
+  // A reading under load: its file is named with the load, never done.
+  const loaded = await measureQueued({ ...base, env: { ...cleanEnv(), FAKE: 'loaded' }, waitUntil: Date.now() + 60_000, hardEnd: Date.now() + 60_000 })
+  assert.deepEqual(loaded.done, ['test/b.test.mjs'])
+  assert.deepEqual(loaded.loaded, [{ file: 'test/a.test.mjs', percent: 28 }])
+})
+
+test('F169 (c) part 2, chat 1\'s review: a queue process stopped at the end of its quiet wait or of its whole wait goes with its tree: a turn it granted in that same tick never measures on without a slot', async (t) => {
+  const root = mkdtempSync(join(os.tmpdir(), 'sleep-daily-tree-'))
+  const board = join(root, 'board')
+  mkdirSync(join(board, 'tools'), { recursive: true })
+  const pidFile = join(root, 'turn.pid')
+  const pids = []
+  t.after(() => {
+    for (const pid of pids) killTree(pid)
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  })
+  // A made-up queue that granted the turn, its "runs now" line not read yet: the turn (its own child) runs, and the queue says nothing. The
+  // turn is started detached: on Windows node's plain children go with their parent anyway (libuv's job object, kill on close), but a
+  // process the turn started detached (a board a test starts) outlives a TerminateProcess of the queue; only its tree's stop takes it.
+  writeFileSync(join(board, 'tools', 'one-at-a-time.mjs'), `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const turn = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: true })
+writeFileSync(${JSON.stringify(pidFile)}, String(turn.pid))
+setInterval(() => {}, 1000)
+`)
+  // The job's clock: it stands still until the turn is there, then jumps past the end given.
+  const now = () => (existsSync(pidFile) ? 10_000 : 0)
+  const base = { board, data: join(root, 'data'), temp: join(root, 'temp'), files: ['test/a.test.mjs'], log: () => {}, env: cleanEnv(), checkMs: 50, hardEnd: 1e12, now }
+  for (const [what, ends] of [['its quiet wait', { idleUntil: 5_000, waitUntil: 1e12 }], ['its whole wait', { waitUntil: 5_000 }]]) {
+    rmSync(pidFile, { force: true })
+    const got = await measureQueued({ ...base, ...ends })
+    assert.equal(got.ranNow, false, what)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    pids.push(pid)
+    await waitFor(() => gone(pid), `the turn gone after ${what}`, 5_000).catch(() => {})
+    assert.equal(gone(pid), true, `at the end of ${what} the turn its queue process had started still runs (pid ${pid})`)
+  }
 })
 
 test('F169 (c), review 3: the job: after a give-way it waits again with the files not yet measured, all under one bound; at its wait\'s end the rest roll to the next day', async () => {
@@ -351,7 +401,7 @@ test('F169 (c), review 3: the job: after a give-way it waits again with the file
   // No turn by the end of its wait.
   const rolled = await runJob({ ...base, files: [a], queue: async () => ({ done: [], ranNow: false, gaveWay: false, timedOut: true, code: null }) })
   assert.deepEqual(rolled, { ok: false, left: [a] })
-  assert.match(lines.at(-1), /^no quiet PC within 20 h: test\/a\.test\.mjs roll to the next day$/)
+  assert.match(lines.at(-1), /^no turn within 20 h: test\/a\.test\.mjs roll to the next day$/)
   // A give-way after its wait's end: no new wait.
   let asked = 0
   const late = await runJob({ ...base, files: [a, b], queue: async () => {
@@ -362,6 +412,42 @@ test('F169 (c), review 3: the job: after a give-way it waits again with the file
   } })
   assert.deepEqual(late, { ok: false, left: [b] })
   assert.equal(asked, 1)
+})
+
+test('F169 (c) part 2: no quiet PC within 4 h: the job waits on as an ordinary yield measure job, under the same 20 h bound; a file measured under load rolls to the next day, a quiet one counts', async () => {
+  const a = 'test/a.test.mjs'
+  const b = 'test/b.test.mjs'
+  const c = 'test/c.test.mjs'
+  assert.equal(QUIET_WAIT_MS, 4 * 60 * 60 * 1000)
+  const calls = []
+  const lines = []
+  let clock = 1_000
+  const base = { board: 'B:', data: 'D:', temp: 'T:', log: (line) => lines.push(line), now: () => clock }
+  const answer = (more) => ({ done: [], loaded: [], ranNow: false, gaveWay: false, timedOut: false, switched: false, code: null, ...more })
+  const answers = [answer({ switched: true }), answer({ ranNow: true, done: [a, c], loaded: [{ file: b, percent: 31 }], code: 0 })]
+  const queue = async (one) => {
+    calls.push(one)
+    clock += 1_000
+    return answers.shift()
+  }
+  assert.deepEqual(await runJob({ ...base, files: [a, b, c], queue }), { ok: false, left: [b] })
+  assert.deepEqual(calls.map((one) => [one.files, one.idleUntil, one.waitUntil, one.hardEnd]), [[[a, b, c], 1_000 + QUIET_WAIT_MS, 1_000 + WAIT_MS, 1_000 + HARD_MS], [[a, b, c], 1_000 + QUIET_WAIT_MS, 1_000 + WAIT_MS, 1_000 + HARD_MS]], 'one bound for the whole job')
+  assert.deepEqual(lines.slice(1), [
+    'no quiet PC within 4 h: test/a.test.mjs, test/b.test.mjs, test/c.test.mjs wait on as an ordinary yield measure job (alone, giving way to every gate)',
+    'measured under load: test/b.test.mjs (the PC\'s own load 31%, over 25%): rolls to the next day',
+  ])
+  // Under load and then a give-way: the loaded file rolls, the rest wait again; once those are measured the job ends with the loaded one left.
+  lines.length = 0
+  const more = [answer({ ranNow: true, gaveWay: true, loaded: [{ file: a, percent: 40 }] }), answer({ ranNow: true, done: [b], code: 0 })]
+  const rolled = await runJob({ ...base, files: [a, b], queue: async (one) => {
+    calls.push(one)
+    return more.shift()
+  } })
+  assert.deepEqual(rolled, { ok: false, left: [a] })
+  assert.deepEqual(calls.at(-1).files, [b], 'the loaded file is not measured again today')
+  assert.ok(lines.includes('measured under load: test/a.test.mjs (the PC\'s own load 40%, over 25%): rolls to the next day'), lines.join('\n'))
+  // All quiet: every file counts.
+  assert.deepEqual(await runJob({ ...base, files: [a], queue: async () => answer({ ranNow: true, done: [a], code: 0 }) }), { ok: true, left: [] })
 })
 
 test('F169 (c), review 3: with the real queue a gate never waits for the daily measurement: each give-way loses only the file in hand, and its turn is never kept, also after more give-ways than make one kept', { timeout: 240_000 }, async (t) => {
@@ -438,6 +524,15 @@ test('F169 (c), review 1: inside its queue turn: what a stopped turn left is swe
     assert.ok(lower(one.cwd).startsWith(lower(join(temp, 'sleep-daily-'))), one.cwd)
   }
   assert.deepEqual(lines.filter((line) => line.startsWith('done ')), ['done (exit 0): test/a.test.mjs', 'done (exit 1): test/b.test.mjs'])
+  // Part 2: a reading under load is not counted: the turn says so with its number, never "done".
+  lines.length = 0
+  const underLoad = await runTurn({ board, data: join(board, 'data'), temp, files: ['test/a.test.mjs', 'test/b.test.mjs'], say: (line) => lines.push(line), stop: () => {}, measure: async ({ file, say }) => {
+    say(file === 'test/a.test.mjs' ? loadedLine({ wallMs: 30_000, share: 0.3, file }) : '    30.0 s  0.10 threads (run 0.20, idle looks 0.10 and 0.10)  sleep-bound  test/b.test.mjs')
+    return 0
+  } })
+  assert.equal(underLoad, 0)
+  assert.deepEqual(lines.filter((line) => /^(?:done|loaded) /.test(line)), ['loaded (30%): test/a.test.mjs', 'done (exit 0): test/b.test.mjs'])
+  assert.deepEqual(readdirSync(temp), [])
   assert.deepEqual(order.map(([what, folder]) => [what, lower(folder)]), [['stop', lower(left)], ['remove', lower(left)], ['stop', lower(seen[0].cwd)], ['remove', lower(seen[0].cwd)]])
   assert.ok(order[2][2] > 0, 'its own folder\'s processes: those started since the turn began')
   assert.deepEqual(readdirSync(temp), [])

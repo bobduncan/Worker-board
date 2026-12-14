@@ -13498,13 +13498,17 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   and time; it counts as running only while that pid's process was made then (a pid given out again is not it; since F170 read by the landing lock's reader, src/landing.mjs `processStart`, one rule in one place: a read that fails counts as running). Due (src/sleepPool.mjs
   dueFiles, the stale rule staleOf shared with the plan): of today's strict set the files of 20 s or more with no entry, a changed one or one
   over its band, and of the files measured but not pooled those with new content or a stale band; the longest first, at most 6. The job
-  waits in the queue as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (alone, on a quiet PC), holding nothing; its turn sweeps what a
+  waits in the queue as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (alone, on a quiet PC), holding nothing; with no quiet PC in 4 h
+  (part 2, chat 1, 2026-12-14: the board's queue is seldom empty) it waits on as an ordinary yield measure job, still alone and giving way
+  to every gate (as the game's slow-tier-late, B1688); its turn sweeps what a
   stopped turn left, makes a worktree detached at main's head in tempRoot (never the live folder; the packages linked), measures one file
-  at a time (`done (exit N): <file>`), and removes the worktree on every way out: what was started in it stopped first (tools/test.mjs
+  at a time (`done (exit N): <file>`; a reading whose idle looks show the PC's own load over a quarter of its threads, MOST_LOAD_SHARE,
+  tools/sleepBound.mjs loadOf, is not counted: `loaded (N%): <file>`, and the job logs `measured under load: <file> (the PC's own load
+  N%, over 25%): rolls to the next day`), and removes the worktree on every way out: what was started in it stopped first (tools/test.mjs
   stopInside), then tools/remove-task-folder.mjs (the link first, never --force). A turn stopped from outside leaves its folder; the next
   turn, or the next start while no job of its own runs, sweeps it (only this board's sleep-daily-* worktrees in tempRoot). After a give-way
   to a gate the job stops its queue process and waits again with the files not yet measured, from a new place: its turn is never kept, so
-  a gate never waits for it. No turn in 20 h: its files roll to the next day; the whole job ends by 22 h. Its log and state:
+  a gate never waits for it. No turn in 20 h: its files roll to the next day (`no turn within 20 h: …`); the whole job ends by 22 h. Its log and state:
   data/sleep-daily.log, data/sleep-daily.json. On for the PC's own go-live; under -Config only with `"sleepDaily": true`.
 - **The list** (data/sleep-bound.json, outside git; the repo's test/sleep-bound.json for one release when it is missing or fails its check,
   and the line says so): `entries` the pooled files, `notPooled` the files measured but not pooled (busy, failed, short, no band, noisy),

@@ -28,6 +28,12 @@ export const MOST_EXTRA = 4
 export const MOST_LISTED = 40
 /** A file is sleep-bound at this many of the PC's threads or fewer, over its whole run alone. */
 export const MOST_THREADS = 0.5
+/**
+ * F169 (c) part 2 (chat 1, 2026-12-14): a reading counts only on a PC whose own load, in the idle looks right before and after the file's
+ * run (the higher one; os.cpus(), the board's own sampler), is at most this share of its threads: a measurement under load is wrong. One
+ * over it is not counted, and the file stays due (it rolls to the next day). The pool's looks so far: 3.9 to 6.0 threads of 24 (16 to 25%).
+ */
+export const MOST_LOAD_SHARE = 0.25
 /** ... and only over a run this long: a shorter file gains a sleep pool nothing, and its average says little. */
 export const LEAST_WALL_S = 20
 /** A listed file whose time in a landed gate since its measurement is over its band's top × this goes back to the CPU slots. */

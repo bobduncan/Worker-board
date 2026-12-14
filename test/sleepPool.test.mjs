@@ -14,9 +14,9 @@ import test from 'node:test'
 import { spec } from 'node:test/reporters'
 
 import { gateVerdict } from '../src/landing.mjs'
-import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, NOT_POOLED_WHY, notPooledFault, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
+import { contentHash, driftOf, entryFault, gatesSince, goneOf, laneEnds, localDay, medianTimes, MOST_LISTED, MOST_LOAD_SHARE, NOT_POOLED_WHY, notPooledFault, sleepListOf, sleepPlan, sleepPlanHere, sleepSlots, slowdownLine } from '../src/sleepPool.mjs'
 import { ownFailures, readRun } from '../src/testEvents.mjs'
-import { fileThreads, gateRows, landedGates, listAfter, LOGS, measureFiles, strictSet, threadsWords, writeWhole } from '../tools/sleepBound.mjs'
+import { fileThreads, gateRows, landedGates, listAfter, loadedLine, loadedOf, loadOf, LOGS, measureFile, measureFiles, strictSet, threadsWords, writeWhole } from '../tools/sleepBound.mjs'
 import { listedReporter } from '../tools/openFilesReporter.mjs'
 import { mergedRuns, optionsOf, poolEndsLine, reportedFiles, SUMMARY_WORDS } from '../tools/orderedRun.mjs'
 import { fencedRun, fileTimes, ORDERED_RUN, runTests, slotsOf, threadsOf } from '../tools/test.mjs'
@@ -493,6 +493,41 @@ test('F152: looks far apart still give a bound: the run less the QUIETER look, l
   assert.equal(threadsWords({ ...close, reading: fileThreads(close) }), '0.50 threads (run 1.00, idle looks 0.40 and 0.60)')
   const far = { busy: 60_000, wallMs: 60_000, idle: [look(0), look(0.75)] }
   assert.equal(threadsWords({ ...far, reading: fileThreads(far) }), 'not measured (the idle looks differ by 0.75 threads, and the bound from the quieter look is 1.00, over 0.5; run 1.00, idle looks 0.00 and 0.75)')
+})
+
+test('F169 (c) part 2: the PC\'s own load in a file\'s idle looks (the higher one, as a share of its threads): over MOST_LOAD_SHARE the reading is not counted, and its line says the number', () => {
+  const look = (threads) => ({ busy: threads * 20_000, ms: 20_000 })
+  assert.equal(MOST_LOAD_SHARE, 0.25)
+  // 24 threads: 6 busy is a quarter, at the line; the higher look counts.
+  assert.deepEqual(loadOf({ idle: [look(2), look(6)], threads: 24 }), { share: 0.25, loaded: false })
+  assert.deepEqual(loadOf({ idle: [look(7.2), look(1)], threads: 24 }), { share: 0.3, loaded: true })
+  assert.equal(loadOf({ idle: [look(0.4), look(0.6)], threads: 24 }).loaded, false)
+  // The line, and the daily job's reading of it.
+  const line = loadedLine({ wallMs: 24_300, share: 0.275, file: 'test/a.test.mjs' })
+  assert.equal(line, '    24.3 s  loaded: the PC\'s own load was 28% in its idle looks, over 25%: not counted today  test/a.test.mjs')
+  assert.deepEqual(loadedOf(line), { file: 'test/a.test.mjs', percent: 28 })
+  assert.equal(loadedOf('    24.3 s  0.10 threads (run 0.20, idle looks 0.10 and 0.10)  sleep-bound  test/a.test.mjs'), null)
+})
+
+test('F169 (c) part 2: one file of a measurement: a loaded reading is not counted (no entry, its line says so); a quiet one counts', async () => {
+  const look = (threads) => ({ busy: threads * 20_000, ms: 20_000 })
+  const lines = []
+  const base = { file: 'test/a.test.mjs', threads: 24, band: [55, 65], hashOf: () => HASH, say: (line) => lines.push(line), run: async () => ({ passed: true, wallMs: 60_000, busy: 60_000 * 4.2 }) }
+  const loaded = await measureFile({ ...base, before: look(4), look: async () => look(7) })
+  assert.deepEqual(loaded, { one: null, after: look(7) })
+  assert.equal(lines.at(-1), '    60.0 s  loaded: the PC\'s own load was 29% in its idle looks, over 25%: not counted today  test/a.test.mjs')
+  const quiet = await measureFile({ ...base, before: look(4), look: async () => look(4) })
+  assert.equal(quiet.one.threads.toFixed(2), '0.20')
+  assert.equal(quiet.one.file, 'test/a.test.mjs')
+  assert.equal(quiet.one.hash, HASH)
+  assert.match(lines.at(-1), /^ {4}60\.0 s {2}0\.20 threads \(run 4\.20, idle looks 4\.00 and 4\.00\) {2}sleep-bound {2}test\/a\.test\.mjs$/)
+  // A noisy reading on a quiet PC is still counted as noisy, as before.
+  const noisy = await measureFile({ ...base, before: look(1), look: async () => look(4) })
+  assert.equal(noisy.one.noisy, true)
+  // Loaded comes first: a noisy reading under load is not counted at all (never kept as noisy, measured).
+  const both = await measureFile({ ...base, before: look(1), look: async () => look(8) })
+  assert.equal(both.one, null)
+  assert.match(lines.at(-1), /loaded: the PC's own load was 33% in its idle looks/)
 })
 
 test('a measurement takes today\'s strict set, or the named files of it; F169 (c), review 5: a named file outside it is dropped, the rest measured', () => {
