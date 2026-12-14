@@ -346,6 +346,39 @@ if (mode === 'loaded') { console.log('loaded (28%): test/a.test.mjs'); console.l
   assert.deepEqual(loaded.loaded, [{ file: 'test/a.test.mjs', percent: 28 }])
 })
 
+test('F169 (c) part 2, chat 1\'s review: a queue process stopped at the end of its quiet wait or of its whole wait goes with its tree: a turn it granted in that same tick never measures on without a slot', async (t) => {
+  const root = mkdtempSync(join(os.tmpdir(), 'sleep-daily-tree-'))
+  const board = join(root, 'board')
+  mkdirSync(join(board, 'tools'), { recursive: true })
+  const pidFile = join(root, 'turn.pid')
+  const pids = []
+  t.after(() => {
+    for (const pid of pids) killTree(pid)
+    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 })
+  })
+  // A made-up queue that granted the turn, its "runs now" line not read yet: the turn (its own child) runs, and the queue says nothing. The
+  // turn is started detached: on Windows node's plain children go with their parent anyway (libuv's job object, kill on close), but a
+  // process the turn started detached (a board a test starts) outlives a TerminateProcess of the queue; only its tree's stop takes it.
+  writeFileSync(join(board, 'tools', 'one-at-a-time.mjs'), `import { spawn } from 'node:child_process'
+import { writeFileSync } from 'node:fs'
+const turn = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true, detached: true })
+writeFileSync(${JSON.stringify(pidFile)}, String(turn.pid))
+setInterval(() => {}, 1000)
+`)
+  // The job's clock: it stands still until the turn is there, then jumps past the end given.
+  const now = () => (existsSync(pidFile) ? 10_000 : 0)
+  const base = { board, data: join(root, 'data'), temp: join(root, 'temp'), files: ['test/a.test.mjs'], log: () => {}, env: cleanEnv(), checkMs: 50, hardEnd: 1e12, now }
+  for (const [what, ends] of [['its quiet wait', { idleUntil: 5_000, waitUntil: 1e12 }], ['its whole wait', { waitUntil: 5_000 }]]) {
+    rmSync(pidFile, { force: true })
+    const got = await measureQueued({ ...base, ...ends })
+    assert.equal(got.ranNow, false, what)
+    const pid = Number(readFileSync(pidFile, 'utf8'))
+    pids.push(pid)
+    await waitFor(() => gone(pid), `the turn gone after ${what}`, 5_000).catch(() => {})
+    assert.equal(gone(pid), true, `at the end of ${what} the turn its queue process had started still runs (pid ${pid})`)
+  }
+})
+
 test('F169 (c), review 3: the job: after a give-way it waits again with the files not yet measured, all under one bound; at its wait\'s end the rest roll to the next day', async () => {
   const a = 'test/a.test.mjs'
   const b = 'test/b.test.mjs'

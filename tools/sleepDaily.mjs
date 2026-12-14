@@ -288,13 +288,15 @@ export function measureQueued({ board, data, temp, files, log, env = process.env
         timedOut = true
         stopTree(child)
       } else if (!running && now() >= waitUntil) {
+        // Chat 1's review of part 2: with its tree, as at the hard end. The queue may have granted the turn in this very tick, its "runs
+        // now" line not read yet: a TerminateProcess of the queue alone would leave what the turn started detached measuring on, no slot held.
         stopping = true
         timedOut = true
-        child.kill()
+        stopTree(child)
       } else if (!running && idle && now() >= idleUntil) {
         stopping = true
         switched = true
-        child.kill()
+        stopTree(child)
       }
     }, checkMs)
     child.on('error', (error) => log(`the queue could not start: ${error.message}`))
