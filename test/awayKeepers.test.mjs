@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { isBoardPair, keeperStartScript, keepers, startedPid, untilText } from '../src/away.mjs'
+import { isBoardPair, keeperStartScript, keepers, RENEW_AFTER_MS, startedPid, untilMs, untilText } from '../src/away.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const T0 = 6_000_000
@@ -239,4 +239,110 @@ test('keeperStartScript: WMI Create with a hidden startup, the guard hidden and 
   assert.equal(startedPid('8 0'), null)
   assert.equal(startedPid('2 77'), null)
   assert.equal(untilText(new Date(2026, 10, 29, 7, 5).getTime()), '2026-11-29 07:05')
+})
+
+/** F172: Away's keepers with a fake timer seam on a fake clock (local December 2026 times, as the guard reads them). */
+function timed(answer = '0 4321') {
+  const clock = { now: new Date(2026, 11, 14, 10, 0, 30).getTime() }
+  const timers = []
+  const starts = []
+  const stops = []
+  const made = keepers({
+    dir: 'K:\\keep', now: () => clock.now, exists: () => true,
+    setTimer: (fn, ms) => { const one = { fn, at: clock.now + ms, cleared: false, fired: false, unref() { this.unrefd = true } }; timers.push(one); return one },
+    clearTimer: one => { one.cleared = true },
+    run: async script => { starts.push({ script, at: clock.now }); return answer },
+    writeStop: async path => { stops.push(path) }, removeStop: async () => {},
+  })
+  const pending = () => timers.filter(one => !one.cleared && !one.fired)
+  const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(done => setImmediate(done)) }
+  const runTo = async to => {
+    while (clock.now < to) {
+      clock.now = Math.min(to, clock.now + 1000)
+      for (const one of pending()) if (one.at <= clock.now) { one.fired = true; one.fn() }
+      await settle()
+    }
+  }
+  const at = (h, m, s = 0, d = 14) => new Date(2026, 11, d, h, m, s).getTime()
+  const pairUntil = until => [proc(4321, `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake-guard.ps1" -Until "${until}" -Name away`)]
+  return { clock, timers, pending, starts, stops, made, runTo, at, pairUntil, settle }
+}
+
+test('F172: untilMs reads both spellings of an until as local time, and untilText back', () => {
+  assert.equal(untilMs('2026-12-14 12:16'), new Date(2026, 11, 14, 12, 16).getTime())
+  assert.equal(untilMs('2026-12-14T12:16'), new Date(2026, 11, 14, 12, 16).getTime())
+  assert.equal(untilText(untilMs('2026-12-14 12:16')), '2026-12-14 12:16')
+  assert.equal(untilMs(''), null)
+  assert.equal(untilMs(undefined), null)
+})
+
+test('F172: Away\'s pair keeps the person\'s until: no renewal timer is armed, and nothing starts it again past that until without a listing', async () => {
+  const t = timed()
+  const away = { ...AWAY, until: t.at(12, 16, 30) }
+  await t.made.sync(away, { list: [], takenAt: t.clock.now })
+  assert.equal(t.starts.length, 1)
+  assert.match(t.starts[0].script, /-Until "2026-12-14 12:16" -Name away/)
+  assert.equal(t.pending().length, 0, 'no renewal armed at the start')
+  t.clock.now += 3 * 60_000
+  await t.made.sync(away, { list: t.pairUntil('2026-12-14 12:16'), takenAt: t.clock.now })
+  assert.equal(t.pending().length, 0, 'nor from a listing that shows the pair')
+  await t.runTo(t.at(12, 40))
+  assert.equal(t.starts.length, 1, 'never renewed past the person\'s until')
+})
+
+test('F172: Away without an until (the 24-hour ask) is renewed right at its end; a timer that fires early is armed again; a new end re-arms and takes the old timer back', async () => {
+  const t = timed()
+  await t.made.sync(AWAY, { list: [], takenAt: t.clock.now })
+  assert.match(t.starts[0].script, /-Until "2026-12-15 10:00" -Name away/)
+  assert.equal(t.pending().length, 1)
+  const first = t.pending()[0]
+  assert.equal(first.at, t.at(10, 0, 0, 15) + RENEW_AFTER_MS)
+  assert.equal(first.unrefd, true)
+  // A listing that shows a pair with another until (a pair of an earlier run of the board) moves the timer.
+  t.clock.now += 60_000
+  await t.made.sync(AWAY, { list: t.pairUntil('2026-12-14 20:00'), takenAt: t.clock.now })
+  assert.equal(first.cleared, true)
+  assert.equal(t.pending().length, 1)
+  assert.equal(t.pending()[0].at, t.at(20, 0) + RENEW_AFTER_MS)
+  // Early: the timer fires 10 s before its time (a clock that moved): nothing starts, it is armed for the rest.
+  const second = t.pending()[0]
+  t.clock.now = second.at - 10_000
+  second.fired = true
+  second.fn()
+  await t.settle()
+  assert.equal(t.starts.length, 1)
+  assert.equal(t.pending().length, 1)
+  await t.runTo(t.at(20, 5))
+  assert.equal(t.starts.length, 2, 'renewed at its end with no listing')
+  assert.equal(t.starts[1].at, t.at(20, 0) + RENEW_AFTER_MS)
+  assert.match(t.starts[1].script, /-Until "2026-12-15 20:00" -Name away/)
+})
+
+test('F172: Away off (its stop runs) means no renewal: the timer is taken back; Away on again with a pair that was started from a listing after the end starts nothing more', async () => {
+  const t = timed()
+  await t.made.sync(AWAY, { list: [], takenAt: t.clock.now })
+  t.clock.now += 3 * 60_000
+  await t.made.sync(AWAY, { list: t.pairUntil('2026-12-14 12:00'), takenAt: t.clock.now })
+  assert.equal(t.pending().length, 1)
+  await t.made.sync(null, { list: t.pairUntil('2026-12-14 12:00'), takenAt: t.clock.now })
+  assert.equal(t.pending().length, 0, 'off takes the timer back')
+  assert.equal(t.stops.length, 1)
+  await t.runTo(t.at(12, 5))
+  assert.equal(t.starts.length, 1, 'no start while off')
+  // On again: the listing shows the pair (until 13:00); at 13:00:02 a listing finds it gone and starts it: the timer starts no second one.
+  const u = timed()
+  await u.made.sync(AWAY, { list: u.pairUntil('2026-12-14 13:00'), takenAt: u.clock.now })
+  assert.equal(u.starts.length, 0)
+  await u.runTo(u.at(13, 0, 2))
+  await u.made.sync(AWAY, { list: [], takenAt: u.clock.now })
+  assert.equal(u.starts.length, 1)
+  await u.runTo(u.at(13, 5))
+  assert.equal(u.starts.length, 1, 'no double start')
+})
+
+test('F172: a start WMI refused arms no renewal (the 2-minute rule and the listings go on as before)', async () => {
+  const t = timed('5 0')
+  await t.made.sync(AWAY, { list: [], takenAt: t.clock.now })
+  assert.equal(t.starts.length, 1)
+  assert.equal(t.pending().length, 0)
 })

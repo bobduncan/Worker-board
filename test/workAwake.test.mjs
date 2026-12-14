@@ -204,3 +204,75 @@ test('a read of the work that throws counts as no work', async () => {
   assert.equal(fake.starts.length, 0)
   assert.equal(made.wanted(), false, 'nothing wanted once a listing was read')
 })
+
+/** F172: a fake timer seam on the fake clock: each armed timer, whether it was taken back, fired or unref'd. */
+function fakeTimers(clock) {
+  const timers = []
+  return {
+    timers,
+    setTimer: (fn, ms) => { const one = { fn, at: clock.now + ms, cleared: false, fired: false, unrefd: false, unref() { this.unrefd = true } }; timers.push(one); return one },
+    clearTimer: one => { one.cleared = true },
+    pending: () => timers.filter(one => !one.cleared && !one.fired),
+  }
+}
+const settle = async () => { for (let i = 0; i < 5; i += 1) await new Promise(done => setImmediate(done)) }
+/** Moves the fake clock second by second to `to`, firing each timer that is due. */
+async function runTo(clock, seam, to) {
+  while (clock.now < to) {
+    clock.now = Math.min(to, clock.now + 1000)
+    for (const one of seam.pending()) if (one.at <= clock.now) { one.fired = true; one.fn() }
+    await settle()
+  }
+}
+
+test('F172: the work pair is started again right at its end (under 30 s after its until), with no listing in between: the PC that idle-sleeps then never waits for the next look', async () => {
+  const clock = { now: new Date(2026, 11, 14, 10, 16, 11).getTime() }
+  const seam = fakeTimers(clock)
+  const starts = []
+  const pair = keepers({
+    dir: 'K:\\keep', name: WORK_PAIR_NAME, now: () => clock.now, exists: () => true, setTimer: seam.setTimer, clearTimer: seam.clearTimer,
+    run: async script => { starts.push({ script, at: clock.now }); return '0 4321' },
+    writeStop: async () => {}, removeStop: async () => {},
+  })
+  const made = workAwake({ pair, inFlight: () => true, now: () => clock.now })
+  await made.hear({ list: [], takenAt: clock.now })
+  assert.equal(starts.length, 1)
+  assert.match(starts[0].script, /-Until "2026-12-14 12:16" -Name work/)
+  const listed = until => [proc(51, `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake-guard.ps1" -Until "${until}" -Name work`), proc(52, `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "K:\\keep\\stay-awake.ps1" -Until ${until.replace(' ', 'T')} -Name work`)]
+  // Listings every 30 s show the pair while it runs; the last one comes 10 s before its end.
+  const end = new Date(2026, 11, 14, 12, 16, 0).getTime()
+  while (clock.now + 30_000 <= end - 10_000) {
+    clock.now += 30_000
+    await made.hear({ list: listed('2026-12-14 12:16'), takenAt: clock.now })
+  }
+  assert.equal(starts.length, 1, 'no start while the pair is listed')
+  // Then the PC goes quiet: no listing at all (it went to sleep, or the CPU pass is slow).
+  await runTo(clock, seam, end + 10 * MIN)
+  assert.equal(starts.length, 2, 'started again at its end without a listing')
+  assert.ok(starts[1].at - end < 30_000, `the gap was ${starts[1].at - end} ms`)
+  assert.ok(starts[1].at - end >= 5_000, 'not before the old guard let go of its mutex (it looks every 5 s)')
+  assert.match(starts[1].script, /-Until "2026-12-14 14:16" -Name work/)
+  assert.ok(seam.timers.every(one => one.unrefd), 'every timer is unref\'d')
+  assert.equal(seam.pending().length, 1, 'one timer, armed for the new pair\'s end')
+})
+
+test('F172: no renewal once the work is over (the wish went off): the timer is taken back and its end starts nothing', async () => {
+  const clock = { now: new Date(2026, 11, 14, 10, 16, 11).getTime() }
+  const seam = fakeTimers(clock)
+  const starts = []
+  const pair = keepers({
+    dir: 'K:\\keep', name: WORK_PAIR_NAME, now: () => clock.now, exists: () => true, setTimer: seam.setTimer, clearTimer: seam.clearTimer,
+    run: async script => { starts.push(script); return '0 4321' }, writeStop: async () => {}, removeStop: async () => {},
+  })
+  const work = { busy: true }
+  const made = workAwake({ pair, inFlight: () => work.busy, now: () => clock.now })
+  await made.hear({ list: [], takenAt: clock.now })
+  assert.equal(seam.pending().length, 1)
+  work.busy = false
+  clock.now += WORK_QUIET_MS
+  made.wanted()
+  await settle()
+  assert.equal(seam.pending().length, 0, 'taken back when the wish went off')
+  await runTo(clock, seam, new Date(2026, 11, 14, 12, 30, 0).getTime())
+  assert.equal(starts.length, 1)
+})

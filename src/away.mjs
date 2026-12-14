@@ -6,7 +6,8 @@
 // Start: the guard is started through WMI (Win32_Process Create, ShowWindow 0) so an app restart does not end it and no window opens;
 // the script goes through cpu.mjs's hidden `powershell` helper, so this file starts no program itself. Stop: the stop file only
 // (written again while a listing still shows the pair, for 10 minutes); nothing is ever killed. The guard ends at its until: without
-// one the board asks for 24 h and starts it again when it ends while Away is on (that is the renewal).
+// one the board asks for 24 h and starts it again when it ends while Away is on (that is the renewal: F172, by a timer at that end,
+// never at the next listing, which a PC that went to sleep meanwhile never makes).
 
 import { existsSync } from 'node:fs'
 import { rm, writeFile } from 'node:fs/promises'
@@ -22,6 +23,14 @@ export const NOT_SHOWN_MS = 2 * 60 * 1000
 export const STOP_GIVE_UP_MS = 10 * 60 * 1000
 /** Without an until the guard is asked for this long (ms). */
 export const OPEN_ASK_MS = 24 * 60 * 60 * 1000
+/**
+ * F172: the renewal runs this long after the pair's until (ms): the guard looks at its end every 5 s, so by then it let go of its
+ * mutex and the new guard takes it. On 2026-12-14 the work pair ended at 12:16 and the PC idle-slept one second after its keeper let go
+ * (12:16:14): the renewal waited for the next listing, which the sleeping PC never made, until the person woke it at 12:22.
+ */
+export const RENEW_AFTER_MS = 6_000
+/** setTimeout's longest wait (ms); a longer one is armed again when it fires. */
+const LONGEST_TIMER_MS = 2 ** 31 - 1
 
 export const START_FAILED_NOTE = 'The keepers did not start: the PC may sleep.'
 /** The pair may well run (it may even have been seen): the board only has no listing that shows it. */
@@ -91,6 +100,18 @@ const BOARD_NAMES = [PAIR_NAME, WORK_PAIR_NAME].map(nameRule)
 /** A keeper or guard that is not the board's (a pair a chat started for the person). */
 export const isOtherPair = one => isKeeperLine(one) && !BOARD_NAMES.some(rule => rule.test(String(one.commandLine)))
 
+/** F172: the local time (ms) of an until as the guard reads it ("yyyy-MM-dd HH:mm" or yyyy-MM-ddTHH:mm), or null. */
+export function untilMs(text) {
+  const found = /(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})/.exec(String(text ?? ''))
+  return found === null ? null : new Date(Number(found[1]), Number(found[2]) - 1, Number(found[3]), Number(found[4]), Number(found[5])).getTime()
+}
+
+/** F172: the latest until (ms) on the command lines of `pair`'s processes, or null. */
+function pairUntil(pair) {
+  const ends = pair.map(one => untilMs(/-Until\s+["']?([^"'\s]+(?:\s\d{2}:\d{2})?)/i.exec(String(one?.commandLine ?? ''))?.[1])).filter(Number.isFinite)
+  return ends.length === 0 ? null : Math.max(...ends)
+}
+
 /** The "until HH:MM" of a keeper's command line (-Until 2026-11-29T18:00 or "2026-11-29 18:00"), or ''. */
 function untilOfLine(line) {
   const found = /-Until\s+["']?\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/i.exec(String(line ?? ''))
@@ -106,8 +127,14 @@ function untilOfLine(line) {
  * that the PC may sleep stands from a refused start ("did not start"), or from NOT_SHOWN_MS without such a listing ("does not see": an
  * accepted start that ended at once, or listings that fail), and goes only with one. `run(script)` runs a PowerShell script (hidden) and answers its output;
  * `writeStop(path)` and `removeStop(path)` make and take back the stop file; `leftover()` removes the old ownership file once.
+ * F172, the renewal at the end: a start that WMI took, or a listing that shows the pair with an until, arms one timer (`setTimer`,
+ * unref'd; `clearTimer` takes it back) at that until plus RENEW_AFTER_MS. When it fires while the wish is on and no stop runs, the pair
+ * is started again at once, with the wish the caller gave last, without a listing and without the 2-minute rule; not when a start
+ * already ran since that until. The timer is armed again at every start and listing, and taken back when the wish goes off. It is never
+ * armed past the wish's own until (Away's: the person's until, never extended): only a wish without an until is renewed (`ask`: how
+ * long the guard is asked for then, OPEN_ASK_MS by default).
  */
-export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {} }) {
+export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeFile(path, ''), removeStop = path => rm(path, { force: true }), now = Date.now, exists = existsSync, leftover = async () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
   let started = false
   let startedAt = -Infinity
   let readyAt = -Infinity
@@ -127,9 +154,53 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
   let offAt = null
   let isOn = false
   let chain = Promise.resolve()
+  // F172: the wish the caller gave last (null: off), the renewal timer and the pair's until it is armed for (ms).
+  let wish = null
+  let timer = null
+  let armedFor = null
   const here = () => exists(join(dir, 'stay-awake-guard.ps1'))
   const stopFile = join(dir, `stay-awake-${name}.stop`)
   const isOurs = isPairNamed(name)
+
+  const disarm = () => {
+    if (timer !== null) { try { clearTimer(timer) } catch {} }
+    timer = null
+    armedFor = null
+  }
+  // A wish with an until is never renewed: its pair ends at that until for good (Away's person's until).
+  const renews = () => isOn && wish !== null && wish !== undefined && (wish.until === null || wish.until === undefined)
+  function arm(end) {
+    if (!Number.isFinite(end)) return
+    if (timer !== null && armedFor === end) return
+    disarm()
+    if (!renews()) return
+    armedFor = end
+    const wait = Math.min(LONGEST_TIMER_MS, Math.max(0, end + RENEW_AFTER_MS - now()))
+    timer = setTimer(() => fire(end), wait)
+    timer?.unref?.()
+  }
+  function fire(end) {
+    timer = null
+    armedFor = null
+    // A timer that fired before its time (the longest wait, or a clock that moved) is armed again for the rest.
+    if (now() < end + RENEW_AFTER_MS) { arm(end); return }
+    chain = chain.then(async () => {
+      if (!renews() || stopPending || stopSince !== null || !here()) return
+      // A listing that found the pair gone already started it again after that until.
+      if (startedAt >= end) return
+      await start(wish)
+    }).catch(() => {})
+  }
+  async function start(away) {
+    startedAt = now()
+    const until = untilText(away.until ?? now() + (away.ask ?? OPEN_ASK_MS))
+    let output = ''
+    try { output = await run(keeperStartScript({ dir, until, name })) } catch {}
+    readyAt = now()
+    // A start WMI took only says that a process was made: a listing that shows the pair ends the note.
+    if (startedPid(output) === null) startFailed = true
+    else arm(untilMs(until))
+  }
 
   async function step(away, rawListing) {
     if (!started) {
@@ -176,19 +247,16 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
     stopFailed = false
     stopRefused = false
     if (listing === null) return
-    if (listing.list.some(isOurs)) {
+    const ours = listing.list.filter(isOurs)
+    if (ours.length > 0) {
       startFailed = false
       shownAt = now()
       startedAt = -Infinity
+      arm(pairUntil(ours))
       return
     }
     if (now() - startedAt < RESTART_AFTER_MS) return
-    startedAt = now()
-    let output = ''
-    try { output = await run(keeperStartScript({ dir, until: untilText(away.until ?? now() + OPEN_ASK_MS), name })) } catch {}
-    readyAt = now()
-    // A start WMI took only says that a process was made: a listing that shows the pair ends the note.
-    if (startedPid(output) === null) startFailed = true
+    await start(away)
   }
 
   return {
@@ -213,6 +281,8 @@ export function keepers({ dir, run, name = PAIR_NAME, writeStop = path => writeF
         offAt = now()
       }
       isOn = on
+      wish = on ? away : null
+      if (!on) disarm()
       chain = chain.then(() => step(away, listing)).catch(() => {})
       return chain
     },

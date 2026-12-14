@@ -16,7 +16,7 @@ export const landingInFlight = (dir, now = Date.now()) => goLiveNow(dir, now) !=
 
 /** The pair is stopped this long after the last work ended (ms). */
 export const WORK_QUIET_MS = 15 * 60_000
-/** The guard is asked for this long at a start (ms): a board that dies never holds the PC awake longer; while work goes on a pair that ended is started again. */
+/** The guard is asked for this long at a start (ms): a board that dies never holds the PC awake longer; while work goes on a pair that ended is started again at its end (F172: the keepers' renewal timer). */
 export const WORK_ASK_MS = 2 * 60 * 60_000
 
 /** Whether work is in flight: the landing lock exists, or the queue holds a run that is not waiting for an idle PC. PURE. */
@@ -27,8 +27,8 @@ export function workInFlight({ landing = false, queue = [] } = {}) {
 /**
  * The work pair. `pair` is a `keepers({ name: WORK_PAIR_NAME, ... })` of src/away.mjs; `inFlight()` reads whether work is in flight now
  * (a failing read counts as none). `wanted()` on every pass of the CPU limiter: whether it needs a listing (the pair is wanted, or its
- * keepers want one). `hear(listing)` on every listing: the pair is started (once: the keepers start again only when no listing shows it,
- * never within 2 minutes) while work is in flight and for WORK_QUIET_MS after it ended, then stopped by its stop file. Without work seen
+ * keepers want one). `hear(listing)` on every listing: the pair is started (once: the keepers start again at the pair's end by their
+ * renewal timer, F172, or when no listing shows it, never within 2 minutes) while work is in flight and for WORK_QUIET_MS after it ended, then stopped by its stop file. Without work seen
  * in this run the pair is not wanted. `log(line)` hears each start and end of the wish.
  */
 export function workAwake({ pair, inFlight, now = Date.now, quietMs = WORK_QUIET_MS, askMs = WORK_ASK_MS, log = () => {} }) {
@@ -51,7 +51,8 @@ export function workAwake({ pair, inFlight, now = Date.now, quietMs = WORK_QUIET
     wanted: () => look() || pair.wantsListing(),
     hear(listing) {
       const on = look()
-      return pair.sync(on ? { until: now() + askMs } : null, listing)
+      // F172: a wish without an until (asked for askMs at each start), so the keepers renew the pair at its end, never at the next look.
+      return pair.sync(on ? { ask: askMs } : null, listing)
     },
     isOn: () => isOn,
     pair: WORK_PAIR_NAME,
