@@ -61,7 +61,7 @@
 #  Exit 0 only for `landed`. Exit 1 refused, 2 rolled back, 3 rollback failed. Every run adds one line to data/landings.jsonl.
 #
 # -Config <json file> is for tests only: { main, boards: [{ dir, port }], remote, trialRemote, gateBoard, gateMod, gateFile and gateDaily ({file}
-# in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, lowFactor, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
+# in them is the test file run alone), claudeExe, dataDir, tempRoot, nodeModules, nodeModulesMarker, comeBackSeconds, pollMs, stateReadLate, gateMinutes, rerunMinutes, dailyMinutes, modMinutes, lowFactor, gateQueueMinutes, gateGuards, guardSeconds, pushTimeoutSeconds, lockStaleMinutes, lockBeatSeconds,
 # processesFile, connectionsFile, claudeProcesses, printBoards, printClaude, failAfter }. Without it the defaults are the PC's real boards: the
 # main checkout (the repository's first working tree) with the port the PC's list of boards gives it, and each trial copy (a board
 # of that list that is a clone of the main checkout: its remote `local`). The boards chosen are said on every run. tempRoot (where the
@@ -373,6 +373,8 @@ function Initialize-Settings {
   $script:nodeModulesMarker = [string](Get-Setting 'nodeModulesMarker' 'happy-dom')
   $script:comeBackSeconds = [int](Get-Setting 'comeBackSeconds' 90)
   $script:pollMs = [int](Get-Setting 'pollMs' 2000)
+  # F171, for the tests only: the come-back deadline passes between the poll's guard and its full state read (a PC under load).
+  $script:stateReadLate = [bool](Get-Setting 'stateReadLate' $false)
   $script:gateMinutes = [double](Get-Setting 'gateMinutes' $script:gateMinutes)
   $script:rerunMinutes = [double](Get-Setting 'rerunMinutes' $script:rerunMinutes)
   $script:dailyMinutes = [double](Get-Setting 'dailyMinutes' $script:dailyMinutes)
@@ -461,13 +463,12 @@ function Get-BoardVersion([int]$Port) {
 # B1771: the whole state, once, for a board whose commit the light read proved: a board that answers its version but never builds its state
 # is no board that came back. A per-call limit long enough for a slow first build ($stateReadSeconds); a read that starts before the come-back
 # deadline runs its own limit, at least 10 s as a poll did before (a read at 88 s ends at 98 s at the latest), and none starts after it.
-# Gives back the state, or $null when it did not answer in time.
+# Gives back the state, or $null when it did not answer in time. F171: $Left is the time the caller's guard read, its one clock read per
+# poll: a second clock read here could fall past the deadline under load and turn the real reason into "built no state".
 $stateReadSeconds = 60
-function Read-BoardState([int]$Port, [string]$Token, [datetime]$Deadline) {
-  $left = [int][math]::Floor(($Deadline - (Get-Date)).TotalSeconds)
-  if ($left -lt 1) { return $null }
+function Read-BoardState([int]$Port, [string]$Token, [int]$Left) {
   try {
-    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, [math]::Max(10, $left)))
+    return Invoke-RestMethod -Uri "http://127.0.0.1:$Port/api/state" -Headers @{ 'X-Board-Token' = $Token } -TimeoutSec ([math]::Min($stateReadSeconds, [math]::Max(10, $Left)))
   } catch { return $null }
 }
 
@@ -502,11 +503,12 @@ function Wait-BoardCommit($Board, [string]$Want) {
         $script:unreadWhy = $null
         $script:stateWhy = $false
         return $version
-      } elseif (($deadline - (Get-Date)).TotalSeconds -ge 1) {
+      } elseif (($left = [int][math]::Floor(($deadline - (Get-Date)).TotalSeconds)) -ge 1) {
         $script:unreadWhy = $null
         $script:stateWhy = $false
+        if ($script:stateReadLate) { $deadline = (Get-Date).AddSeconds(-1) }
         # The commit is proven by the light read; one full state read proves the board works (B1771), and its own `board.unread` counts too.
-        $state = Read-BoardState $Board.port $version.token $deadline
+        $state = Read-BoardState $Board.port $version.token $left
         if ($null -eq $state -or -not (Test-Commit ([string]$state.version.commit) $Want)) {
           $script:stateWhy = $true
         } else {

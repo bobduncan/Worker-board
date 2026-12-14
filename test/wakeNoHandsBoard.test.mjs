@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 
 import { answer, typed } from '../fixtures/lines.mjs'
 import { foldOutbox } from '../src/store.mjs'
+import { COURIER_ALIVE_MS } from '../src/wakeCarry.mjs'
 import { markPass, waitForPass } from './waitFor.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
@@ -92,7 +93,7 @@ async function until(check, what, ms = 60_000) {
  * `courierAgo` minutes since the courier's last call as data/wakes.json keeps it (F59 review 5), or null; `running` the chats that run (they
  * report idle, claim no hands: `keepRunning()` reports them again); `extra` more outbox lines, made from the board's spell and the time.
  */
-async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null, courierAgo = null, running = [], extra = () => [] } = {}) {
+async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null, courierAgo = null, running = [], extra = () => [], env = {} } = {}) {
   const now = Date.now()
   const spell = now - 40 * MIN
   const dir = await mkdtemp(join(tmpdir(), 'board-nohands-'))
@@ -126,7 +127,7 @@ async function boardOf(t, { waiting = NAMES, attempts = {}, pause: paused = null
   const port = await freePort()
   await writeFile(join(board, 'config.json'), JSON.stringify({ name: 'nohands', project, port, gamePort: 7340, gameRepo: '', appSessions: app, transcripts, usageHistory: join(app, 'none.json') }))
   const launchFile = join(dir, 'launches.jsonl')
-  const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, ...SEAMS })
+  const { out, port: up } = await run(started, board, { WORKER_BOARD_HOME: join(dir, 'pc'), WORKER_BOARD_CARRY_BY_MODEL: '0', WORKER_BOARD_OPEN_STUB: launchFile, ...SEAMS, ...env })
   const upAt = Date.now()
   // Chat 1's review: the hands' window and the quiet count from the board's own start (server.mjs `startedAt`, kept in data/started.json),
   // which is earlier than `upAt` by the board's start-up time.
@@ -267,20 +268,24 @@ describe('F59: no hand claims after an app relaunch', { concurrency: true }, () 
     // last called so long ago that it counts only until about 95 s from now (COURIER_ALIVE_MS).
     const word = (spell, now) => [{ id: 'c0c0c0c0c0c0c0f9', at: now - MIN, to: 'the courier', command: 'wake-carry', about: 'Worker 4', forModel: true, spell, session: appId('Worker 4'), wakeText: 'The worker board holds words for you: run work next', text: 'Wake Worker 4', state: 'waiting' }]
     const attempt = (spell, now) => [{ path: 'message', at: now - MIN, by: 'the courier', jobId: 'c0c0c0c0c0c0c0f9', sentAt: null, runBefore: 1, verdict: null, verdictAt: null, why: null, step: null, carry: 'courier' }]
-    // F167: the courier counts until 45 s after the case's `now` (it was about 95 s), the mark 15 s before that (chat 1's review: a read
-    // stamped before the mark may return late under a gate's load), both from `now`, so the board's start-up eats no margin.
-    const { words, record, launches, keepRunning, now } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo: 25 - 45 / 60 })
-    const mark = now + 30_000
+    // F167: the courier counts until 45 s after the case's `now` (it was about 95 s), from `now`, so the board's start-up eats no margin.
+    const courierAgo = 25 - 45 / 60
+    const { words, record, launches, keepRunning, state, now } = await boardOf(t, { waiting: ['Worker 4'], running: ['Main'], attempts: { 'Worker 4': attempt }, extra: word, courierAgo, env: { WORKER_BOARD_STATE_MS: '1000' } })
+    // The end of the courier's alive window by the board's own rule (courierAlive: alive while now - courierAt <= COURIER_ALIVE_MS).
+    const mark = now - courierAgo * MIN + COURIER_ALIVE_MS
     const carry = async () => (await words()).find(one => one.id === 'c0c0c0c0c0c0c0f9')
     // While the courier counts (the passes every 3 s): the word waits, no launch.
-    // NOTE (B1902): under a gate's load one round of this loop can last past the mark, and the board's first pass after the window
-    // has then already dropped the word. So the reading that counts is the last one taken BEFORE the mark, stamped before it is read.
+    // F171 (chat 1, 2026-12-14; was B1902's test-clock stamp with a mark 15 s early, which a slow start under a gate's load left no
+    // reading before): each reading is judged by the board's own stamp on a state read begun after it (`readAt`, taken after the board
+    // read its words). A state built before the reading (the board keeps one for WORKER_BOARD_STATE_MS) does not judge it. A stamp before
+    // the window's end means the reading came before the board's first pass after it, the only pass that drops the word and launches.
     let seen = null
     for (;;) {
       await keepRunning()
-      const at = Date.now()
-      const reading = { at, state: (await carry()).state, launched: await launches() }
-      if (at < mark) seen = reading
+      const reading = { state: (await carry()).state, launched: await launches() }
+      const after = Date.now()
+      const { readAt } = await state()
+      if (Number.isFinite(readAt) && readAt >= after && readAt < mark) seen = { ...reading, at: readAt }
       if (Date.now() >= mark) break
       await pause(1000)
     }

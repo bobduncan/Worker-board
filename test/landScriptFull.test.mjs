@@ -1246,6 +1246,20 @@ describe('the real runs, several at once', { concurrency: CONCURRENCY }, () => {
     assertCleanedUp(world)
   })
 
+  // F171: the poll's guard and its full state read share one clock read; with the deadline passing between them (stateReadLate, a PC
+  // under load) the read still runs and the reason stays the real one, never "built no state".
+  test('F171: when the come-back deadline passes between the poll\'s guard and its full state read, the reason is still the unread file, not "built no state"', LONG, async t => {
+    const world = await makeWorld(t)
+    const head = world.branch('feat')
+    await world.boards({}, { args: ['--state-unread-once'] })
+    world.config({ comeBackSeconds: FAULT_WINDOW, stateReadLate: true })
+    const ran = await world.land('feat')
+    assert.equal(ran.status, 2, ran.out)
+    assert.equal(lines(ran.out).at(-1), `rolled back: ${world.ports[1]} came back with ${head.slice(0, 7)} but it can't read its messages (outbox.jsonl, EBUSY) within ${FAULT_WINDOW} s`, ran.out)
+    assert.equal(world.landings()[0].result, 'rolled-back')
+    assertCleanedUp(world)
+  })
+
   test('B1771: an older board without the light read is read from /api/state as before, and the log line says so', LONG, async t => {
     const world = await makeWorld(t)
     const head = world.branch('feat')
