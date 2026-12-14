@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { isBoardPair, isOtherPair, isPairNamed, keepers, untilMs, untilText, WORK_PAIR_NAME } from '../src/away.mjs'
+import { isBoardPair, isOtherPair, isPairNamed, keepers, OVERLAP_MS, RETRY_MS, START_FAILED_NOTE, untilMs, untilText, WORK_PAIR_NAME } from '../src/away.mjs'
 import { STALE_LOCK_MS } from '../src/landing.mjs'
 import { landingInFlight, WORK_QUIET_MS, workAwake, workInFlight } from '../src/workAwake.mjs'
 
@@ -230,7 +230,7 @@ async function runTo(clock, seam, to) {
  * the PC from 3 s after its start (PowerShell and Add-Type) to its until; a start under a name that already runs ends at once (the mutex);
  * a start takes 1.5 s.
  */
-function pairPc(startAt) {
+function pairPc(startAt, refuse = () => false) {
   const clock = { now: startAt }
   const seam = fakeTimers(clock)
   const running = []
@@ -240,7 +240,12 @@ function pairPc(startAt) {
     const name = /-Name (\w+)'/.exec(script)[1]
     const until = untilMs(/-Until "([^"]+)"/.exec(script)[1])
     const clash = running.some(one => one.name === name && clock.now < one.endsAt)
-    starts.push({ name, until, at: clock.now, clash })
+    const refused = refuse(starts.length)
+    starts.push({ name, until, at: clock.now, clash, refused })
+    if (refused) {
+      clock.now += 1_500
+      return '5 0'
+    }
     if (!clash) running.push({ name, until, from: clock.now, endsAt: until + 2_000, pid: 100 + starts.length })
     // WMI takes a moment: a listing taken before the start returned says nothing.
     clock.now += 1_500
@@ -379,4 +384,59 @@ test('F172 overlap: work2 is the board\'s own (never a chat\'s pair, never Away\
   await away.sync(null, fake.listing(AWAY_PAIR))
   assert.deepEqual([...new Set(fake.stops)], ['K:\\keep\\stay-awake-away.stop'])
   assert.match(fake.starts[0], /-Name away'/)
+})
+
+/** F172 (chat 1's review): runs the work pair on the fake PC for `hours`, a listing every 30 s; answers the seconds no pair held the PC. */
+async function runWork(fake, made, hours, each = () => {}) {
+  const stopAt = fake.clock.now + hours * 60 * MIN
+  let gaps = 0
+  let tick = 0
+  while (fake.clock.now < stopAt) {
+    fake.clock.now += 1000
+    tick += 1
+    for (const one of fake.seam.pending()) if (one.at <= fake.clock.now) { one.fired = true; one.fn() }
+    if (tick % 30 === 0) await made.hear(fake.listing())
+    else await settle()
+    if (fake.clock.now > fake.starts[0].at + 5_000 && !fake.holds()) gaps += 1
+    each()
+  }
+  return gaps
+}
+
+test('F172 review: an overlap start WMI refuses once is tried again 15 s later, while the old pair runs: no second without a pair that holds the PC; "did not start" stands until then', async () => {
+  const fake = pairPc(new Date(2026, 11, 14, 10, 16, 11).getTime(), i => i === 1)
+  const pair = fake.make()
+  const made = workAwake({ pair, inFlight: () => true, now: () => fake.clock.now })
+  await made.hear(fake.listing())
+  const end = fake.starts[0].until
+  const notes = []
+  const gaps = await runWork(fake, made, 2.5, () => { if (fake.clock.now > end - OVERLAP_MS && fake.clock.now < end) notes.push(pair.note()) })
+  assert.equal(gaps, 0, `seconds with no pair that holds the PC: ${gaps}`)
+  assert.equal(fake.starts[1].refused, true)
+  assert.equal(fake.starts[1].name, 'work2')
+  assert.equal(fake.starts[2].name, 'work2')
+  assert.equal(fake.starts[2].refused, false)
+  const retryAfter = fake.starts[2].at - fake.starts[1].at
+  assert.ok(retryAfter >= RETRY_MS && retryAfter < RETRY_MS + 3_000, `tried again after ${retryAfter} ms`)
+  assert.equal(fake.starts.length, 3, 'nothing more until the next renewal')
+  assert.ok(notes.includes(START_FAILED_NOTE), 'the refusal is told, also while a listing shows the old pair')
+  assert.equal(pair.note(), null, 'gone once the new pair runs')
+})
+
+test('F172 review: an overlap start refused every time is tried every 15 s until the fallback, never in a burst, and "did not start" stands', async () => {
+  const fake = pairPc(new Date(2026, 11, 14, 10, 16, 11).getTime(), i => i >= 1)
+  const pair = fake.make()
+  const made = workAwake({ pair, inFlight: () => true, now: () => fake.clock.now })
+  await made.hear(fake.listing())
+  const end = fake.starts[0].until
+  let noteAtEnd = null
+  await runWork(fake, made, 2 + 1 / 60, () => { if (fake.clock.now === end - 10_000) noteAtEnd = pair.note() })
+  const tried = fake.starts.slice(1).filter(one => one.at <= end + 60_000)
+  // 90 s before the end, then 15 s after each refusal (a start takes 1.5 s here) while that is before the fallback, then the fallback
+  // 6 s after the end: -89.5, -73, -56.5, -40, -23.5, -7, +6.5 s.
+  assert.equal(tried.length, 7, JSON.stringify(tried.map(one => (one.at - end) / 1000)))
+  for (let i = 1; i < tried.length; i += 1) assert.ok(tried[i].at - tried[i - 1].at >= 5_000, 'no burst')
+  assert.ok(tried.every(one => one.refused))
+  assert.equal(noteAtEnd, START_FAILED_NOTE)
+  assert.equal(pair.note(), START_FAILED_NOTE)
 })

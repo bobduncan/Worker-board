@@ -12415,7 +12415,9 @@ im away". Brief: .claude/overview/briefs/away-switch.md. Parts 1 and 2 are the s
   (Local\ClaudeStayAwakeGuard-<name>) keeps two pairs of one name from overlapping, so the work pair (`{ ask: WORK_ASK_MS }`, 2 h) takes
   turns between two names, `work` and `work2` (`SPARE_NAMES`): `OVERLAP_MS` (90 s) before the latest known until a timer starts the next
   pair under the name that is not running (else the older one's), and the old one ends by itself. A timer at the until plus
-  `RENEW_AFTER_MS` (6 s) is the fallback for a missed early start. Nothing starts while a pair is known to run past that until: with both
+  `RENEW_AFTER_MS` (6 s) is the fallback for a missed early start. A refused start (WMI said no, or the helper did not run) is tried again
+  `RETRY_MS` (15 s) after it while that is before the fallback, and "The keepers did not start" stands until a start succeeds or a listing
+  shows a pair past that until (never cleared by a listing that shows only the old one). Nothing starts while a pair is known to run past that until: with both
   running (a board restart in the overlap) it waits for the older one's end, never a third. Both names are the board's (`BOARD_NAMES`),
   and off writes the stop file of both. Away's pair keeps one name: without an until (24 h) only the end timer renews it; with the
   person's until it is never renewed or extended. The timers are armed by a start WMI took and by a listing that shows the pair (its
