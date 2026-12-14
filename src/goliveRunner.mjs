@@ -19,7 +19,7 @@ import { join } from 'node:path'
 
 import { heavyRoot } from './heavyRoot.mjs'
 import { runHere } from './spawnThread.mjs'
-import { STALE_LOCK_MS, failingFiles, lockPidOf, pidRuns } from './landing.mjs'
+import { STALE_LOCK_MS, failingFiles, landingPidRuns, lockPidOf, pidRuns } from './landing.mjs'
 import { absentAs, again } from './write.mjs'
 import { isHolding, parsePause } from './work/pause.mjs'
 import { isNoBranch } from './work/parked.mjs'
@@ -498,7 +498,11 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
    * a), while a pid another program got after a restart runs for ever: at the 20-minute answer the pid alone is no proof (as landingResult
    * judges a landing without a lock past the grace) and the ask is settled, as the plain 20-minute rule would have ended the landing.
    */
-  const stillRuns = (item, { pidCounts = true } = {}) => (pidCounts && Number.isInteger(item.pid) && runs(item.pid)) || lockPidFor(item, lockHolder()) !== null
+  // F170, review P2: the pid by the board's one rule (landing.mjs landingPidRuns: the lock's start time when the lock names this pid).
+  const stillRuns = (item, { pidCounts = true } = {}) => {
+    const holder = lockHolder()
+    return (pidCounts && Number.isInteger(item.pid) && landingPidRuns(item.pid, holder, { runs })) || lockPidFor(item, holder) !== null
+  }
   /**
    * The ask settled: a head of the item on main is recorded as landed; else the step goes back as taken out. Origin unreadable: at the next
    * look, counted through `cannotLooks` like every other look without an answer (chat 1's round 3: a fetch of main that keeps failing
@@ -517,7 +521,9 @@ export function goliveRunner({ dataDir, boardDir, gaps = () => [], git = gitCall
   }
 
   const settle = async item => {
-    const result = landingResult(item, await readLandings(), { now: now(), runs, lockPid: lockPid(), awakeMs: awake.awakeMs })
+    // F170, review P2: the item's pid by the board's one rule: the lock's start time when the lock names this pid (landing.mjs landingPidRuns).
+    const holderNow = lockHolder()
+    const result = landingResult(item, await readLandings(), { now: now(), runs: pid => landingPidRuns(pid, holderNow, { runs }), lockPid: lockPid(), awakeMs: awake.awakeMs })
     // Chat 1's small check, 2, and its read of the one-fact head, 2: a landing without its pid (the pid's write failed, or the board stopped
     // right after land.ps1 started) is found by the lock's -By (`lockPidFor`): asked at EVERY look while it has no pid, also while its gone
     // mark stands (land.ps1 takes its lock only after its branch sweep; part B's last check, fault 1). Found: the pid is written and the

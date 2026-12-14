@@ -10140,7 +10140,7 @@ can't read its messages", point 9), for the landing and its rollback alike; B177
   or times out now: a slow read never makes a live landing dead; a pid with no process is gone. One rule for every reader of the lock:
   `lock-take --check-pid`, `goLiveNow`, `landingRestarts`, and the go-live line (server.mjs `lockBusy` through `landingRuns`, `lockPidOf`
   for its `lockPid` and src/goliveRunner.mjs `lockPidFor`; src/work/goliveLine.mjs `landingResult` then counts an item's pid as its landing
-  only while that pid holds the lock, its own `runs` check of the pid unchanged). The board's readers never wait for a read: `startSoon` reads
+  only while that pid holds the lock; and its `runs` of an item's pid, in landingResult and the runner's `stillRuns`, goes through `landingPidRuns`: by the lock's `started` when the lock names that pid, also in the line's start-up grace, else the pid alone). The board's readers never wait for a read: `startSoon` reads
   in the background at below normal priority, kept by pid and the lock's `started`; a gone or other start is kept for good, a live answer
   is read again after 30 s and stays the answer meanwhile, a failed read never replaces a definite one (unread until the first answer:
   the pid alone). The one-shot tools (tools/watch-boards.mjs, tools/carry.mjs) read at once (`landingRestartsOnce`, `processStart`).
@@ -13475,7 +13475,7 @@ is shortened, and each pool keeps the longest-first order. (Chat 1's review roun
   it and says `sleep pool: measuring <files> after this go-live, alone on a quiet PC (its log: …)` or why none (started today already; one
   still runs; nothing is due; the job could not be started); the go-live waits for nothing. The job is made by WMI (keeperStart's route,
   F157), hidden: it holds no handle of the go-live's, so a chat that pipes land.ps1's output gets its end at once. Its state names its pid
-  and time; it counts as running only while that pid's process was made then (a pid given out again is not it). Due (src/sleepPool.mjs
+  and time; it counts as running only while that pid's process was made then (a pid given out again is not it; since F170 read by the landing lock's reader, src/landing.mjs `processStart`, one rule in one place: a read that fails counts as running). Due (src/sleepPool.mjs
   dueFiles, the stale rule staleOf shared with the plan): of today's strict set the files of 20 s or more with no entry, a changed one or one
   over its band, and of the files measured but not pooled those with new content or a stale band; the longest first, at most 6. The job
   waits in the queue as `yield:measure-sleep-bound` with HEAVY_RUN_IDLE (alone, on a quiet PC), holding nothing; its turn sweeps what a

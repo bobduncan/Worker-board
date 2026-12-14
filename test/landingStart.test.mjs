@@ -10,7 +10,9 @@ import { join } from 'node:path'
 import test, { after } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { dmtfMs, goLiveNow, holderRuns, landingRestarts, landingRestartsOnce, landingRuns, lockHolder, lockPidOf, ownStart, processStart, refreshLock, START_TOLERANCE_MS, startOfOutput, startReadersForTests, startSoon, takeLock } from '../src/landing.mjs'
+import { dmtfMs, goLiveNow, holderRuns, landingPidRuns, landingRestarts, landingRestartsOnce, landingRuns, lockHolder, lockPidOf, ownStart, processStart, refreshLock, START_TOLERANCE_MS, startOfOutput, startReadersForTests, startSoon, takeLock } from '../src/landing.mjs'
+import { landingResult } from '../src/work/goliveLine.mjs'
+import { jobAlive } from '../tools/sleepDaily.mjs'
 
 const CLI = fileURLToPath(new URL('../tools/landing.mjs', import.meta.url))
 const scratch = mkdtempSync(join(tmpdir(), 'landing-start-test-'))
@@ -274,4 +276,43 @@ test('F170, the real PC: lock-take --check-pid breaks a fresh lock whose live pi
   assert.match(JSON.parse(ran.stdout.trim()).broke, /^broke a stale landing lock of chat 3 \(feat-a, since \d\d:\d\d: its landing is gone\)$/)
   const started = JSON.parse(readFileSync(file, 'utf8')).started
   assert.ok(Math.abs(started - ownStart()) <= START_TOLERANCE_MS, `${started} vs ${ownStart()}`)
+})
+
+test('F170, review P2: the go-live line judges its item\'s pid by the lock\'s start time when the lock names it (landingPidRuns), also in its start-up grace', () => {
+  const item = { state: 'landing', step: 'B1', branch: 'feat-a', pid: 4242, startedAt: NOW - MIN }
+  const holder = { by: 'chat 3', branch: 'feat-a', phase: 'gate', pid: 4242, started: STARTED, ageMs: MIN }
+  const result = startOf => landingResult(item, [], { now: NOW, runs: pid => landingPidRuns(pid, holder, { runs: alive, startOf }), lockPid: null })
+  assert.deepEqual(result(startedAt(STARTED + 8 * MIN)), { kind: 'gone' }, 'its pid runs another process: no landing, grace or not')
+  assert.deepEqual(result(startedAt(STARTED)), { kind: 'running' })
+  assert.deepEqual(result(() => ({ state: 'unread', why: 'reading' })), { kind: 'running' }, 'unread: the pid alone')
+  assert.equal(landingPidRuns(4242, null, { runs: alive, startOf: startedAt(1) }), true, 'no lock: the pid alone')
+  assert.equal(landingPidRuns(4242, { ...holder, pid: 5555 }, { runs: alive, startOf: startedAt(1) }), true, 'another\'s lock: the pid alone')
+  assert.equal(landingPidRuns(4242, null, { runs: () => false }), false)
+  // The runner (src/goliveRunner.mjs) wires it for both of its reads of an item's pid.
+  const runner = readFileSync(fileURLToPath(new URL('../src/goliveRunner.mjs', import.meta.url)), 'utf8')
+  assert.match(runner, /landingResult\(item, await readLandings\(\), \{ now: now\(\), runs: pid => landingPidRuns\(pid, holderNow, \{ runs \}\)/)
+  assert.match(runner, /pidCounts && Number\.isInteger\(item\.pid\) && landingPidRuns\(item\.pid, holder, \{ runs \}\)/)
+  assert.doesNotMatch(runner, /runs\(item\.pid\)/, 'no read of an item\'s pid by the pid alone')
+})
+
+test('F170, chat 1\'s one rule: tools/sleepDaily.mjs jobAlive reads a creation time through the landing lock\'s reader, and keeps "unreadable counts as running"', () => {
+  const at = Date.parse('2026-12-12T03:00:05Z')
+  let seen = null
+  const said = answer => (cmd, args, options) => { seen = { cmd, args, options }; return answer }
+  const ask = answer => jobAlive(process.pid, at, { run: said(answer), platform: 'win32' })
+  assert.equal(ask({ status: 0, stdout: `${dmtf(at - 2000)}\r\n` }), true, 'made when the state says')
+  assert.match(seen.args.at(-1), /^\$ErrorActionPreference = 'Stop'; try \{ \$p = Get-WmiObject Win32_Process -Filter 'ProcessId=\d+' \} catch \{ exit 4 \}/, 'the shared script')
+  assert.equal(seen.options.windowsHide, true)
+  assert.equal(seen.options.timeout, 20_000, 'its own bound kept')
+  assert.equal(ask({ status: 0, stdout: `${dmtf(at + 10 * MIN, -300)}\r\n` }), false, 'a later process that got the pid again (read by its own offset)')
+  assert.equal(ask({ status: 0, stdout: 'gone\r\n' }), false, 'gone after a query that answered')
+  assert.equal(ask({ status: 4, stdout: '' }), true, 'a failed query counts as running')
+  assert.equal(ask({ status: 0, stdout: '' }), true, 'nothing said is no "gone"')
+  assert.equal(ask({ error: Object.assign(new Error('ETIMEDOUT'), { code: 'ETIMEDOUT' }), status: null, stdout: '' }), true, 'a slow read counts as running')
+  seen = null
+  assert.equal(jobAlive(process.pid, at, { run: said({ status: 0, stdout: 'gone' }), platform: 'linux' }), true, 'no reader on another platform')
+  assert.equal(seen, null)
+  const tool = readFileSync(fileURLToPath(new URL('../tools/sleepDaily.mjs', import.meta.url)), 'utf8')
+  assert.match(tool, /import \{ processStart \} from '\.\.\/src\/landing\.mjs'/)
+  assert.doesNotMatch(tool, /CreationDate|ToFileTimeUtc|Get-CimInstance Win32_Process -Filter/, 'no reader of its own')
 })

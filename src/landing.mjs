@@ -199,6 +199,16 @@ export const lockPidOf = (holder, { staleMs = STALE_LOCK_MS, startOf = startSoon
   if (holder === null || holder === undefined || !(holder.ageMs < staleMs) || !Number.isInteger(holder.pid)) return null
   return holderRuns(holder, { runs: () => true, startOf }) ? holder.pid : null
 }
+/**
+ * F170, review P2: whether the land.ps1 of a go-live line item (its `pid`) still runs, for src/work/goliveLine.mjs `landingResult`
+ * (src/goliveRunner.mjs): when the lock (`holder`, any age) names this pid, by the board's one rule (`holderRuns` with the lock's
+ * `started`), so a killed landing's pid that another process took again is no landing, also in the line's start-up grace; else (no
+ * lock yet, another's, or none) by the pid alone, as before.
+ */
+export function landingPidRuns(pid, holder, { runs = pidRuns, startOf = startSoon } = {}) {
+  if (holder !== null && holder !== undefined && Number.isInteger(pid) && holder.pid === pid) return holderRuns(holder, { runs, startOf })
+  return runs(pid)
+}
 /** What a landings line's `result` says. */
 export const RESULTS = ['landed', 'refused', 'rolled-back', 'rollback-failed']
 /**

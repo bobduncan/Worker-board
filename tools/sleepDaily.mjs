@@ -25,6 +25,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { parseCreated, powershell, wmiCreateScript } from '../src/keeperStart.mjs'
+import { processStart } from '../src/landing.mjs'
 import { contentHash, DAILY_MOST, driftOf, dueFiles, gatesSince, listTextOf, localDay, SLEEP_DATA, sleepListOf } from '../src/sleepPool.mjs'
 import { ranDirectly } from '../src/startedDirectly.mjs' // B1689: the one started-directly rule
 import { gateRows, landedGates, strictSet, writeWhole } from './sleepBound.mjs'
@@ -42,6 +43,8 @@ export const HARD_MS = 22 * 60 * 60 * 1000
 const GONE_AFTER_MS = WAIT_MS + 3 * 60 * 60 * 1000
 /** How far from the state's time its job's process may have started (WMI makes it within WMI_START_MS) to be that job. */
 const STARTED_NEAR_MS = 2 * 60 * 1000
+/** The bound of jobAlive's read of a creation time (its own, as before F170's shared reader). */
+const JOB_READ_MS = 20_000
 export const STATE_FILE = 'sleep-daily.json'
 export const LOG_FILE = 'sleep-daily.log'
 /** The name a turn's worktree starts with, in the temp folder. */
@@ -107,16 +110,17 @@ export const startedNear = (created, at) => Number.isFinite(created) && created 
 
 /**
  * Whether the job a state names still runs: its pid is alive and its process was made when the state says (startedNear; Windows: the
- * process's CreationDate). A creation time that cannot be read counts as running (the safe side: no second job, no sweep).
+ * process's creation time, src/landing.mjs processStart). A creation time that cannot be read counts as running (the safe side: no second job, no sweep).
  */
-export function jobAlive(pid, at, { run = spawnSync, platform = process.platform } = {}) {
+export function jobAlive(pid, at, { run = undefined, platform = process.platform } = {}) {
   if (!isAlive(pid)) return false
   if (platform !== 'win32') return true
-  const got = run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}"; if ($p) { $p.CreationDate.ToFileTimeUtc() }`], { encoding: 'utf8', windowsHide: true, timeout: 20_000 })
-  if (got.status !== 0) return true
-  const text = String(got.stdout ?? '').trim()
-  if (text === '') return false
-  return startedNear((Number(text) - 116444736000000000) / 10000, at)
+  // F170, chat 1's one rule in one place: the landing lock's reader (src/landing.mjs processStart: WMI's raw DMTF time parsed by its own
+  // offset; "gone" only after a query that answered with nothing). Its own rule kept: a creation time that cannot be read is running.
+  const read = processStart(Number(pid), { timeoutMs: JOB_READ_MS, spawn: run, platform })
+  if (read.state === 'gone') return false
+  if (read.state !== 'started') return true
+  return startedNear(read.ms, at)
 }
 
 /** Today's strict set from the data folder's landings and the gate logs they name (sleepBound's rule). */
